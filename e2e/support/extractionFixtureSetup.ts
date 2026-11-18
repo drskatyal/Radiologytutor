@@ -7,7 +7,7 @@ import { buildGenerateRequest } from "../../lib/gemini";
 import { hashContent } from "../../lib/findingContent";
 async function main() {
   const [orgId, caseId, sessionId] = process.argv.slice(2);
-  if (!orgId || !caseId || !sessionId || !process.env.DATA_DIR?.endsWith(".radlearn-tmp/radlearn-data")) throw new Error("Local fixture directory required");
+  if (!orgId || !caseId || !sessionId || !process.env.DATA_DIR?.replace(/\\/g, "/").endsWith(".radlearn-tmp/radlearn-data")) throw new Error("Local fixture directory required");
   const session = await captureSession(orgId, caseId, sessionId);
   const markers = retainedMarkers(session.journal!);
   const job = await runExtraction(orgId, caseId, sessionId, "synthetic-model-fixture", {}, { generate: async options => ({

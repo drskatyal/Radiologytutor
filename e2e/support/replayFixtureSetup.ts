@@ -10,7 +10,7 @@ import type { Finding } from '../../lib/types';
 import type { CaptureChunk, ViewerSnapshot, JournalEntry } from '../../lib/journal/types';
 async function main() {
   const [orgId, caseId, renderedJSON, mode = 'normal'] = process.argv.slice(2);
-  if (!caseId?.startsWith('case-capture-') || !orgId || !process.env.DATA_DIR?.endsWith('.radlearn-tmp/radlearn-data')) throw new Error('Local synthetic fixture directory required');
+  if (!caseId?.startsWith('case-capture-') || !orgId || !process.env.DATA_DIR?.replace(/\\/g, '/').endsWith('.radlearn-tmp/radlearn-data')) throw new Error('Local synthetic fixture directory required');
   const rendered = JSON.parse(renderedJSON) as ViewerSnapshot;
   const study = JSON.parse(await readFile('fixtures/synthetic/study.json', 'utf8'));
   const singles = study.instances.filter((i: { seriesUID: string }) => i.seriesUID === study.seriesUIDs[0]);

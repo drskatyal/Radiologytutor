@@ -1,5 +1,7 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import { Crosshair } from 'lucide-react';
 import { ViewerFrame } from '@/components/viewer/ViewerFrame';
 import { Button, Field, Textarea, Badge, MicButton, Tabs } from '@/components/ui';
 import { useRecorder, type Recording } from '@/components/useRecorder';
@@ -11,17 +13,33 @@ import { captureExamPoint } from '@/lib/exam/point';
 import { HoldToTalk, bindHoldKeys } from '@/lib/tutor/holdToTalk';
 import type { publicExamAttempt } from '@/lib/exam/attempt';
 import type { ExamPoint } from '@/lib/exam/types';
+import type { SketchFrame } from '@/lib/sketchProjection';
 import type { TeachingLayer } from '@/lib/teachingLayer';
 import { assertNoPhi } from '@/lib/phiGuard';
 type Receipt = ReturnType<typeof publicExamAttempt>;
 type Reveal = { rubricVersion: string; items: { item: number; label: string; description: string; phrases: string[]; teachingPoints: string[]; point?: ExamPoint }[] };
+
+function projectExamPoint(pt: ExamPoint | null | undefined, frame: SketchFrame | null) {
+  if (!pt || !frame?.image || frame.width <= 0 || frame.height <= 0) return null;
+  if (frame.image.sopInstanceUID && frame.image.sopInstanceUID !== pt.sopUID) return null;
+  if ((frame.image.frameNumber ?? 1) !== pt.frame) return null;
+  const cols = frame.image.columns ?? 0, rows = frame.image.rows ?? 0;
+  if (cols < 2 || rows < 2) return null;
+  const pos = frame.project(pt.imagePoint.x / (cols - 1), pt.imagePoint.y / (rows - 1));
+  if (!pos) return null;
+  const leftPct = (pos.x / frame.width) * 100, topPct = (pos.y / frame.height) * 100;
+  if (!Number.isFinite(leftPct) || !Number.isFinite(topPct) || leftPct < -5 || leftPct > 105 || topPct < -5 || topPct > 105) return null;
+  return { leftPct, topPct };
+}
+
 /** The case prop contains no reference findings; reveal is fetched only after close. */
 export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase; attemptId: string }) {
   const [receipt, setReceipt] = useState<Receipt | null>(null), [text, setText] = useState(''), [point, setPoint] = useState<ExamPoint | null>(null);
   const [mode, setMode] = useState('report'), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [reviewed, setReviewed] = useState(false), [transcriptReviewed, setTranscriptReviewed] = useState(false), [assisted, setAssisted] = useState(false);
   const [mic, setMic] = useState<'idle' | 'recording' | 'processing'>('idle'), [reveal, setReveal] = useState<Reveal | null>(null);
-  const recorder = useRecorder(), controls = useRef<CornerstoneControls | null>(null), host = useRef<HTMLDivElement>(null);
+  const [frame, setFrame] = useState<SketchFrame | null>(null);
+  const recorder = useRecorder(), controls = useRef<CornerstoneControls | null>(null), host = useRef<HTMLDivElement>(null), unsubFrame = useRef<(() => void) | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null), audioUrl = useRef<string | null>(null), voiceAbort = useRef<AbortController | null>(null), generation = useRef(0);
   const base = `/api/exam/sessions/${encodeURIComponent(attemptId)}`, active = receipt?.status === 'active';
   const series = useMemo(() => seriesHintFromCase({ modality: caseData.modality, studyRefs: caseData.studyRefs, findings: [] }, '/api/dicomweb'), [caseData]);
@@ -35,7 +53,7 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
     try { const r: Receipt = await json(base); setReceipt(r); const latest = r.answers.filter(a => a.round === r.round && a.answer.kind !== 'point').at(-1)?.answer; if (latest && latest.kind !== 'point') setText(latest.text); }
     catch (e) { setError((e as Error).message); }
   }, [base]);
-  useEffect(() => { void load(); const url = new URL(window.location.href); url.searchParams.set('attempt', attemptId); window.history.replaceState(null, '', url); return stopVoice; }, [load, attemptId, stopVoice]);
+  useEffect(() => { void load(); const url = new URL(window.location.href); url.searchParams.set('attempt', attemptId); window.history.replaceState(null, '', url); return () => { unsubFrame.current?.(); stopVoice(); }; }, [load, attemptId, stopVoice]);
   async function operate(action: 'hint' | 'retry' | 'close') {
     if (!receipt) return; stopVoice(); setBusy(true); setError('');
     try { const next: Receipt = await json(base, { action, revision: receipt.revision, requestId: crypto.randomUUID() }); setReceipt(next);
@@ -56,7 +74,7 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
   const hold = useRef<HoldToTalk<Recording> | null>(null);
   if (!hold.current) hold.current = new HoldToTalk({
     recorder: { start: () => callbacks.current.recorder.start(), stop: () => callbacks.current.recorder.stop() }, interrupt: stopVoice,
-    state: (s, message) => { setMic(s === 'idle' ? 'idle' : 'recording'); if (message) setNotice(message); },
+    state: (s, message) => { setMic(s === 'recording' ? 'recording' : 'idle'); if (message) setNotice(message); },
     submit: async rec => {
       const token = generation.current, controller = new AbortController(); voiceAbort.current = controller; setMic('processing'); setError('');
       try { const r = await fetch(`${base}/transcribe`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ audio: { base64: rec.base64, mime: rec.mimeType, phiReviewed: true } }) }); const data = await r.json();
@@ -68,12 +86,35 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
   const startMic = useCallback(() => { const c = callbacks.current; if (!c.active || c.busy || c.mode !== 'voice') return; if (!c.reviewed) { setError('Confirm that your recording contains no patient identifiers.'); return; } hold.current?.press(); }, []);
   useEffect(() => bindHoldKeys(window, document, { press: repeat => { if (!repeat) startMic(); }, release: reason => { hold.current?.release(reason); if (reason && !['release', 'maximum'].includes(reason)) stopVoice(); } }, () => !callbacks.current.active || callbacks.current.mode !== 'voice'), [startMic, stopVoice]);
   useEffect(() => () => { hold.current?.release('cancel'); stopVoice(); }, [stopVoice]);
-  const teaching = useMemo<TeachingLayer>(() => ({ bindControls: i => i === 0 ? controls : null,
+  const closed = receipt?.status === 'closed';
+  async function jumpToPoint(pt: ExamPoint) {
+    const c = controls.current;
+    if (!c) return;
+    const idx = c.indexOfSop?.(pt.sopUID) ?? -1;
+    await c.showState({ sliceIndex: idx > 0 ? idx : Math.max(0, pt.frame - 1) }, 250);
+  }
+  const teaching = useMemo<TeachingLayer>(() => ({
+    bindControls: i => i === 0 ? controls : null,
+    onViewer: (viewer, pane) => {
+      if (pane.index !== 0) return;
+      unsubFrame.current?.();
+      unsubFrame.current = viewer.onFrame(setFrame);
+    },
     onPaneClick: (pane, p) => { if (pane.index !== 0 || mode !== 'point' || !active || busy) return;
       const box = host.current?.querySelector('[data-viewer-snapshot]')?.getBoundingClientRect(); if (!box) return;
       try { setPoint(captureExamPoint(controls.current, (p.clientX - box.left) / box.width, (p.clientY - box.top) / box.height)); setError(''); setNotice('Point selected on the displayed image. Save it when ready.'); } catch (e) { setError((e as Error).message); }
     },
-  }), [mode, active, busy]);
+    overlay: (pane) => {
+      if (pane.index !== 0) return null;
+      const learnerPos = (mode === 'point' || closed) ? projectExamPoint(point, frame) : null;
+      const refMarkers = closed && reveal ? reveal.items.map(item => ({ item: item.item, label: item.label, pos: projectExamPoint(item.point, frame) })).filter(m => m.pos !== null) : [];
+      if (!learnerPos && refMarkers.length === 0) return null;
+      return <div className="pointer-events-none absolute inset-0 overflow-hidden">
+        {learnerPos && <div data-testid="exam-point-reticle" aria-hidden="true" className="absolute h-8 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-accent bg-accent/15 shadow-sm ring-2 ring-black/40" style={{ left: `${learnerPos.leftPct}%`, top: `${learnerPos.topPct}%` }}><span className="absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent" /></div>}
+        {refMarkers.map(m => <div key={m.item} data-testid="exam-reveal-marker" aria-hidden="true" title={m.label} className="absolute flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-success bg-success/25 text-[11px] font-bold text-white shadow ring-2 ring-black/50" style={{ left: `${m.pos!.leftPct}%`, top: `${m.pos!.topPct}%` }}>{m.item}</div>)}
+      </div>;
+    },
+  }), [mode, active, busy, point, closed, reveal, frame]);
   async function playPrompt() {
     stopVoice(); const token = generation.current, controller = new AbortController(); voiceAbort.current = controller; setError('');
     let url: string | undefined;
@@ -83,20 +124,34 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
     } catch (e) { if (url) URL.revokeObjectURL(url); if (token === generation.current) setError((e as Error).message); }
   }
   const canSubmit = mode === 'point' ? !!point : !!text.trim() && (mode !== 'voice' || transcriptReviewed);
-  return <main className="flex h-dvh flex-col bg-canvas" data-testid="exam-session" data-attempt-id={attemptId}>
-    <header className="flex shrink-0 items-center justify-between gap-3 border-b border-subtle bg-surface px-4 py-3"><h1 className="text-base font-semibold text-primary">Imaging examination</h1><Badge variant="neutral">{receipt?.status === 'closed' ? 'Completed' : 'In progress'}</Badge></header>
+  return <div className="flex h-dvh flex-col bg-canvas" data-testid="exam-session" data-attempt-id={attemptId}>
+    <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-subtle bg-surface px-4 py-2.5">
+      <div className="flex min-w-0 items-center gap-2">
+        <Link href="/library" className="inline-flex h-8 shrink-0 items-center rounded-lg px-2 text-sm font-medium text-secondary hover:bg-overlay hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60">Library</Link>
+        <h1 className="truncate text-base font-semibold text-primary">Imaging examination</h1>
+        {caseData.modality && <Badge variant="neutral">{caseData.modality}</Badge>}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {receipt && !closed && <Badge variant="accent" className="tabular-nums">Try #{receipt.round}</Badge>}
+        <Badge variant={closed ? 'success' : 'neutral'}>{closed ? 'Completed' : 'In progress'}</Badge>
+        {closed && <Link href={`/case/${encodeURIComponent(caseData.caseId)}`}><Button size="sm" variant="secondary">Study with AI Tutor</Button></Link>}
+      </div>
+    </header>
     <div className="grid min-h-0 flex-1 grid-rows-[minmax(16rem,1fr)_minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_24rem] lg:grid-rows-1">
     {/* Reading mode sizes the canvas to its grid cell; page mode uses a square image that can overflow it. */}
     <div ref={host} className="relative min-h-0 min-w-0 overflow-hidden"><ViewerFrame tone="reading" source={source} initial={examInitialView} teaching={teaching} /></div>
     <section className="min-h-0 min-w-0 overflow-y-auto border-t border-subtle bg-surface p-4 lg:border-l lg:border-t-0" aria-label="Examination response">
       <div className="mx-auto flex max-w-4xl flex-col gap-3">
         {error && <p role="alert" className="text-sm text-danger">{error} <Button size="sm" variant="ghost" onClick={() => void load()}>Reload attempt</Button></p>}
-        {receipt?.status === 'closed' ? <>
-          <p role="status" className="text-primary">Attempt completed. Score: {receipt.score?.score ?? 0}%.</p>
-          <p className="text-sm text-secondary">{receipt.score?.assisted ? 'Assisted answer' : 'Unassisted answer'} · {receipt.hintCount} hints · {receipt.retryCount} retries</p>
-          <ul className="text-sm text-secondary">{receipt.score?.evidence.map(e => <li key={e.item}>Finding {e.item}: {e.correct ? 'Matched' : 'Not matched'}{e.assisted ? ' (assisted)' : ''}</li>)}</ul>
+        {closed ? <>
+          <div className="rounded-xl border border-subtle bg-elevated/60 p-3.5">
+            <p role="status" className="text-sm font-semibold text-primary">Attempt completed. Score: {receipt?.score?.score ?? 0}%.</p>
+            <progress value={receipt?.score?.score ?? 0} max={100} aria-label="Examination score" className="mt-2 h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-elevated [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent" />
+            <p className="mt-2 text-sm text-secondary">{receipt?.score?.assisted ? 'Assisted answer' : 'Unassisted answer'} · {receipt?.hintCount ?? 0} hints · {receipt?.retryCount ?? 0} retries</p>
+            <ul className="mt-2 flex flex-col gap-1 text-sm text-secondary">{receipt?.score?.evidence.map(e => <li key={e.item}>Finding {e.item}: {e.correct ? 'Matched' : 'Not matched'}{e.assisted ? ' (assisted)' : ''}</li>)}</ul>
+          </div>
           <Button variant="secondary" disabled={busy || !!reveal} onClick={async () => { setBusy(true); try { setReveal(await json(`${base}/reveal`)); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } }}>Reveal reference answers</Button>
-          {reveal && <div aria-label="Reference answers">{reveal.items.map(item => <article key={item.item} className="border-t border-subtle py-3"><h2 className="font-medium text-primary">{item.label}</h2><p className="text-sm text-secondary">{item.description}</p><ul>{item.phrases.map((phrase, i) => <li key={i}>{phrase}</li>)}</ul>{item.point && <p className="text-sm text-muted">Reference image {item.point.sopUID}, frame {item.point.frame}; pixel ({item.point.imagePoint.x}, {item.point.imagePoint.y})</p>}</article>)}</div>}
+          {reveal && <div aria-label="Reference answers">{reveal.items.map(item => <article key={item.item} className="border-t border-subtle py-3"><div className="flex items-start justify-between gap-2"><h2 className="font-medium text-primary">{item.label}</h2>{item.point && <Button size="sm" variant="ghost" leadingIcon={<Crosshair className="h-3.5 w-3.5" aria-hidden="true" />} onClick={() => void jumpToPoint(item.point!)}>Show on scan</Button>}</div><p className="mt-1 text-sm text-secondary">{item.description}</p>{item.phrases.length > 0 && <><p className="mt-2 text-[11px] font-semibold uppercase tracking-wide text-muted">Reference phrases</p><ul className="mt-1 list-disc pl-4 text-sm text-secondary">{item.phrases.map((phrase, i) => <li key={i}>{phrase}</li>)}</ul></>}{item.teachingPoints.length > 0 && <ul className="mt-2 list-disc pl-4 text-xs text-muted">{item.teachingPoints.map((tp, i) => <li key={i}>{tp}</li>)}</ul>}{item.point && <p className="mt-1.5 text-sm text-muted">Reference image {item.point.sopUID}, frame {item.point.frame}; pixel ({item.point.imagePoint.x}, {item.point.imagePoint.y})</p>}</article>)}</div>}
         </> : <>
           <p className="text-sm text-secondary">{caseData.stem}</p>
           {!receipt ? <p role="status">Loading attempt…</p> : <>
@@ -115,5 +170,5 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
       </div>
     </section>
     </div>
-  </main>;
+  </div>;
 }

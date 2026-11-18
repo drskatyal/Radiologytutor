@@ -45,7 +45,7 @@ export function useRecorder() {
     rec.ondataavailable = (e) => {
       if (e.data.size > 0) chunksRef.current.push(e.data);
     };
-    try { rec.start(); } catch (error) { stream.getTracks().forEach(t => t.stop()); streamRef.current = null; throw error; }
+    try { rec.start(100); } catch (error) { stream.getTracks().forEach(t => t.stop()); streamRef.current = null; throw error; }
     recorderRef.current = rec;
     setRecording(true);
   }, [supported]);

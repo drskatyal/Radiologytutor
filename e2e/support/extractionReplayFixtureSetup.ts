@@ -6,7 +6,7 @@ import { buildGenerateRequest } from '../../lib/gemini';
 import { hashContent } from '../../lib/findingContent';
 async function main() {
   const [orgId, caseId, sessionId] = process.argv.slice(2);
-  if (!caseId?.startsWith('case-capture-') || !orgId || !sessionId || !process.env.DATA_DIR?.endsWith('.radlearn-tmp/radlearn-data')) throw new Error('Local synthetic fixture directory required');
+  if (!caseId?.startsWith('case-capture-') || !orgId || !sessionId || !process.env.DATA_DIR?.replace(/\\/g, '/').endsWith('.radlearn-tmp/radlearn-data')) throw new Error('Local synthetic fixture directory required');
   const session = await captureSession(orgId, caseId, sessionId), markers = retainedMarkers(session.journal!);
   if (markers.length !== 1) throw new Error('Exactly one real retained marker required');
   const m = markers[0];
