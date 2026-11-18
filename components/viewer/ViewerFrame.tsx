@@ -2296,8 +2296,11 @@ export function ViewerFrame({
                         teachingPane(0, series?.seriesInstanceUID ?? null)
                       );
                     }}
-                    onLoadError={(message) =>
-                      teachingRef.current?.onLoadError?.(message, teachingPane(0, series?.seriesInstanceUID ?? null))
+                    onLoadError={
+                      teaching?.onLoadError
+                        ? (message) =>
+                            teachingRef.current?.onLoadError?.(message, teachingPane(0, series?.seriesInstanceUID ?? null))
+                        : undefined
                     }
                     hostTools={teaching?.toolbar?.tools}
                     hostToolActive={teaching?.toolbar?.active ?? false}

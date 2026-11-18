@@ -372,9 +372,9 @@ export function RecordingStudio({
   const hasTrack = !!rr.track && (rr.track.events.length > 0 || !!rr.track.journal?.length);
   const recording = ["starting", "recording", "stopping"].includes(rr.phase);
 
-  // The side column (sequence, capture modes, review) folds away so the
-  // teacher can work on the whole window. The choice is remembered in this
-  // browser; while recording it folds on its own and returns for review.
+  // The side column (sequence, capture modes, review) folds away via
+  // "Hide panel" / "Show panel" so the teacher can work on the whole window.
+  // The choice is remembered in this browser.
   const [panelOpen, setPanelOpen] = useState(true);
   useEffect(() => {
     try {
@@ -397,7 +397,7 @@ export function RecordingStudio({
   // (a toast vanished, and the AI-unavailable notice sat in the side panel).
   const [processError, setProcessError] = useState<string | null>(null);
   const mediaReviewPending = Boolean(rr.track?.captureSessionId) && !rr.mediaReviewed;
-  const showSidePanel = panelOpen && !recording;
+  const showSidePanel = panelOpen;
   const micBlocked = mic === "denied" || mic === "unsupported";
   const canSaveDraft = !!draft.label.trim();
 

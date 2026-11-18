@@ -18,6 +18,8 @@ export interface OpenSlice {
   sliceIndex?: number;
   sopInstanceUID?: string;
   frameNumber?: number;
+  /** Preserve the progressive opening SOP when no slice/SOP hint was given (authoring capture). */
+  keepOpeningSop?: boolean;
 }
 
 export interface SeriesHintInput {

@@ -1142,6 +1142,7 @@ export default function CornerstoneViewer({
 
   const [replayShapes, setReplayShapes] = useState<ProjectedReplayShape[]>([]);
   const [status, setStatus] = useState("Initializing viewer…");
+  const [hostHandledError, setHostHandledError] = useState(false);
   // A failure is shown as a calm sentence, never an exception message on the
   // black stage. Code that would not load (ChunkLoadError after retries) is
   // handed to the host once, which saves the reader's place and reloads.
@@ -1364,6 +1365,7 @@ export default function CornerstoneViewer({
       let activeNav = markViewerNavigation(seriesUidOf(initialSource));
       let activeSeriesUid = seriesUidOf(initialSource);
       setStatus("Opening slice…");
+      setHostHandledError(false);
       setReady(false);
       setPainted(false);
       setStacking(true);
@@ -2921,6 +2923,7 @@ export default function CornerstoneViewer({
           pixelMarked = false;
           setStacking(true);
           setStatus("Opening slice…");
+          setHostHandledError(false);
           const src = caseSeriesToSource(target);
           const seriesUID = seriesUidOf(src);
           activeNav = markViewerNavigation(seriesUID);
@@ -3909,8 +3912,11 @@ export default function CornerstoneViewer({
         console.error("CornerstoneViewer error", safeErrorText(err));
         setStacking(false);
         const message = failureStatus(err);
+        if (onLoadErrorRef.current) {
+          setHostHandledError(true);
+          onLoadErrorRef.current(message);
+        }
         setStatus(message);
-        onLoadErrorRef.current?.(message);
       }
     })();
 
@@ -5519,7 +5525,7 @@ export default function CornerstoneViewer({
               </a>
             </div>
           </div>
-        ) : !ready && !painted && (
+        ) : !ready && !painted && !hostHandledError && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
             <span className="flex items-center gap-2 rounded-md bg-black/80 px-3 py-1.5 text-xs text-white ring-1 ring-white/10">
               {status.startsWith("Error") ? null : (
@@ -5529,7 +5535,7 @@ export default function CornerstoneViewer({
             </span>
           </div>
         )}
-        {((!ready && painted) || (ready && stacking)) && (
+        {((!ready && painted && !hostHandledError) || (ready && stacking)) && (
           <p className="pointer-events-none absolute bottom-8 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-md bg-black/80 px-2.5 py-1 text-xs text-white ring-1 ring-white/10">
             {status}
           </p>

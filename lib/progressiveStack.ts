@@ -448,9 +448,12 @@ export function startProgressiveWadorsLoad(input: {
     // authored index instead. With no hint, the early frame was the archive
     // middle — an arbitrary image once the stack is sorted — so open the
     // true middle.
+    if (openedImageId) {
+      resolveImageOpenIndex(imageIds, undefined, openedImageId);
+    }
     const indexOnlyHint = hint?.sliceIndex != null && !hint.sopInstanceUID?.trim();
     const sopHint = Boolean(hint?.sopInstanceUID?.trim());
-    const openIndex = !indexOnlyHint && !sopHint
+    const openIndex = !indexOnlyHint && !sopHint && !hint?.keepOpeningSop
       ? stackOpenIndex(imageIds.length)
       : resolveImageOpenIndex(imageIds, hint, indexOnlyHint ? undefined : openedImageId);
     emit(imageIds[openIndex]);

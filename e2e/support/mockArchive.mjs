@@ -181,7 +181,7 @@ async function main() {
       // (lib/fixtures/lidcStackGeometry.json), cut to this series' slices,
       // for the series metadata and for paged QIDO alike.
       const listing = /^\/dicom-web\/studies\/[^/]+\/series\/[^/]+\/(metadata|instances)$/.exec(path);
-      if (listing) {
+      if (listing && path.includes(STUDY_UID)) {
         const all = await (await fetch(`${dicomweb.origin}/dicomweb/${path.slice("/dicom-web/".length)}${listing[1] === "instances" ? `?limit=${SLICES}` : ""}`, { headers: { accept: "application/dicom+json" } })).json();
         const shuffled = ARCHIVE_ORDER.map((i) => all[i]).filter(Boolean);
         const offset = Number(url.searchParams.get("offset") ?? 0);

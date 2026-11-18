@@ -156,7 +156,10 @@ export function RecordStage({
   openSliceRef.current = openSlice;
   const firstUid = useRef(rail[Math.min(activeSeriesIndex ?? 0, Math.max(0, rail.length - 1))]?.seriesInstanceUID).current;
   const initial = useMemo<FrameInitialView>(
-    () => ({ seriesInstanceUID: firstUid, openSlice: (uid) => (uid === firstUid ? openSliceRef.current : null) }),
+    () => ({
+      seriesInstanceUID: firstUid,
+      openSlice: (uid) => ({ ...(uid === firstUid && openSliceRef.current ? openSliceRef.current : {}), keepOpeningSop: true }),
+    }),
     [firstUid]
   );
   // Callbacks through a ref: the layer object changes only with what it draws.

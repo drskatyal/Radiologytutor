@@ -10,7 +10,11 @@ test("M7 T1 reordered archive stack still jumps to the same named SOP/frame and 
   await page.route("**/api/dicomweb/**/metadata", async route => {
     if (!/\/series\/[^/]+\/metadata$/.test(new URL(route.request().url()).pathname)) return route.continue();
     const response = await route.fetch(); const rows = await response.json();
-    return route.fulfill({ response, json: rows.reverse() });
+    const reversed = rows.reverse().map((r: Record<string, { vr?: string; Value?: unknown[] }>, i: number) => ({
+      ...r,
+      "00200013": { vr: "IS", Value: [rows.length - Number(r["00200013"]?.Value?.[0] ?? i) + 1] },
+    }));
+    return route.fulfill({ response, json: reversed });
   });
   await page.reload(); await expect(card.getByRole("button", { name: "Jump", exact: true })).toBeEnabled();
   await card.getByRole("button", { name: "Jump", exact: true }).click(); await expect(card.getByText("Rendered ✓")).toBeVisible();
