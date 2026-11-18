@@ -78,6 +78,7 @@ import {
   wantsCompare,
 } from "@/lib/findingAnchors";
 import { compareSeatKey, planCompareSeat } from "@/lib/compareSeat";
+import { buildOfflineTutorGuide } from "@/lib/offlineTutorGuide";
 
 export type SessionMode = "guided" | "socratic" | "free" | "reporting" | "viva";
 
@@ -813,7 +814,44 @@ export function useStudentSession(
             })
           : 3;
 
-        if (!res.ok) { if (res.status === 503) setAiAvailable(false); throw new Error(data.error || "Tutor unavailable"); }
+        if (!res.ok) {
+          if (res.status === 503) {
+            setAiAvailable(false);
+            setSearching(false);
+            const fallbackText = buildOfflineTutorGuide({
+              caseTitle: caseData.title,
+              modality: caseData.modality,
+              clinicalHistory: caseData.clinicalHistory,
+              primaryDiagnosis: caseData.primaryDiagnosis,
+              findings: orderedFindings,
+              currentFindingId,
+              examMode,
+              revealedIds: new Set(revealedIdsRef.current),
+              question,
+            });
+            const id = nextId();
+            setTurns((prev) =>
+              appendGuideTurn(
+                prev,
+                {
+                  id,
+                  role: "assistant",
+                  text: fallbackText,
+                  findingId: currentFindingId,
+                },
+                epoch,
+                revealEpochRef.current
+              )
+            );
+            if (mode === "guided") {
+              tourActiveRef.current = false;
+              setTourActive(false);
+            }
+            setPhase("idle");
+            return;
+          }
+          throw new Error(data.error || "Tutor unavailable");
+        }
         if (!Array.isArray(data.approvalIds) || data.approvalIds.some((id: unknown) => typeof id !== "string")) throw new Error("The tutor plan has no current approval references. Ask again.");
         allowedApprovalRef.current = data.approvalIds;
         setAiAvailable(true);

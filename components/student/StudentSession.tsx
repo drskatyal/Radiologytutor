@@ -14,6 +14,7 @@ import {
   ChevronRight,
   Columns2,
   Eye,
+  FileText,
   GraduationCap,
   HelpCircle,
   Keyboard,
@@ -46,8 +47,8 @@ import { AnatomyPanel } from "./AnatomyPanel";
 import { NARROW_LAYOUT_MEDIA } from "@/lib/viewerLayout";
 import { ReportCoach } from "./ReportCoach";
 
-type PanelTab = "lesson" | "ask";
-type Intent = "teach" | "exam";
+type PanelTab = "lesson" | "ask" | "report";
+type Intent = "teach" | "report" | "exam";
 
 const ORB_TAGLINE: Record<OrbState, string> = {
   idle: "Hold Space to ask, release to send",
@@ -58,7 +59,9 @@ const ORB_TAGLINE: Record<OrbState, string> = {
 };
 
 function intentFromMode(mode: SessionMode): Intent {
-  return mode === "viva" || mode === "socratic" ? "exam" : "teach";
+  if (mode === "viva" || mode === "socratic") return "exam";
+  if (mode === "reporting") return "report";
+  return "teach";
 }
 
 export default function StudentSession({
@@ -132,6 +135,12 @@ export default function StudentSession({
   const setIntent = useCallback((next: Intent) => {
     if (next === "exam") {
       window.location.assign(`/case/${encodeURIComponent(caseData.caseId)}?mode=exam`);
+      return;
+    }
+    if (next === "report") {
+      setMode("reporting");
+      setPanel("report");
+      setRailOpen(true);
       return;
     }
     setMode("guided");
@@ -564,12 +573,21 @@ export default function StudentSession({
               },
               {
                 value: "ask",
-                label: mode === "reporting" ? "Report" : "Discussion",
+                label: "Discussion",
                 icon: <MessageCircle className="h-4 w-4" aria-hidden="true" />,
+              },
+              {
+                value: "report",
+                label: "Report",
+                icon: <FileText className="h-4 w-4" aria-hidden="true" />,
               },
             ]}
             value={panel}
-            onValueChange={(v) => setPanel(v as PanelTab)}
+            onValueChange={(v) => {
+              const nextPanel = v as PanelTab;
+              setPanel(nextPanel);
+              if (nextPanel === "report") setMode("reporting");
+            }}
           />
         </div>
 
@@ -589,14 +607,6 @@ export default function StudentSession({
         </div>
 
         <div className={cn("min-h-0 flex-1 flex-col", panel === "ask" ? "flex" : "hidden")}>
-          {mode === "reporting" && (
-            <ReportCoach
-              caseId={caseData.caseId}
-              findings={s.orderedFindings}
-              compact
-              onAskTutor={s.sendText}
-            />
-          )}
           <TutorChat
             turns={visibleTurns}
             phase={s.phase}
@@ -618,6 +628,21 @@ export default function StudentSession({
             onAnswerCheckIn={s.answerCheckIn}
           />
         </div>
+
+        <div className={cn("min-h-0 flex-1 overflow-y-auto p-4", panel === "report" ? "block" : "hidden")}>
+          <ReportCoach
+            caseId={caseData.caseId}
+            findings={s.orderedFindings}
+            onAskTutor={(q) => {
+              setPanel("ask");
+              s.sendText(q);
+            }}
+            onSelectFinding={(fid) => {
+              const idx = s.orderedFindings.findIndex((f) => f.id === fid);
+              if (idx >= 0) s.goTo(idx);
+            }}
+          />
+        </div>
       </aside>
       </div>
 
@@ -634,7 +659,7 @@ export default function StudentSession({
             />
           </div>
         )}
-        <div className="flex h-11 w-full min-w-0 items-center gap-2">
+        <div className="flex min-h-11 w-full min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 py-0.5">
           <div
             role="group"
             aria-label="Session mode"
@@ -643,6 +668,7 @@ export default function StudentSession({
             {(
               [
                 ["teach", "Teach"],
+                ["report", "Report"],
                 ["exam", "Exam"],
               ] as const
             ).map(([value, label]) => (
@@ -669,7 +695,7 @@ export default function StudentSession({
             onClick={openAsk}
             title={captionText}
             aria-label={`Open tutor transcript. ${captionText}`}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 text-left hover:bg-overlay focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+            className="order-last flex min-w-0 basis-full items-center gap-2 rounded-md px-1.5 py-0.5 text-left hover:bg-overlay focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 sm:order-none sm:basis-auto sm:flex-1 sm:py-0"
           >
             <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wide text-muted">
               {intent === "exam"
@@ -769,7 +795,7 @@ export default function StudentSession({
       </footer>
 
 
-      <div className="border-t border-subtle bg-surface px-4 py-2 text-xs text-secondary" data-tutor-status>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-subtle bg-surface px-3 py-1.5 text-xs text-secondary sm:px-4 sm:py-2" data-tutor-status>
         {!s.examMode && <label className="inline-flex min-h-8 items-center gap-2"><input type="checkbox" checked={s.voiceReviewed} onChange={e => s.setVoiceReviewed(e.target.checked)} />My question contains no patient identifiers.</label>}
         {s.tutorNotice && <p role="status">{s.tutorNotice}</p>}
       </div>

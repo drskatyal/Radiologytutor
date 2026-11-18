@@ -5,6 +5,7 @@
 // section; Grade scores the registrar's attempt against authored findings only.
 
 import { useState } from "react";
+import { Crosshair } from "lucide-react";
 import {
   Badge,
   Button,
@@ -38,12 +39,15 @@ export function ReportCoach({
   findings,
   onAskTutor,
   compact = false,
+  onSelectFinding,
 }: {
   caseId: string;
   findings: Finding[];
   /** Send a coaching prompt to the live tutor (drives viewer + speech). */
   onAskTutor?: (text: string) => void;
   compact?: boolean;
+  /** Jump the scan to the selected authored finding. */
+  onSelectFinding?: (findingId: string) => void;
 }) {
   const { toast } = useToast();
   const rubric = buildReportRubric(findings);
@@ -195,9 +199,22 @@ export function ReportCoach({
             key={item.findingId}
             className="rounded-lg border border-subtle bg-elevated px-2.5 py-2"
           >
-            <p className="text-xs font-medium text-primary">
-              <span className="tabular-nums text-muted">{i + 1}.</span> {item.label}
-            </p>
+            <div className="flex items-start justify-between gap-2">
+              <p className="text-xs font-medium text-primary">
+                <span className="tabular-nums text-muted">{i + 1}.</span> {item.label}
+              </p>
+              {onSelectFinding && item.findingId && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 shrink-0 px-1.5 text-[11px]"
+                  leadingIcon={<Crosshair className="h-3 w-3" aria-hidden="true" />}
+                  onClick={() => onSelectFinding(item.findingId)}
+                >
+                  Show on scan
+                </Button>
+              )}
+            </div>
             {item.gold && (
               <p className="mt-0.5 text-[11px] leading-snug text-secondary">{item.gold}</p>
             )}
@@ -229,7 +246,20 @@ export function ReportCoach({
                 <li key={item.findingId}>
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-xs font-medium text-primary">{item.label}</p>
-                    <Badge variant={verdictVariant(item.verdict)}>{verdictLabel(item.verdict)}</Badge>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {onSelectFinding && item.findingId && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 px-1.5 text-[11px]"
+                          leadingIcon={<Crosshair className="h-3 w-3" aria-hidden="true" />}
+                          onClick={() => onSelectFinding(item.findingId)}
+                        >
+                          Show on scan
+                        </Button>
+                      )}
+                      <Badge variant={verdictVariant(item.verdict)}>{verdictLabel(item.verdict)}</Badge>
+                    </div>
                   </div>
                   {item.gap && (
                     <p className="mt-0.5 text-[11px] leading-snug text-secondary">{item.gap}</p>

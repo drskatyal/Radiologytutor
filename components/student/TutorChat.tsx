@@ -159,12 +159,14 @@ function AiUnavailableNotice() {
   return (
     <div className="animate-fade-up rounded-xl border border-warning/30 bg-warning/10 p-4">
       <Badge variant="warning" dot>
-        Limited mode
+        Authored Teaching Guide
       </Badge>
-      <p className="mt-2 text-sm text-primary">The AI tutor isn’t configured on this server.</p>
+      <p className="mt-2 text-sm text-primary">
+        Live Gemini voice &amp; open Q&amp;A aren’t configured on this server.
+      </p>
       <p className="mt-1 text-sm text-muted">
-        You can still explore every finding using the steps above. Live answers and voice
-        transcription need an AI key — once it’s set, the tutor wakes up automatically.
+        Questions here draw directly from this case’s peer-reviewed findings, teaching
+        pearls, and the interactive Report Coach tab.
       </p>
     </div>
   );
