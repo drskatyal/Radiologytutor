@@ -14,6 +14,7 @@ import {
   Card,
   EmptyState,
   IconButton,
+  Input,
   Modal,
   PageContainer,
   Skeleton,
@@ -21,6 +22,7 @@ import {
   useToast,
 } from "@/components/ui";
 import { StudioHeader } from "./StudioHeader";
+import { CaseReadinessPills } from "./CaseReadiness";
 import { deleteCase as apiDeleteCase, fetchCases, updateCase as apiUpdateCase } from "@/components/admin/api";
 import type { AdminCaseRow, CaseStatus } from "@/components/admin/types";
 
@@ -32,6 +34,7 @@ export function MyCasesList() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<AdminCaseRow | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -63,10 +66,17 @@ export function MyCasesList() {
     [cases]
   );
 
-  const visible = useMemo(
-    () => (filter === "all" ? cases : cases.filter((c) => c.status === filter)),
-    [cases, filter]
-  );
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return cases.filter((c) => {
+      if (filter !== "all" && c.status !== filter) return false;
+      if (!q) return true;
+      return [c.title, c.modality, c.specialty ?? "", c.caseId]
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [cases, filter, query]);
 
   async function togglePublish(c: AdminCaseRow) {
     const next: CaseStatus = c.status === "published" ? "draft" : "published";
@@ -133,17 +143,54 @@ export function MyCasesList() {
           />
         ) : (
           <div className="flex flex-col gap-5">
-            <Tabs
-              value={filter}
-              onValueChange={(v) => setFilter(v as Filter)}
-              items={[
-                { value: "all", label: "All", count: counts.all },
-                { value: "published", label: "Published", count: counts.published },
-                { value: "draft", label: "Drafts", count: counts.draft },
-              ]}
-            />
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <Tabs
+                value={filter}
+                onValueChange={(v) => setFilter(v as Filter)}
+                items={[
+                  { value: "all", label: "All", count: counts.all },
+                  { value: "published", label: "Published", count: counts.published },
+                  { value: "draft", label: "Drafts", count: counts.draft },
+                ]}
+              />
+              <div className="flex min-w-[14rem] flex-1 items-center gap-2 sm:max-w-xs">
+                <Input
+                  type="search"
+                  aria-label="Search my cases"
+                  placeholder="Search title, modality, or ID"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+                {(filter !== "all" || query.trim() !== "") && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setFilter("all");
+                      setQuery("");
+                    }}
+                  >
+                    Clear
+                  </Button>
+                )}
+              </div>
+            </div>
             {visible.length === 0 ? (
-              <EmptyState title={`No ${filter} cases`} description="Try a different filter." />
+              <EmptyState
+                title={query.trim() ? "No matching cases" : `No ${filter} cases`}
+                description="Try clearing your search or status filter."
+                action={
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      setFilter("all");
+                      setQuery("");
+                    }}
+                  >
+                    Show all cases
+                  </Button>
+                }
+              />
             ) : (
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {visible.map((c) => (
@@ -208,7 +255,8 @@ function CaseTile({
           {c.findingCount} finding{c.findingCount === 1 ? "" : "s"}
         </Badge>
       </div>
-      <p className="truncate text-xs text-muted">{c.caseId}</p>
+      <CaseReadinessPills c={c} />
+      <p className="truncate font-mono text-xs text-muted">{c.caseId}</p>
       <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-1">
         <Link href={`/studio/cases/${encodeURIComponent(c.caseId)}`}>
           <Button size="sm" variant="secondary" leadingIcon={<Pencil className="h-3.5 w-3.5" aria-hidden="true" />}>

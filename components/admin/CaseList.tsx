@@ -27,9 +27,10 @@ export function CaseList({
   onDelete: (c: AdminCaseRow) => void;
 }) {
   return (
-    <div className="overflow-hidden rounded-xl border border-subtle bg-elevated shadow-sm">
+    <div className="overflow-x-auto rounded-xl border border-subtle bg-elevated shadow-sm">
+      <div className="min-w-0 lg:min-w-[56rem]">
       {/* Header row (wide screens only). */}
-      <div className="hidden grid-cols-[minmax(0,1fr)_5rem_8rem_7rem_5.5rem_auto] items-center gap-4 border-b border-subtle px-4 py-2.5 text-xs font-medium uppercase tracking-wide text-muted lg:grid">
+      <div className="hidden grid-cols-[minmax(0,1fr)_5rem_8rem_7rem_5.5rem_13.5rem] items-center gap-4 border-b border-subtle px-4 py-2.5 text-xs font-medium uppercase tracking-wide text-muted lg:grid">
         <span>Case</span>
         <span>Modality</span>
         <span>Patient</span>
@@ -46,7 +47,7 @@ export function CaseList({
               key={c.caseId}
               className={cn(
                 "flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-surface/40",
-                "lg:grid lg:grid-cols-[minmax(0,1fr)_5rem_8rem_7rem_5.5rem_auto] lg:items-center lg:gap-4",
+                "lg:grid lg:grid-cols-[minmax(0,1fr)_5rem_8rem_7rem_5.5rem_13.5rem] lg:items-center lg:gap-4",
                 busy && "opacity-60"
               )}
             >
@@ -138,6 +139,7 @@ export function CaseList({
           );
         })}
       </ul>
+      </div>
     </div>
   );
 }

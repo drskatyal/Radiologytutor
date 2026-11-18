@@ -24,6 +24,7 @@ import {
   Skeleton,
 } from "@/components/ui";
 import { StudioHeader } from "./StudioHeader";
+import { caseReadiness, CaseReadinessPills } from "./CaseReadiness";
 import { fetchCases, fetchCourses } from "@/components/admin/api";
 import type { AdminCaseRow, Course } from "@/components/admin/types";
 
@@ -54,6 +55,20 @@ export function StudioHome() {
 
   const published = useMemo(() => cases.filter((c) => c.status === "published"), [cases]);
   const drafts = useMemo(() => cases.filter((c) => c.status === "draft"), [cases]);
+  const pipelineCounts = useMemo(() => {
+    let studyLinked = 0;
+    let captured = 0;
+    let approved = 0;
+    let live = 0;
+    for (const c of cases) {
+      const r = caseReadiness(c);
+      if (r.studyLinked) studyLinked += 1;
+      if (r.captured) captured += 1;
+      if (r.approved) approved += 1;
+      if (r.published) live += 1;
+    }
+    return { studyLinked, captured, approved, live };
+  }, [cases]);
   const recordTarget = drafts[0] ?? cases.find((c) => c.findingCount === 0);
 
   return (
@@ -153,6 +168,26 @@ export function StudioHome() {
                   hint="Sequences you teach"
                 />
               </div>
+              {cases.length > 0 && (
+                <div
+                  aria-label="Case readiness pipeline"
+                  className="grid gap-3 rounded-xl border border-subtle bg-elevated/60 p-4 sm:grid-cols-4"
+                >
+                  {[
+                    { step: "1. Study linked", count: pipelineCounts.studyLinked },
+                    { step: "2. Dictation captured", count: pipelineCounts.captured },
+                    { step: "3. Findings approved", count: pipelineCounts.approved },
+                    { step: "4. Published", count: pipelineCounts.live },
+                  ].map((stage) => (
+                    <div key={stage.step} className="flex flex-col gap-0.5">
+                      <span className="text-xs font-medium text-muted">{stage.step}</span>
+                      <span className="font-display text-lg font-semibold tabular-nums text-primary">
+                        {stage.count} / {cases.length}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </section>
 
             <section className="flex flex-col gap-4">
@@ -299,6 +334,7 @@ function CaseSummary({ c }: { c: AdminCaseRow }) {
           {c.findingCount} finding{c.findingCount === 1 ? "" : "s"}
         </Badge>
       </div>
+      <CaseReadinessPills c={c} />
       <div className="mt-auto flex flex-wrap gap-1.5 pt-1">
         <Link href={`/studio/cases/${encodeURIComponent(c.caseId)}`}>
           <Button size="sm" variant="secondary" leadingIcon={<PenLine className="h-3.5 w-3.5" aria-hidden="true" />}>

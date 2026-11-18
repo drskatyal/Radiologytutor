@@ -54,6 +54,7 @@ export function Tabs({
     >
       <TabsPrimitive.List
         className={cn(
+          "max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
           isUnderline
             ? cn("flex items-center gap-1 border-b", imaging ? "border-white/10" : "border-subtle")
             : imaging
@@ -70,7 +71,7 @@ export function Tabs({
               value={item.value}
               disabled={item.disabled}
               className={cn(
-                "relative flex items-center gap-2 text-sm font-medium transition-colors",
+                "relative flex shrink-0 whitespace-nowrap items-center gap-2 text-sm font-medium transition-colors",
                 imaging
                   ? "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
                   : "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas",

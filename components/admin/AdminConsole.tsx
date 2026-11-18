@@ -10,8 +10,10 @@ import {
   Breadcrumbs,
   Button,
   EmptyState,
+  Input,
   Modal,
   PageContainer,
+  Select,
   Skeleton,
   Tabs,
   useToast,
@@ -43,6 +45,8 @@ export function AdminConsole() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
+  const [modalityFilter, setModalityFilter] = useState("all");
   const [section, setSection] = useState<Section>("cases");
   const [platformStaff, setPlatformStaff] = useState(false);
   const sectionTouched = useRef(false);
@@ -97,10 +101,34 @@ export function AdminConsole() {
     [cases]
   );
 
-  const visible = useMemo(
-    () => (filter === "all" ? cases : cases.filter((c) => c.status === filter)),
-    [cases, filter]
-  );
+  const modalities = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of cases) {
+      const m = c.modality?.trim();
+      if (m) set.add(m);
+    }
+    return [...set].sort();
+  }, [cases]);
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return cases.filter((c) => {
+      if (filter !== "all" && c.status !== filter) return false;
+      if (modalityFilter !== "all" && c.modality !== modalityFilter) return false;
+      if (!q) return true;
+      return [c.title, c.caseId, c.modality, c.specialty ?? "", c.patientName ?? ""]
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [cases, filter, modalityFilter, query]);
+
+  const hasFilters = filter !== "all" || modalityFilter !== "all" || query.trim() !== "";
+  function clearFilters() {
+    setFilter("all");
+    setModalityFilter("all");
+    setQuery("");
+  }
 
   function mergeCase(updated: Case) {
     setCases((prev) =>
@@ -185,7 +213,7 @@ export function AdminConsole() {
           ]}
         />
         {section === "cases" && !loading && !loadError && cases.length > 0 && (
-          <div className="mt-4">
+          <div className="mt-4 flex flex-wrap items-center gap-3">
             <Tabs
               value={filter}
               onValueChange={(v) => setFilter(v as Filter)}
@@ -195,6 +223,39 @@ export function AdminConsole() {
                 { value: "draft", label: "Drafts", count: counts.draft },
               ]}
             />
+            <div className="min-w-[13rem] flex-1 sm:max-w-xs">
+              <Input
+                type="search"
+                aria-label="Search admin cases"
+                placeholder="Search title, patient, modality, or ID"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+            {modalities.length > 0 && (
+              <div className="min-w-[9rem]">
+                <Select
+                  aria-label="Filter by modality"
+                  value={modalityFilter}
+                  onChange={(e) => setModalityFilter(e.target.value)}
+                >
+                  <option value="all">All modalities</option>
+                  {modalities.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+            <span className="text-xs tabular-nums text-muted">
+              Showing {visible.length} of {cases.length}
+            </span>
+            {hasFilters && (
+              <Button size="sm" variant="ghost" onClick={clearFilters}>
+                Clear filters
+              </Button>
+            )}
           </div>
         )}
       </PageHeader>
@@ -250,7 +311,17 @@ export function AdminConsole() {
             }
           />
         ) : visible.length === 0 ? (
-          <EmptyState title={`No ${filter} cases`} description="Try a different filter." />
+          <EmptyState
+            title="No matching cases"
+            description="Try clearing your search or status filter."
+            action={
+              hasFilters ? (
+                <Button variant="secondary" onClick={clearFilters}>
+                  Clear filters
+                </Button>
+              ) : undefined
+            }
+          />
         ) : (
           <CaseList
             cases={visible}
