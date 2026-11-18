@@ -192,14 +192,21 @@ export function CaseViewer({
             />
           ) : null}
           {showTeach ? (
-            <Link href={caseTeachHref(caseId)}>
-              <Button
-                size="sm"
-                leadingIcon={<GraduationCap className="h-3.5 w-3.5" aria-hidden="true" />}
-              >
-                Teach
-              </Button>
-            </Link>
+            <>
+              <Link href={caseTeachHref(caseId)}>
+                <Button
+                  size="sm"
+                  leadingIcon={<GraduationCap className="h-3.5 w-3.5" aria-hidden="true" />}
+                >
+                  Teach
+                </Button>
+              </Link>
+              <Link href={`/case/${encodeURIComponent(caseId)}?mode=exam`}>
+                <Button size="sm" variant="secondary">
+                  Exam
+                </Button>
+              </Link>
+            </>
           ) : null}
         </div>
       </header>

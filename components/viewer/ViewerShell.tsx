@@ -84,11 +84,11 @@ export function ViewerShell({ home, product, badge, actions, source = { kind: "l
           {actions}
         </div>
       </header>
-      <main className="flex min-h-0 flex-1 flex-col" aria-label="DICOM viewer">
+      <div className="flex min-h-0 flex-1 flex-col" role="region" aria-label="Imaging workspace">
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-6 sm:py-10 has-[[data-testid=local-stage]]:overflow-visible has-[[data-testid=local-stage]]:p-0">
           <ViewerFrame tone="reading" source={source} />
         </div>
-      </main>
+      </div>
       {/* Theme tokens, so the links read on the paper landing and on the black reading room alike. */}
       {/* The diagnostic-use notice sits here, server-rendered and visible at every width,
           on the landing and while a study is open. On a phone with a study open

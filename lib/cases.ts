@@ -2721,6 +2721,44 @@ export async function findActiveExam(orgId: string, userId: string, caseId?: str
   return (await examSessions.find({ orgId, userId, caseId, status: "active" }))[0] ?? null;
 }
 
+export interface UserExamAttemptSummary {
+  attemptId: string;
+  caseId: string;
+  status: "active" | "closed";
+  round: number;
+  updatedAt: string;
+  answerCount: number;
+  /** Populated ONLY when status === "closed"; active attempts never expose scores. */
+  scorePercent?: number;
+}
+
+export async function listExamAttemptsForUser(
+  orgId: string,
+  userId: string
+): Promise<UserExamAttemptSummary[]> {
+  if (!orgId || !userId) return [];
+  const rows = await examSessions.find({ orgId, userId });
+  return rows
+    .filter((row) => row.orgId === orgId && row.userId === userId)
+    .map((row) => {
+      const lastAnswerAt = row.answers.at(-1)?.at;
+      const updatedAt = row.closedAt ?? lastAnswerAt ?? row.createdAt;
+      const summary: UserExamAttemptSummary = {
+        attemptId: row.id,
+        caseId: row.caseId,
+        status: row.status,
+        round: row.round ?? 1,
+        updatedAt,
+        answerCount: row.answers.length,
+      };
+      if (row.status === "closed" && typeof row.finalScore?.score === "number") {
+        summary.scorePercent = row.finalScore.score;
+      }
+      return summary;
+    })
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
 /** Atomic case transition shared by finding versions and other case mutations. */
 export async function mutateCase(orgId: string, caseId: string, change: (data: Case) => Case): Promise<Case> {
   return normalizeCase(await casesStore.mutate(caseId, raw => {

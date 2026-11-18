@@ -149,8 +149,17 @@ export function AuthForm({
       )}
 
       {mode === "sign-in" && demoEnabled && (
-        <div className={googleEnabled ? "mt-3" : "mt-6"}>
+        <div className={cn("rounded-xl border border-subtle bg-elevated/60 p-3", googleEnabled ? "mt-3" : "mt-6")}>
+          <p className="mb-2 text-xs text-secondary">
+            Instant demo access: open the <span className="font-medium text-primary">Student Library</span>, build cases in <span className="font-medium text-primary">Teacher Studio</span>, or continue as admin.
+          </p>
           <DemoSignInButton next={dest} />
+          <p className="mt-2.5 text-center text-xs text-secondary">
+            Want local DICOM viewing only?{" "}
+            <Link href="/viewer" className="font-medium text-accent hover:underline">
+              Open Free DICOM Viewer
+            </Link>
+          </p>
         </div>
       )}
 

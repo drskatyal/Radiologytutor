@@ -337,7 +337,12 @@ export function SignOutButton({ className }: { className?: string }) {
     if (busy) return;
     setBusy(true);
     try {
-      await fetch("/api/auth/sign-out", { method: "POST", credentials: "include" });
+      await fetch("/api/auth/sign-out", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+        credentials: "include",
+      });
       await fetch("/api/auth/demo", { method: "DELETE", credentials: "include" });
       // Converted DICOM chunks cached on this device belong to the session
       // that fetched them (lib/dicomCdn/deviceCache.ts).

@@ -66,6 +66,10 @@ export default async function LibraryPage() {
         studyCount: studyUidsForCase(item).length,
         hasPack: caseHasTeachingPack(item),
         sharePath: live ? sharePath(live.id) : null,
+        specialty: item.specialty,
+        difficulty: item.difficulty,
+        findingCount: item.findings.length,
+        clinicalHistory: item.clinicalHistory,
       };
     });
   } catch (err) {

@@ -2,6 +2,7 @@ import Link from "next/link";
 import {
   Award,
   Bookmark,
+  ClipboardCheck,
   GraduationCap,
   Library,
 } from "lucide-react";
@@ -9,6 +10,7 @@ import {
   getCourse,
   getCasesByIds,
   listEnrollmentsForUser,
+  listExamAttemptsForUser,
   listProgressForUser,
   listWishlistForUser,
   listCertificatesForUser,
@@ -62,13 +64,44 @@ export default async function LearningPage() {
     );
   }
 
+  const DATE_UTC = new Intl.DateTimeFormat("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+
   const orgId = await activeOrgId();
-  const [enrollments, progressList, wishlist, certificates] = await Promise.all([
+  const [enrollments, progressList, wishlist, certificates, examAttempts] = await Promise.all([
     listEnrollmentsForUser(session.user.id),
     listProgressForUser(session.user.id),
     listWishlistForUser(session.user.id),
     listCertificatesForUser(session.user.id),
+    listExamAttemptsForUser(orgId, session.user.id),
   ]);
+
+  const completedCaseIds = new Set<string>();
+  for (const p of progressList) {
+    if (p.orgId !== orgId) continue;
+    for (const id of p.completedCaseIds ?? []) completedCaseIds.add(id);
+  }
+  const closedExams = examAttempts.filter((a) => a.status === "closed");
+  const scoredExams = closedExams.filter((a) => typeof a.scorePercent === "number");
+  const avgExamScore =
+    scoredExams.length > 0
+      ? Math.round(
+          scoredExams.reduce((sum, a) => sum + (a.scorePercent ?? 0), 0) / scoredExams.length
+        )
+      : null;
+
+  const examCases =
+    examAttempts.length > 0
+      ? await getCasesByIds(
+          orgId,
+          Array.from(new Set(examAttempts.map((a) => a.caseId)))
+        )
+      : [];
+  const examCaseById = new Map(examCases.map((c) => [c.caseId, c]));
 
   const activeEnrollments = enrollments.filter(
     (e) => e.status === "active" && e.orgId === orgId
@@ -109,7 +142,117 @@ export default async function LearningPage() {
       />
 
       <PageContainer className="flex flex-col gap-10">
+        <section aria-label="Learning summary" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-xl border border-subtle bg-elevated p-4">
+            <p className="text-xs font-medium uppercase tracking-wide text-muted">
+              Cases completed
+            </p>
+            <p className="mt-1 font-display text-2xl font-semibold tabular-nums text-primary">
+              {completedCaseIds.size}
+            </p>
+          </div>
+          <div className="rounded-xl border border-subtle bg-elevated p-4">
+            <p className="text-xs font-medium uppercase tracking-wide text-muted">
+              Courses enrolled
+            </p>
+            <p className="mt-1 font-display text-2xl font-semibold tabular-nums text-primary">
+              {enrolledCourses.length}
+            </p>
+          </div>
+          <div className="rounded-xl border border-subtle bg-elevated p-4">
+            <p className="text-xs font-medium uppercase tracking-wide text-muted">
+              Completed exams
+            </p>
+            <p className="mt-1 font-display text-2xl font-semibold tabular-nums text-primary">
+              {closedExams.length}
+            </p>
+          </div>
+          <div className="rounded-xl border border-subtle bg-elevated p-4">
+            <p className="text-xs font-medium uppercase tracking-wide text-muted">
+              Avg exam score
+            </p>
+            <p className="mt-1 font-display text-2xl font-semibold tabular-nums text-primary">
+              {avgExamScore !== null ? `${avgExamScore}%` : "—"}
+            </p>
+          </div>
+        </section>
+
         {continueItems.length > 0 && <ContinueLearning items={continueItems} />}
+
+        <section aria-labelledby="exams-heading">
+          <SectionHeading
+            id="exams-heading"
+            title="Blind exam attempts"
+            description="Practice reads taken under blind examination conditions."
+            icon={<ClipboardCheck />}
+            aside={
+              <Badge variant="neutral" className="tabular-nums">
+                {examAttempts.length}
+              </Badge>
+            }
+          />
+          {examAttempts.length === 0 ? (
+            <EmptyState
+              className="mt-4"
+              icon={<ClipboardCheck aria-hidden="true" />}
+              title="No blind exam attempts yet"
+              description="Open any case with a teaching pack and choose Blind Exam to test yourself without spoilers."
+              action={
+                <Link href="/library">
+                  <Button variant="secondary">Explore cases</Button>
+                </Link>
+              }
+            />
+          ) : (
+            <ul className="mt-4 grid gap-3 sm:grid-cols-2">
+              {examAttempts.slice(0, 8).map((attempt) => {
+                const c = examCaseById.get(attempt.caseId);
+                const isClosed = attempt.status === "closed";
+                const updatedDate = new Date(attempt.updatedAt);
+                const when = Number.isNaN(updatedDate.getTime())
+                  ? ""
+                  : DATE_UTC.format(updatedDate);
+                return (
+                  <li
+                    key={attempt.attemptId}
+                    className="flex flex-col justify-between gap-3 rounded-xl border border-subtle bg-elevated p-4"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate font-display text-sm font-semibold text-primary">
+                          {isClosed ? (c?.title ?? attempt.caseId) : "Imaging examination"}
+                        </p>
+                        <p className="mt-1 text-xs text-muted tabular-nums">
+                          Try #{attempt.round} · {attempt.answerCount} {attempt.answerCount === 1 ? "answer" : "answers"}
+                          {when ? ` · ${when}` : ""}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {c?.modality ? <Badge variant="neutral">{c.modality}</Badge> : null}
+                        {isClosed ? (
+                          <Badge variant="success" className="tabular-nums">
+                            {attempt.scorePercent ?? 0}%
+                          </Badge>
+                        ) : (
+                          <Badge variant="accent">In progress</Badge>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-end gap-2">
+                      <Link
+                        href={`/case/${encodeURIComponent(attempt.caseId)}?mode=exam&attempt=${encodeURIComponent(attempt.attemptId)}`}
+                      >
+                        <Button size="sm" variant={isClosed ? "secondary" : "primary"}>
+                          {isClosed ? "Review attempt" : "Resume exam"}
+                        </Button>
+                      </Link>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
 
         <section aria-labelledby="enrolled-heading">
           <SectionHeading
@@ -238,11 +381,7 @@ export default async function LearningPage() {
                     </span>
                     <span className="text-xs text-muted">
                       Issued{" "}
-                      {new Date(cert.issuedAt).toLocaleDateString(undefined, {
-                        year: "numeric",
-                        month: "long",
-                        day: "numeric",
-                      })}
+                      {DATE_UTC.format(new Date(cert.issuedAt))}
                     </span>
                     <Badge variant="neutral">Certificate of Completion</Badge>
                   </Link>
