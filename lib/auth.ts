@@ -303,10 +303,14 @@ async function readDemoSession(): Promise<AppSession | null> {
     // A teacher/admin demo cookie minted before the production lockdown is
     // still signed and unexpired. It must not resolve to an author session.
     if (!demoIdentityAllowed(userId)) return null;
-    await ensureDemoIdentity();
-    const user = await getUser(userId);
-    if (!user) return null;
-    return sessionFromDomainUser(user);
+    let user = await getUser(userId);
+    let session = user ? await sessionFromDomainUser(user) : null;
+    if (!session || session.memberships.length === 0) {
+      await ensureDemoIdentity();
+      user = await getUser(userId);
+      session = user ? await sessionFromDomainUser(user) : null;
+    }
+    return session;
   } catch {
     return null;
   }

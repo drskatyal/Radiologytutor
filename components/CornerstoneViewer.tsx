@@ -45,7 +45,7 @@ import { imageGeometry } from "@/lib/anchors/geometryCache";
 import { matchesView } from "../lib/journal/match";
 import { RenderCoordinator, ViewRequestError } from "../lib/journal/renderAck";
 import { applyRecordedPan, displayedSnapshot, imagePointEvidence, validSnapshot } from "../lib/journal/viewer";
-import { approvedStackIndex } from "../lib/harness/approvedTools";
+import { approvedStackIndex, toolFrameFromImageId } from "../lib/harness/approvedTools";
 import type { RenderConfirmedViewer } from "../lib/viewerController";
 import { safeErrorText } from "@flowrad/viewer-core/safeLog";
 import { syntheticDicomBytes } from "@flowrad/viewer-core/syntheticDicom";
@@ -1919,8 +1919,19 @@ export default function CornerstoneViewer({
           setPainted(true);
           setStatus((prev) => (prev.startsWith("Error") ? prev : "Loading stack…"));
         };
+        let cameraAtFit = true;
+        let restoring = false;
+        const isCameraAtFit = (vp: DrivableViewport): boolean => {
+          try {
+            const p = vp.getPan();
+            return Math.abs(vp.getZoom() - 1) < 0.015 && Math.hypot(p[0], p[1]) < 0.5;
+          } catch {
+            return true;
+          }
+        };
         const finishStack = (seriesUID: string, ids: string[], openIndex: number) => {
           stackIdsRef.current = ids;
+          cameraAtFit = true;
           // A cardiac loop authored at 30 fps should play at 30, not at our
           // default. CineRate (0018,0040) when the series carries one.
           try {
@@ -2039,10 +2050,49 @@ export default function CornerstoneViewer({
         let requestEpoch = 0;
         let replayGeometry: ReplayShape[] = [];
         let refreshReplayGeometry = () => {};
+        const toolFrameForImageId = (id: string): { studyUID: string; seriesUID: string; sopUID: string; frame: number } | null => {
+          const fromUrl = toolFrameFromImageId(id);
+          if (fromUrl) return fromUrl;
+          if (!id) return null;
+          const series = core.metaData.get("generalSeriesModule", id) as Record<string, unknown> | undefined;
+          const sop = core.metaData.get("sopCommonModule", id) as Record<string, unknown> | undefined;
+          const study = core.metaData.get("generalStudyModule", id) as Record<string, unknown> | undefined;
+          const uid = (v: unknown) => (typeof v === "string" && /^\d+(\.\d+)+$/.test(v.trim()) ? v.trim() : null);
+          const studyUID = uid(series?.studyInstanceUID) ?? uid(study?.studyInstanceUID);
+          const seriesUID = uid(series?.seriesInstanceUID);
+          const sopUID = uid(sop?.sopInstanceUID);
+          const fm = /\/frames\/([1-9]\d*)|[?&]frame=([1-9]\d*)(?:[&#]|$)/.exec(id);
+          const frame = fm ? Number(fm[1] ?? fm[2]) : 1;
+          return studyUID && seriesUID && sopUID ? { studyUID, seriesUID, sopUID, frame } : null;
+        };
+        const stackIndexForTarget = (
+          target: { studyUID: string; seriesUID: string; sopUID: string; frame: number },
+          ids: readonly string[]
+        ): number | null => {
+          const direct = approvedStackIndex(target, ids);
+          if (direct !== null) return direct;
+          const matches = ids.flatMap((id, i) => {
+            const f = toolFrameForImageId(id);
+            return f &&
+              f.studyUID === target.studyUID &&
+              f.seriesUID === target.seriesUID &&
+              f.sopUID === target.sopUID &&
+              f.frame === target.frame
+              ? [i]
+              : [];
+          });
+          return matches.length === 1 ? matches[0] : null;
+        };
         const onImageRendered = (event: Event) => {
           const detail = (event as CustomEvent).detail;
           if (disposed || detail?.viewportId !== viewportId || mprHeld || mprSessionRef.current) return;
-          const snapshot = displayedSnapshot(viewport, viewportId, journalLayoutRef.current, ++renderSeq);
+          const snapshot = displayedSnapshot(
+            viewport,
+            viewportId,
+            journalLayoutRef.current,
+            ++renderSeq,
+            toolFrameForImageId(viewport.getCurrentImageId?.() ?? "")
+          );
           if (!snapshot) return;
           el.dataset.viewerSnapshot = JSON.stringify(snapshot);
           renders.publish({ snapshot, at: performance.now(), displayIndex: viewport.getCurrentImageIdIndex() });
@@ -2342,6 +2392,7 @@ export default function CornerstoneViewer({
           publishView();
           const vp = viewportRef.current;
           if (!vp) return;
+          if (!restoring && !suppressed()) cameraAtFit = isCameraAtFit(vp);
           rememberPresentation();
           scheduleReadout();
           const now = performance.now();
@@ -2421,7 +2472,7 @@ export default function CornerstoneViewer({
           // A debounced tool callback must still name the displayed image; never
           // project an old stroke through a newer slice or camera.
           if (vp && latest && currentId && raw.metadata?.referencedImageId === currentId && !mprHeld && !mprSessionRef.current) {
-            const current = displayedSnapshot(vp, viewportId, journalLayoutRef.current, latest.renderSeq);
+            const current = displayedSnapshot(vp, viewportId, journalLayoutRef.current, latest.renderSeq, toolFrameForImageId(currentId));
             const data = (vp as DrivableViewport & { getImageData?: () => { dimensions?: number[]; imageData?: { worldToIndex: (world: number[], out: number[]) => number[] | void } } }).getImageData?.();
             const dims = data?.dimensions;
             if (current && matchesView(current, latest) && data?.imageData && dims && dims.length >= 2) {
@@ -2474,6 +2525,7 @@ export default function CornerstoneViewer({
           "CORNERSTONE_TOOLS_ANNOTATION_MODIFIED";
 
         el.addEventListener(core.Enums.Events.IMAGE_RENDERED, onImageRendered);
+        viewport.render();
         el.addEventListener(stackEvt, emitSlice as EventListener);
         el.addEventListener(voiEvt, emitVoi as EventListener);
         el.addEventListener(camEvt, emitCamera as EventListener);
@@ -2961,6 +3013,7 @@ export default function CornerstoneViewer({
           turnable.setCamera?.({ flipHorizontal: false, flipVertical: false });
           setTurnedMarkers(null);
           vp.render();
+          cameraAtFit = true;
           setInverted(vp.getProperties().invert ?? false);
           setActivePreset(null);
           rememberPresentation();
@@ -2977,6 +3030,7 @@ export default function CornerstoneViewer({
           try {
             vp.resetCamera();
             vp.render();
+            cameraAtFit = true;
             emitCamera();
           } catch {
             /* a 0x0 pane has no camera to fit */
@@ -3234,6 +3288,7 @@ export default function CornerstoneViewer({
                 if (live && !mprHeld) {
                   live.setZoom(e.zoom);
                   live.setPan(e.pan);
+                  cameraAtFit = isCameraAtFit(live);
                   live.render();
                 }
                 break;
@@ -3495,6 +3550,7 @@ export default function CornerstoneViewer({
           if (totalMs <= 0) {
             if (toZoom != null) vp.setZoom(toZoom);
             if (toPan) vp.setPan(toPan);
+            cameraAtFit = isCameraAtFit(vp);
             vp.render();
             return;
           }
@@ -3519,7 +3575,10 @@ export default function CornerstoneViewer({
                 ]);
               }
               vp.render();
-            }, resolve);
+            }, () => {
+              cameraAtFit = isCameraAtFit(vp);
+              resolve();
+            });
           });
         };
 
@@ -3571,7 +3630,6 @@ export default function CornerstoneViewer({
           return normalizeMeasurements(mapped);
         };
 
-        let restoring = false;
         let pendingForce = false;
         const applyLayoutRestore = (force: boolean) => {
           const vp = viewportRef.current;
@@ -3605,57 +3663,72 @@ export default function CornerstoneViewer({
             live,
             lastGood,
           });
+          const keepCamera = cameraAtFit && width >= 2 && height >= 2 ? false : plan.keepCamera;
+          const reapply = cameraAtFit && width >= 2 && height >= 2 ? null : plan.reapply;
           const gen = ++layoutGen;
           restoring = true;
+          beginSuppress();
+          let deferred = false;
           try {
             try {
-              engine.resize(true, plan.keepCamera);
+              engine.resize(true, keepCamera);
             } catch (err) {
               console.warn("CornerstoneViewer layout restore", safeErrorText(err));
             }
             const paint = () => {
-              if (gen !== layoutGen) return;
-              const current = viewportRef.current;
-              if (!current) return;
-              if (!plan.keepCamera) {
-                try {
-                  current.resetCamera();
-                } catch {
-                  /* resize already fitted */
-                }
-                if (plan.reapply) {
+              try {
+                if (gen !== layoutGen) return;
+                const current = viewportRef.current;
+                if (!current) return;
+                if (!keepCamera) {
                   try {
-                    current.setZoom(plan.reapply.zoom);
-                    current.setPan(plan.reapply.pan);
+                    current.resetCamera();
                   } catch {
-                    /* the fit camera still shows the slice */
+                    /* resize already fitted */
+                  }
+                  if (reapply) {
+                    try {
+                      current.setZoom(reapply.zoom);
+                      current.setPan(reapply.pan);
+                    } catch {
+                      /* the fit camera still shows the slice */
+                    }
                   }
                 }
+                // Read the pin now, not the VOI captured when this resize was
+                // scheduled. A teach beat may have set lung windows since, and
+                // resize/resetCamera must not leave the DICOM default behind.
+                // Kept when the camera is kept — compare close included.
+                const snapshot =
+                  plan.ww != null && plan.wc != null ? { ww: plan.ww, wc: plan.wc } : null;
+                const wanted = resolveViewportVoi({
+                  requested: pinnedVoi,
+                  live: snapshot,
+                });
+                if (wanted) writeVoi(wanted.ww, wanted.wc);
+                current.render();
+                lastRestoreW = width;
+                lastRestoreH = height;
+                rememberPresentation();
+                publishView();
+              } finally {
+                if (deferred) {
+                  restoring = false;
+                  endSuppress();
+                }
               }
-              // Read the pin now, not the VOI captured when this resize was
-              // scheduled. A teach beat may have set lung windows since, and
-              // resize/resetCamera must not leave the DICOM default behind.
-              // Kept when the camera is kept — compare close included.
-              const snapshot =
-                plan.ww != null && plan.wc != null ? { ww: plan.ww, wc: plan.wc } : null;
-              const wanted = resolveViewportVoi({
-                requested: pinnedVoi,
-                live: snapshot,
-              });
-              if (wanted) writeVoi(wanted.ww, wanted.wc);
-              current.render();
-              lastRestoreW = width;
-              lastRestoreH = height;
-              rememberPresentation();
-              publishView();
             };
-            if (!plan.keepCamera && plan.sliceIndex !== vp.getCurrentImageIdIndex()) {
+            if (!keepCamera && plan.sliceIndex !== vp.getCurrentImageIdIndex()) {
+              deferred = true;
               Promise.resolve(vp.setImageIdIndex(plan.sliceIndex)).finally(paint);
             } else {
               paint();
             }
           } finally {
-            restoring = false;
+            if (!deferred) {
+              restoring = false;
+              endSuppress();
+            }
           }
         };
         const scheduleLayoutRestore = (force: boolean) => {
@@ -3707,17 +3780,18 @@ export default function CornerstoneViewer({
               if (target.viewportId !== viewportId || target.layout !== journalLayoutRef.current || mprHeld || mprSessionRef.current) throw new ViewRequestError("unavailable", "The recorded viewport layout is unavailable");
               await pending;
               if (disposed || signal.aborted || epoch !== requestEpoch) throw new ViewRequestError("cancelled", "View request superseded");
-              const list = seriesRef.current;
-              if (handle.activeSeriesUID !== target.seriesUID) {
-                const index = list?.findIndex(item => item.seriesInstanceUID === target.seriesUID) ?? -1;
-                if (index < 0) throw new ViewRequestError("missing_identity", "Recorded series not found");
-                await switchSeries(index, false);
+              let vp = viewportRef.current;
+              let index = vp ? stackIndexForTarget(target, vp.getImageIds()) : null;
+              if (index === null && handle.activeSeriesUID !== target.seriesUID) {
+                const sIdx = seriesRef.current?.findIndex(item => item.seriesInstanceUID === target.seriesUID) ?? -1;
+                if (sIdx < 0) throw new ViewRequestError("missing_identity", "Recorded series not found");
+                await switchSeries(sIdx, false);
+                if (disposed || signal.aborted || epoch !== requestEpoch) throw new ViewRequestError("cancelled", "View request superseded");
+                vp = viewportRef.current;
+                index = vp ? stackIndexForTarget(target, vp.getImageIds()) : null;
               }
-              if (disposed || signal.aborted || epoch !== requestEpoch) throw new ViewRequestError("cancelled", "View request superseded");
-              const vp = viewportRef.current;
-              const index = vp ? approvedStackIndex(target, vp.getImageIds()) : null;
               if (!vp || index === null) throw new ViewRequestError("missing_identity", "Recorded SOP/frame not found");
-              await vp.setImageIdIndex(index);
+              if (vp.getCurrentImageIdIndex() !== index) await vp.setImageIdIndex(index);
               if (disposed || signal.aborted || epoch !== requestEpoch) throw new ViewRequestError("cancelled", "View request superseded");
               cancelTweenRef.current();
               writeVoi(target.voi.ww, target.voi.wc);
@@ -3726,14 +3800,16 @@ export default function CornerstoneViewer({
               vp.setCamera?.({ flipHorizontal: target.camera.flipH, flipVertical: target.camera.flipV, viewPlaneNormal: target.orientation.normal, viewUp: target.orientation.up });
               vp.setZoom(target.camera.zoom);
               applyRecordedPan(vp, target.camera.pan);
+              cameraAtFit = isCameraAtFit(vp);
               vp.render();
             });
           },
           captureImagePoint: (x, y) => {
             const latest = renders.current?.snapshot ?? null;
             const vp = viewportRef.current;
-            if (!vp || mprHeld || mprSessionRef.current || !latest || approvedStackIndex(latest, [vp.getCurrentImageId?.() ?? ""]) !== 0) return null;
-            const now = displayedSnapshot(vp, viewportId, journalLayoutRef.current, latest.renderSeq);
+            const currentId = vp?.getCurrentImageId?.() ?? "";
+            if (!vp || mprHeld || mprSessionRef.current || !latest || stackIndexForTarget(latest, [currentId]) !== 0) return null;
+            const now = displayedSnapshot(vp, viewportId, journalLayoutRef.current, latest.renderSeq, toolFrameForImageId(currentId));
             if (!now || !matchesView(now, latest)) return null;
             const frame = readProjector();
             const point = frame?.unproject(x * frame.width, y * frame.height);

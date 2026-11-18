@@ -264,10 +264,13 @@ export function RecordingStudio({
   const pendingMarkers = useMemo(() => pendingSketchMarkers(sketchItems, findings), [sketchItems, findings]);
   const sketchItemsRef = useRef(sketchItems);
   sketchItemsRef.current = sketchItems;
+  const wasTakeActiveRef = useRef(false);
   useEffect(() => {
-    if (rr.phase === "recording" && sketchItemsRef.current.length) {
+    const takeActive = rr.phase === "starting" || rr.phase === "recording";
+    if (takeActive && !wasTakeActiveRef.current && sketchItemsRef.current.length) {
       rr.onViewerEvent({ type: "sketch", ...sketchSnapshot() } as ViewerEvent);
     }
+    wasTakeActiveRef.current = takeActive;
     if (rr.phase !== "replaying") endSketchReplay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rr.phase]);
@@ -390,25 +393,11 @@ export function RecordingStudio({
       return !open;
     });
   }, []);
-  const panelBeforeTake = useRef<boolean | null>(null);
-  // A retained take is processed only after the teacher confirms its media
-  // carry no patient identifiers (lib/captureSession). Say so on the bar —
-  // the button used to fail silently with the reason off in the side panel.
   // Why the last "Process and teach case" failed, kept on the record bar
   // (a toast vanished, and the AI-unavailable notice sat in the side panel).
   const [processError, setProcessError] = useState<string | null>(null);
   const mediaReviewPending = Boolean(rr.track?.captureSessionId) && !rr.mediaReviewed;
-  useEffect(() => {
-    if (recording && panelBeforeTake.current === null) {
-      panelBeforeTake.current = panelOpen;
-      setPanelOpen(false);
-    } else if (!recording && panelBeforeTake.current !== null) {
-      setPanelOpen(panelBeforeTake.current);
-      panelBeforeTake.current = null;
-    }
-    // panelOpen is read only at the start of a take.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [recording]);
+  const showSidePanel = panelOpen && !recording;
   const micBlocked = mic === "denied" || mic === "unsupported";
   const canSaveDraft = !!draft.label.trim();
 
@@ -1045,12 +1034,12 @@ export function RecordingStudio({
           <Button
             variant="ghost"
             size="sm"
-            leadingIcon={panelOpen ? <PanelRightClose className="h-4 w-4" /> : <PanelRightOpen className="h-4 w-4" />}
+            leadingIcon={showSidePanel ? <PanelRightClose className="h-4 w-4" /> : <PanelRightOpen className="h-4 w-4" />}
             onClick={togglePanel}
-            aria-pressed={panelOpen}
+            aria-pressed={showSidePanel}
             aria-controls="studio-side-panel"
           >
-            {panelOpen ? "Hide panel" : `Show panel${findings.length > 0 ? ` · ${findings.length}` : ""}`}
+            {showSidePanel ? "Hide panel" : `Show panel${findings.length > 0 ? ` · ${findings.length}` : ""}`}
           </Button>
           {(showStudentTest || caseData.findings.length > 0) && (
             <Button
@@ -1088,7 +1077,7 @@ export function RecordingStudio({
       <div
         className={cn(
           "grid min-h-0 min-w-0 flex-1 gap-4 overflow-x-clip p-3 sm:p-4",
-          panelOpen && "lg:grid-cols-[minmax(0,1fr)_380px]"
+          showSidePanel && "lg:grid-cols-[minmax(0,1fr)_380px]"
         )}
       >
         {/* ── Capture stage: the viewer takes all the height, the record bar
@@ -1293,7 +1282,7 @@ export function RecordingStudio({
               {reviewingTake && mediaReviewPending && (
                 <span role="status" className="text-xs text-warning">
                   Before processing: confirm the media review in the side panel
-                  {!panelOpen && (
+                  {!showSidePanel && (
                     <>
                       {" "}
                       <button type="button" className="font-medium underline underline-offset-2" onClick={togglePanel}>
@@ -1310,7 +1299,7 @@ export function RecordingStudio({
         {/* ── Capture column: scrolls on its own beside the fixed stage. ── */}
         <div
           id="studio-side-panel"
-          className={cn("flex min-w-0 flex-col gap-4 lg:min-h-0 lg:overflow-y-auto lg:pb-2 lg:pr-1", !panelOpen && "hidden")}
+          className={cn("flex min-w-0 flex-col gap-4 lg:min-h-0 lg:overflow-y-auto lg:pb-2 lg:pr-1", !showSidePanel && "hidden")}
         >
           <Card padded={false} className="p-4">
             <SketchShortcutHint />

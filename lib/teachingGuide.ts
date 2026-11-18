@@ -1034,6 +1034,18 @@ function ensureTrackClock(track: RecordedTrack): RecordedTrack {
  * When the mic produced no spans, authored prose (or the label) is stored instead
  * so Teach still has a narration clock.
  */
+export type WithTeachingTrack<T extends Partial<Finding>> = T & {
+  track: RecordedTrack;
+  durationMs: number;
+  teachingGuide: TeachingGuide;
+};
+
+export type CommittedFindingDraft<T extends Partial<Finding>> = WithTeachingTrack<T> & {
+  sliceIndex: number;
+  windowWidth?: number;
+  windowCenter?: number;
+};
+
 export function withRecordedTeaching<T extends Partial<Finding>>(
   base: T,
   track: RecordedTrack,
@@ -1044,7 +1056,7 @@ export function withRecordedTeaching<T extends Partial<Finding>>(
     spans?: NarrationSpan[];
   },
   liveMeasurements?: FindingMeasurement[]
-): T {
+): WithTeachingTrack<T> {
   const clocked = ensureTrackClock(track);
   const provided = narration.spans !== undefined ? narration.spans : clocked.narration;
   const normalized = normalizeNarrationSpans(provided, trackClockMs(clocked));
@@ -1076,7 +1088,7 @@ export function withRecordedTeaching<T extends Partial<Finding>>(
     durationMs: stored.durationMs,
     teachingGuide,
     ...(measurements.length ? { measurements } : {}),
-  };
+  } as WithTeachingTrack<T>;
 }
 
 /** How the spans on a saved take were timed. */
@@ -1182,7 +1194,7 @@ export function commitRecordedFinding<T extends Partial<Finding>>(
     take?: RecordedTakeNarration | null;
   },
   liveMeasurements?: FindingMeasurement[]
-): { finding: T; receipt: RecordedSaveReceipt } {
+): { finding: CommittedFindingDraft<T>; receipt: RecordedSaveReceipt } {
   const priorGuide = base.teachingGuide;
   const priorWasDemo = Boolean(priorGuide?.beats?.length) && !teacherTrackPresent(base);
   const clocked = ensureTrackClock(track);
@@ -1205,7 +1217,7 @@ export function commitRecordedFinding<T extends Partial<Finding>>(
     sliceIndex: money.sliceIndex,
     ...(money.ww != null ? { windowWidth: money.ww } : {}),
     ...(money.wc != null ? { windowCenter: money.wc } : {}),
-  };
+  } as CommittedFindingDraft<T>;
   const guide = finding.teachingGuide;
   const acts = (guide?.beats ?? [])
     .map((beat) => beat.act)
@@ -1350,7 +1362,7 @@ function trackFromAnnotatedLanding(
 export function commitAnnotatedFinding<T extends Partial<Finding>>(
   base: T,
   landing?: AnnotatedLanding
-): { finding: T; receipt: RecordedSaveReceipt } {
+): { finding: CommittedFindingDraft<T>; receipt: RecordedSaveReceipt } {
   return commitRecordedFinding(
     base,
     trackFromAnnotatedLanding(base, landing),
@@ -1376,7 +1388,7 @@ export function commitSpeakOnceWithoutMic<T extends Partial<Finding>>(
   base: T,
   track: RecordedTrack,
   liveMeasurements?: FindingMeasurement[]
-): { finding: T; receipt: RecordedSaveReceipt } {
+): { finding: CommittedFindingDraft<T>; receipt: RecordedSaveReceipt } {
   const noted: RecordedTrack = { ...track, voice: "notes" };
   return commitRecordedFinding(
     base,

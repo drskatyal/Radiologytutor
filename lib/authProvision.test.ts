@@ -8,7 +8,7 @@ import { canAccessOrgResource } from "./authRoles.ts";
 import { SIGNUP_INTENT_COOKIE, SIGNUP_INTENT_HEADER } from "./signupIntent.ts";
 
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "flowrad-auth-provision-"));
-process.env.NODE_ENV = "test";
+(process.env as Record<string, string | undefined>).NODE_ENV = "test";
 process.env.BETTER_AUTH_SECRET = "auth-provision-test-secret-32chars!!";
 
 type Provision = typeof import("./authProvision.ts");

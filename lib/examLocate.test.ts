@@ -286,7 +286,8 @@ test("guide lines still accumulate while Teach owns the epoch", () => {
 });
 
 test("spoken progress captions the sentence in flight and keeps the transcript", () => {
-  const started = appendGuideTurn([], { id: "tour", role: "assistant" as const, text: "" }, 1, 1);
+  const initial: Array<{ id: string; role: "assistant"; text: string; liveCaption?: string }> = [];
+  const started = appendGuideTurn(initial, { id: "tour", role: "assistant", text: "" }, 1, 1);
   const first = commitSpokenProgress(started, "tour", "Follow the stack.", 1, 1);
   const second = commitSpokenProgress(first, "tour", "Name the nodule.", 1, 1);
   assert.equal(second[0]?.text, "Follow the stack. Name the nodule.");

@@ -182,7 +182,7 @@ test("calls onEnd once the clock passes the duration", () => {
 
 test("playTeachingGuide drives while the line is still speaking and primes the next say", async () => {
   const order: string[] = [];
-  let releaseFirst: (() => void) | null = null;
+  let releaseFirst = () => {};
   let said = 0;
   const guide: TeachingGuide = {
     durationMs: 800,
@@ -234,7 +234,7 @@ test("playTeachingGuide drives while the line is still speaking and primes the n
   assert.ok(order.indexOf("window") < order.indexOf("say:Lung windows."), order.join(" | "));
   assert.ok(order.indexOf("say:Lung windows.") < order.indexOf("prime:Lean in."), order.join(" | "));
   assert.equal(order.includes("zoom"), false, order.join(" | "));
-  releaseFirst?.();
+  releaseFirst();
   await ctrl.finished;
   assert.ok(order.includes("zoom"));
   assert.ok(order.indexOf("say:Lung windows.") < order.indexOf("zoom"));

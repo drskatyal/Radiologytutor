@@ -7,7 +7,7 @@ import { isPlatformSuperAdmin } from "./authRoles.ts";
 import { dashboardPath } from "./dashboardPath.ts";
 
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "flowrad-platform-dir-"));
-process.env.NODE_ENV = "test";
+(process.env as Record<string, string | undefined>).NODE_ENV = "test";
 
 type Cases = typeof import("./cases.ts");
 

@@ -1,8 +1,20 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { test } from "node:test";
 
 const script = "deploy/gcp/resolve-deploy-env.sh";
+
+function bashExecutable(): string {
+  if (process.platform !== "win32") return "bash";
+  for (const candidate of [
+    "C:\\Program Files\\Git\\bin\\bash.exe",
+    "C:\\Program Files (x86)\\Git\\bin\\bash.exe",
+  ]) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return "bash";
+}
 
 function bash(body: string, extra: Record<string, string> = {}): { stdout: string; stderr: string } {
   const source = [
@@ -10,7 +22,7 @@ function bash(body: string, extra: Record<string, string> = {}): { stdout: strin
     `source ${script}`,
     body,
   ].join("\n");
-  const result = spawnSync("bash", ["-c", source], {
+  const result = spawnSync(bashExecutable(), ["-c", source], {
     encoding: "utf8",
     env: { ...process.env, ...extra },
   });

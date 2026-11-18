@@ -32,6 +32,7 @@ test("primaryAnchor falls back to finding fields when anchors are absent", () =>
   const a = primaryAnchor(finding());
   assert.equal(a.seriesInstanceUID, "ser-a");
   assert.equal(a.sliceIndex, 3);
+  assert.ok(a.marker);
   assert.equal(a.marker.x_pct, 0.42);
   assert.equal(a.viewportRole, "primary");
 });

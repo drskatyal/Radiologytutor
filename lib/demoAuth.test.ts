@@ -6,14 +6,16 @@ import { join } from "node:path";
 import { dashboardPath } from "./dashboardPath.ts";
 import { canAccessOrgResource } from "./authRoles.ts";
 
+const env = process.env as Record<string, string | undefined>;
+
 // DATA_DIR is read when lib/cases.ts loads. Set it before the dynamic import.
-process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "flowrad-demo-auth-"));
-process.env.BETTER_AUTH_SECRET = "demo-auth-test-secret-32chars-min!!";
+env.DATA_DIR = mkdtempSync(join(tmpdir(), "flowrad-demo-auth-"));
+env.BETTER_AUTH_SECRET = "demo-auth-test-secret-32chars-min!!";
 // Hermetic: a parent shell may export NODE_ENV=production. Dev persona tests
 // opt back into the non-production cap; production cases set the env themselves.
-process.env.NODE_ENV = "test";
-delete process.env.DEMO_AUTH_ENABLED;
-delete process.env.DEMO_AUTH_MAX_ROLE;
+env.NODE_ENV = "test";
+delete env.DEMO_AUTH_ENABLED;
+delete env.DEMO_AUTH_MAX_ROLE;
 
 type DemoRoute = typeof import("../app/api/auth/demo/route.ts");
 type Cases = typeof import("./cases.ts");
@@ -36,7 +38,7 @@ interface DemoUser {
   email: string;
   name: string | null;
   membershipRole: string | null;
-  platformRole: string | null;
+  platformRole: "super_admin" | null;
 }
 
 function cookieSub(setCookie: string | null): string | null {
@@ -135,8 +137,8 @@ test("POST /api/auth/demo role=student stays a student and does not demote the t
 });
 
 test("Continue as demo still mints the platform super-admin outside production", async () => {
-  const previous = process.env.NODE_ENV;
-  process.env.NODE_ENV = "test";
+  const previous = env.NODE_ENV;
+  env.NODE_ENV = "test";
   try {
     const demo = await postDemo("super_admin");
     assert.equal(demo.status, 200);
@@ -153,26 +155,26 @@ test("Continue as demo still mints the platform super-admin outside production",
       "/admin"
     );
   } finally {
-    process.env.NODE_ENV = previous;
+    env.NODE_ENV = previous;
   }
 });
 
 async function withProdDemo(cap: string | undefined, run: () => Promise<void>) {
-  const previousNode = process.env.NODE_ENV;
-  const previousFlag = process.env.DEMO_AUTH_ENABLED;
-  const previousCap = process.env.DEMO_AUTH_MAX_ROLE;
-  process.env.NODE_ENV = "production";
-  process.env.DEMO_AUTH_ENABLED = "1";
-  if (cap === undefined) delete process.env.DEMO_AUTH_MAX_ROLE;
-  else process.env.DEMO_AUTH_MAX_ROLE = cap;
+  const previousNode = env.NODE_ENV;
+  const previousFlag = env.DEMO_AUTH_ENABLED;
+  const previousCap = env.DEMO_AUTH_MAX_ROLE;
+  env.NODE_ENV = "production";
+  env.DEMO_AUTH_ENABLED = "1";
+  if (cap === undefined) delete env.DEMO_AUTH_MAX_ROLE;
+  else env.DEMO_AUTH_MAX_ROLE = cap;
   try {
     await run();
   } finally {
-    process.env.NODE_ENV = previousNode;
-    if (previousFlag === undefined) delete process.env.DEMO_AUTH_ENABLED;
-    else process.env.DEMO_AUTH_ENABLED = previousFlag;
-    if (previousCap === undefined) delete process.env.DEMO_AUTH_MAX_ROLE;
-    else process.env.DEMO_AUTH_MAX_ROLE = previousCap;
+    env.NODE_ENV = previousNode;
+    if (previousFlag === undefined) delete env.DEMO_AUTH_ENABLED;
+    else env.DEMO_AUTH_ENABLED = previousFlag;
+    if (previousCap === undefined) delete env.DEMO_AUTH_MAX_ROLE;
+    else env.DEMO_AUTH_MAX_ROLE = previousCap;
   }
 }
 
@@ -233,6 +235,20 @@ test("DEMO_AUTH_MAX_ROLE=student locks the dev Teacher demo to a learner", async
   } finally {
     if (previousCap === undefined) delete process.env.DEMO_AUTH_MAX_ROLE;
     else process.env.DEMO_AUTH_MAX_ROLE = previousCap;
+  }
+});
+
+test("concurrent ensureDemoIdentity and membership reads never drop roles", async () => {
+  const store = await cases();
+  const reads = await Promise.all(
+    Array.from({ length: 12 }, async () => {
+      await store.ensureDemoIdentity();
+      return store.getMembershipForUserOrg("user_teacher", "org_demo");
+    })
+  );
+  for (const membership of reads) {
+    assert.equal(membership?.role, "author");
+    assert.equal(membership?.status, "active");
   }
 });
 });

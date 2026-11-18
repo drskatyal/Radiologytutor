@@ -1,5 +1,5 @@
 import { voiToWwWc } from "@flowrad/viewer-core/viewportVoi";
-import { toolFrameFromImageId } from "../harness/approvedTools";
+import { toolFrameFromImageId, type ToolFrame } from "../harness/approvedTools";
 import { VIEW_TOLERANCE } from "./match";
 import type { ViewerSnapshot } from "./types";
 
@@ -13,8 +13,14 @@ export interface SnapshotViewport {
 }
 
 /** Called only in IMAGE_RENDERED, never from a requested slice or camera event. */
-export function displayedSnapshot(vp: SnapshotViewport, viewportId: string, layout: string, renderSeq: number): ViewerSnapshot | null {
-  const identity = toolFrameFromImageId(vp.getCurrentImageId?.() ?? "");
+export function displayedSnapshot(
+  vp: SnapshotViewport,
+  viewportId: string,
+  layout: string,
+  renderSeq: number,
+  fallbackIdentity?: ToolFrame | null
+): ViewerSnapshot | null {
+  const identity = toolFrameFromImageId(vp.getCurrentImageId?.() ?? "") ?? fallbackIdentity ?? null;
   const props = vp.getProperties();
   const camera = vp.getCamera?.();
   const voi = voiToWwWc(props.voiRange);

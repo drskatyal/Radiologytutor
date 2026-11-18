@@ -1,5 +1,5 @@
-// Minimal ambient types for `adm-zip` (the package ships no .d.ts). We only use
-// a tiny slice of its API server-side to expand uploaded .zip archives.
+// Ambient types for `adm-zip` (the package ships no .d.ts). Used by
+// server-side .zip ingestion and DICOM export/ZIP tests.
 declare module "adm-zip" {
   interface IZipEntry {
     entryName: string;
@@ -7,8 +7,13 @@ declare module "adm-zip" {
     getData(): Buffer;
   }
   class AdmZip {
-    constructor(buffer?: Buffer);
+    constructor(input?: Buffer | string);
     getEntries(): IZipEntry[];
+    readFile(entry: string | IZipEntry): Buffer | null;
+    addFile(entryName: string, data: Buffer, comment?: string, attr?: number): void;
+    addLocalFolder(localPath: string, zipPath?: string): void;
+    toBuffer(): Buffer;
+    writeZip(targetFileName: string): void;
   }
   export = AdmZip;
 }

@@ -133,7 +133,7 @@ test("B Docker static contract: checked production build, non-root standalone ru
 });
 
 test("B Docker context excludes credentials and test state; Railway configuration is absent and probes use healthz", () => {
-  const ignored = new Set(readFileSync(".dockerignore", "utf8").split("\n"));
+  const ignored = new Set(readFileSync(".dockerignore", "utf8").split(/\r?\n/));
   for (const pattern of [".env", ".env.*", "**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/*credentials*.json", "**/*service-account*.json", "**/.aws", "**/.config", "**/.gcloud", "**/.ssh", "**/.npmrc", ".radlearn-tmp", "test-results", "playwright-report", "data", "deploy"]) assert.ok(ignored.has(pattern), pattern);
   for (const file of ["railway.json", "railway.toml", "nixpacks.toml"]) assert.equal(existsSync(file), false);
   assert.match(readFileSync("deploy/gcp/deploy-app.sh", "utf8"), /httpGet.path=\/api\/healthz/);

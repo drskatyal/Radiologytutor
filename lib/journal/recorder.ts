@@ -92,7 +92,8 @@ export class JournalRecorder {
   }
   private entry(kind: JournalEntry["kind"], payload?: Record<string, unknown>, snapshot?: JournalEntry["snapshot"], at = this.now()): void {
     if (!this.active) return;
-    const t = Math.max(0, at - this.t0);
+    const prevT = this.journal.length ? this.journal[this.journal.length - 1].t : 0;
+    const t = Math.max(prevT, at - this.t0);
     const entry: JournalEntry = { seq: this.journal.length, t, kind, ...(payload ? { payload } : {}), ...(snapshot ? { snapshot: structuredClone(snapshot), renderSeq: snapshot.renderSeq } : {}) };
     this.journal.push(entry);
     if (kind === "marker") this.options.onMarkers?.(structuredClone(retainedMarkers(this.journal)));
@@ -176,7 +177,12 @@ export class JournalRecorder {
     await this.pending;
     if (this.storageError) throw this.storageError;
     this.local.closed = true;
-    this.local.manifest.durationMs = Math.max(this.local.manifest.durationMs, this.elapsedMs());
+    const maxT = Math.max(
+      this.elapsedMs(),
+      ...this.journal.map((e) => e.t),
+      ...this.local.manifest.chunks.map((c) => c.tEnd)
+    );
+    this.local.manifest.durationMs = Math.max(this.local.manifest.durationMs, maxT);
     this.local.track = { ...result.track, ...trackFromJournal(this.journal, this.local.manifest), events: result.track.events };
     await this.store.save(this.local);
     await this.uploading;

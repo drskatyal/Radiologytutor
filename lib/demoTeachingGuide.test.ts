@@ -376,7 +376,7 @@ test("three LIDC guides each play orient through pearl when TTS never ends", asy
   const played: string[] = [];
   let index: number | null = 0;
   while (index != null) {
-    const finding = findings[index];
+    const finding: (typeof findings)[number] = findings[index];
     const guide = finding.teachingGuide;
     assert.ok(guide, finding.label);
     const said: string[] = [];

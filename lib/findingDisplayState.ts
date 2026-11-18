@@ -39,7 +39,7 @@ export type DisplaySnapshot = {
 export function withDisplaySnapshot<T extends Partial<Finding> | FindingAnchor>(
   target: T,
   snap: DisplaySnapshot | null | undefined
-): T {
+): T & { sliceIndex?: number; windowWidth?: number; windowCenter?: number; sopInstanceUID?: string } {
   if (!snap) return target;
   const next = { ...target };
   if (snap.sliceIndex != null && Number.isFinite(snap.sliceIndex)) {
@@ -61,8 +61,8 @@ export function withDisplaySnapshot<T extends Partial<Finding> | FindingAnchor>(
 export function withAnchorSnapshot<T extends FindingAnchor>(
   anchor: T,
   snap: DisplaySnapshot | null | undefined
-): T {
-  const next = withDisplaySnapshot(anchor, snap);
+): T & FindingAnchor {
+  const next = { ...withDisplaySnapshot(anchor, snap) } as T & FindingAnchor;
   if (!snap) return next;
   if (snap.zoom != null && Number.isFinite(snap.zoom) && snap.zoom > 0) {
     next.zoom = snap.zoom;

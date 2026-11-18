@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { playJournal } from './player';
 import { replayPlan, audioPosition, audioSegments } from './plan';
 import { journalTestView as view } from '../journal/fixtures';
-import type { RecordedTrack } from '../types';
+import type { RecordedTrack, TeacherSketchOp } from '../types';
 import type { JournalEntry, RenderAck, ViewCommand } from '../journal/types';
 import type { ReplayState } from './types';
 const render = (seq: number, t: number): JournalEntry => ({ seq, t, kind: 'render', renderSeq: seq + 1, snapshot: { ...view, sopUID: `1.2.3.${seq + 4}`, renderSeq: seq + 1 }, payload: { displayIndex: 999 } });
@@ -74,4 +74,59 @@ test('audio clock suspension during playback stops visibly instead of leaving a 
     sleep: async ms => { now += ms; suspended = true; },
   }).finished;
   assert.equal(result.outcome, 'failed'); assert.equal(result.misses[0].code, 'audio_suspended');
+});
+
+test('sketch input events in the journal replay in recorded time order via onSketch', async () => {
+  let now = 0;
+  const ops: Array<{ t: number; op: TeacherSketchOp }> = [];
+  const t: RecordedTrack = {
+    durationMs: 600,
+    start: { sliceIndex: 0, snapshot: view },
+    events: [],
+    journal: [
+      render(0, 50),
+      {
+        seq: 1,
+        t: 200,
+        kind: 'input',
+        payload: {
+          event: {
+            t: 200,
+            type: 'sketch',
+            op: 'add',
+            item: { id: 'pen-1', kind: 'pen', image: { sopInstanceUID: view.sopUID, sliceIndex: 0 }, points: [{ x_pct: 0.2, y_pct: 0.2 }, { x_pct: 0.4, y_pct: 0.4 }] },
+          },
+        },
+      },
+      {
+        seq: 2,
+        t: 450,
+        kind: 'input',
+        payload: {
+          event: {
+            t: 450,
+            type: 'sketch',
+            op: 'add',
+            item: { id: 'marker-1', kind: 'marker', image: { sopInstanceUID: view.sopUID, sliceIndex: 0 }, points: [{ x_pct: 0.5, y_pct: 0.5 }], number: 1, text: 'Lesion' },
+          },
+        },
+      },
+    ],
+  };
+  const result = await playJournal(
+    replayPlan(t, false),
+    { requestView: async c => ack(c) },
+    {
+      now: () => now,
+      sleep: async ms => { now += ms; },
+      onSketch: op => ops.push({ t: now, op }),
+    }
+  ).finished;
+  assert.equal(result.outcome, 'completed');
+  assert.equal(ops.length, 2);
+  assert.equal(ops[0].t, 200);
+  assert.equal(ops[0].op.op, 'add');
+  if (ops[0].op.op === 'add') assert.equal(ops[0].op.item.id, 'pen-1');
+  assert.equal(ops[1].t, 450);
+  if (ops[1].op.op === 'add') assert.equal(ops[1].op.item.id, 'marker-1');
 });

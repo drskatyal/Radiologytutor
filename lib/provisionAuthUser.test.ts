@@ -7,7 +7,7 @@ import { canAccessOrgResource } from "./authRoles.ts";
 
 // DATA_DIR is read when lib/cases.ts loads. Set it before the dynamic import.
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "flowrad-provision-"));
-process.env.NODE_ENV = "test";
+(process.env as Record<string, string | undefined>).NODE_ENV = "test";
 
 type Cases = typeof import("./cases.ts");
 

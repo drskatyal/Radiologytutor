@@ -318,8 +318,21 @@ export function useRecordReplay(opts: {
       if (t.journal?.length) {
         if (!controls.current.requestView) { setCaptureError("Exact replay requires a render-confirmed viewer."); return; }
         setCaptureError(""); setPhase("replaying"); setProgress(0);
+        const hasSketch =
+          t.events.some((e) => e.type === "sketch") ||
+          t.journal.some((e) => e.kind === "input" && (e.payload?.event as { type?: string } | undefined)?.type === "sketch");
+        if (hasSketch) sketchSink?.current?.({ op: "reset", items: [] });
+        let lastPct = -1;
         const ctrl = startExactReplay(async () => ({ track: t, audioUrl: url ?? null }), controls.current as RenderConfirmedViewer, {
-          onState: state => { setProgress(state.elapsedMs / t.durationMs); if (state.phase === "failed") setCaptureError(state.message); },
+          onSketch: (op) => sketchSink?.current?.(op),
+          onState: state => {
+            const pct = t.durationMs > 0 ? Math.min(1, Math.max(0, state.elapsedMs / t.durationMs)) : 0;
+            if (state.phase !== "playing" || Math.abs(pct - lastPct) >= 0.02) {
+              lastPct = pct;
+              setProgress(pct);
+            }
+            if (state.phase === "failed") setCaptureError(state.message);
+          },
         });
         replayRef.current = ctrl;
         void ctrl.finished.then(() => { if (replayRef.current === ctrl) setPhase("idle"); });

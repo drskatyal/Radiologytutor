@@ -459,7 +459,7 @@ export async function assembleRecordedFinding<T extends Partial<Finding>>(
   audio: { base64: string; mimeType: string } | null | undefined,
   liveMeasurements?: FindingMeasurement[],
   explicitlyGrouped = false
-): Promise<{ finding: T; receipt: RecordedSaveReceipt }> {
+): Promise<{ finding: Partial<Finding>; receipt: RecordedSaveReceipt }> {
   const anchor = singleFindingAnchorFields(track, explicitlyGrouped);
   const attached = await attachTakeAudio(track, audio);
   const description = base.description?.trim() || attached.transcript || "";

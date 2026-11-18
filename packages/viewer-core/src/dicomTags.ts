@@ -156,14 +156,14 @@ export function tagRows(ds: TagDataSet, { hideIdentifying = false, maxValue = 16
       const identifying = isIdentifyingTag(hex);
       let value: string;
       if (el.items) value = `Sequence · ${el.items.length} item${el.items.length === 1 ? "" : "s"}`;
-      else if (hex === "7FE00010") value = `${el.length.toLocaleString()} bytes`;
+      else if (hex === "7FE00010") value = `${el.length.toLocaleString("en-US")} bytes`;
       else if (!el.vr || TEXT_VRS.has(el.vr)) value = (ds.string(key) ?? "").trim();
       else if (el.vr === "US") value = String(ds.uint16?.(key) ?? "");
       else if (el.vr === "SS") value = String(ds.int16?.(key) ?? "");
       else if (el.vr === "UL") value = String(ds.uint32?.(key) ?? "");
       else if (el.vr === "FL") value = String(ds.float?.(key) ?? "");
       else if (el.vr === "FD") value = String(ds.double?.(key) ?? "");
-      else value = `${el.length.toLocaleString()} bytes`;
+      else value = `${el.length.toLocaleString("en-US")} bytes`;
       if (hideIdentifying && identifying && value) value = "(hidden)";
       if (value.length > maxValue) value = `${value.slice(0, maxValue - 1)}…`;
       const group = parseInt(hex.slice(0, 4), 16);

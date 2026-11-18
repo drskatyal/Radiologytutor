@@ -1,6 +1,8 @@
 import { matchesView } from "../journal/match";
 import type { RenderConfirmedViewer } from "../viewerController";
 import type { JournalEntry, ViewerSnapshot } from "../journal/types";
+import { sketchOpOf } from "../teacherSketch";
+import type { RecordedEvent, TeacherSketchOp } from "../types";
 import { replayShape } from "./geometry";
 import { ReplayError, type ReplayPlan, type ReplayResult, type ReplayShape, type ReplayState } from "./types";
 export interface ReplayAudio {
@@ -20,6 +22,7 @@ export interface PlayerOptions {
   timeoutMs?: number;
   onState?: (state: ReplayState) => void;
   onConfirmed?: (confirmation: ReplayResult["confirmations"][number]) => void;
+  onSketch?: (op: TeacherSketchOp) => void;
 }
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
   if (signal.aborted) { reject(new ReplayError("cancelled", "Replay stopped.")); return; }
@@ -100,8 +103,11 @@ export function playJournal(plan: ReplayPlan, viewer: ReplayViewer, options: Pla
           if (shape) shapes.set(shape.id, shape); else shapes.delete(String(entry.payload?.markerId ?? entry.payload?.annotationId));
           if (!viewer.showReplayGeometry) throw new ReplayError("geometry", "This viewer cannot restore recorded annotations.", entry.seq);
           viewer.showReplayGeometry([...shapes.values()]);
+        } else if (entry.kind === "input") {
+          const ev = entry.payload?.event as RecordedEvent | undefined;
+          if (ev?.type === "sketch") options.onSketch?.(sketchOpOf(ev));
         }
-        // Inputs are intent, not confirmed state. Measurement entries duplicate their annotation.
+        // Inputs are intent, not confirmed image state; sketch ops drive overlay playback on the journal clock.
       }
       while (position() < plan.durationMs) { publish("playing"); await wait(Math.min(16, plan.durationMs - position()), abort.signal); }
       freeze(plan.durationMs); publish("completed", "Exact replay complete.");

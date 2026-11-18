@@ -178,7 +178,7 @@ test("speak-once without a microphone saves a notes guide from the viewer track"
     assert.deepEqual(saved.receipt.acts, [...TEACH_ACTS]);
     assert.equal(authoredGuideLines(saved.finding.teachingGuide).length, saved.receipt.beatCount);
 
-    const guide = saved.finding.teachingGuide;
+    const guide = saved.finding.teachingGuide as import("./types.ts").TeachingGuide | undefined;
     const say = (act: string) => guide?.beats.find((beat) => beat.act === act)?.say ?? "";
     assert.equal(say("orient"), `${label}, on slice ${displaySliceNumber(21)}.`);
     assert.equal(say("search"), "Window 1500 over -600.");
@@ -226,7 +226,7 @@ test("speak-once without a microphone saves a notes guide from the viewer track"
 
     const seed = JSON.parse(
       readFileSync(new URL("../seed/case-lidc-nodule-search.json", import.meta.url), "utf8")
-    ) as { findings: Array<{ label: string; track?: unknown; teachingGuide?: { beats: Array<{ say?: string }> } }> };
+    ) as { findings: Array<Partial<import("./types.ts").Finding> & { label: string }> };
     const nodule = seed.findings.find((finding) => /nodule/i.test(finding.label));
     assert.ok(nodule?.teachingGuide);
     assert.equal(nodule.track, undefined);
@@ -237,8 +237,8 @@ test("speak-once without a microphone saves a notes guide from the viewer track"
   }
 });
 
-function lines(guide: { beats: Array<{ say?: string }> } | null | undefined): string {
-  return authoredGuideLines(guide).join(" ");
+function lines(guide: Partial<import("./types.ts").TeachingGuide> | null | undefined): string {
+  return authoredGuideLines(guide as import("./types.ts").TeachingGuide | null | undefined).join(" ");
 }
 
 test("a transcribed speak-once take keeps the look-cue script", () => {

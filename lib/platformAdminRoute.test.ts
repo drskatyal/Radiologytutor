@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { NextRequest } from "next/server";
 
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "flowrad-platform-route-"));
-process.env.NODE_ENV = "test";
+(process.env as Record<string, string | undefined>).NODE_ENV = "test";
 process.env.BETTER_AUTH_SECRET = "platform-route-test-secret-32chars!";
 
 type PlatformRoute = typeof import("../app/api/admin/platform/route.ts");
@@ -32,7 +33,7 @@ test("platform directory and admin grant reject a signed-out caller", async () =
   assert.equal(directory.status, 401);
 
   const grant = await platform.POST(
-    new Request("http://127.0.0.1:3000/api/admin/platform", {
+    new NextRequest("http://127.0.0.1:3000/api/admin/platform", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email: "future.admin@example.com" }),
@@ -46,7 +47,7 @@ test("platform directory and admin grant reject a signed-out caller", async () =
 test("platform membership changes reject a signed-out caller", async () => {
   const route = await membershipRoute();
   const res = await route.POST(
-    new Request("http://127.0.0.1:3000/api/admin/platform/memberships", {
+    new NextRequest("http://127.0.0.1:3000/api/admin/platform/memberships", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ membershipId: "mem_x", role: "admin" }),

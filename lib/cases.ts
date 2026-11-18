@@ -273,6 +273,31 @@ function safeId(id: string): string {
   return id.replace(/[^a-zA-Z0-9_-]/g, "");
 }
 
+function isTransientFsError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  return code === "EPERM" || code === "EACCES" || code === "EBUSY";
+}
+
+async function retryTransientFs<T>(op: () => Promise<T>, attempts = 8, delayMs = 15): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await op();
+    } catch (err) {
+      if (!isTransientFsError(err) || i >= attempts - 1) throw err;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
+async function readFileWithRetry(filePath: string): Promise<string | null> {
+  try {
+    return await retryTransientFs(() => fs.readFile(filePath, "utf-8"), 6, 15);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
 class JsonCollection<T extends { id: string }> implements Collection<T> {
   /** "" keeps cases at the DATA_DIR root (original layout); others nest. */
   constructor(private readonly subdir: string) {}
@@ -297,8 +322,8 @@ class JsonCollection<T extends { id: string }> implements Collection<T> {
     for (const entry of entries) {
       if (!entry.endsWith(".json")) continue;
       try {
-        const raw = await fs.readFile(path.join(this.dir(), entry), "utf-8");
-        records.push(JSON.parse(raw) as T);
+        const raw = await readFileWithRetry(path.join(this.dir(), entry));
+        if (raw != null) records.push(JSON.parse(raw) as T);
       } catch {
         // Skip malformed files rather than crashing the list.
       }
@@ -315,8 +340,8 @@ class JsonCollection<T extends { id: string }> implements Collection<T> {
   async get(id: string): Promise<T | null> {
     await this.ready();
     try {
-      const raw = await fs.readFile(this.file(id), "utf-8");
-      return JSON.parse(raw) as T;
+      const raw = await readFileWithRetry(this.file(id));
+      return raw == null ? null : (JSON.parse(raw) as T);
     } catch {
       return null;
     }
@@ -341,7 +366,7 @@ class JsonCollection<T extends { id: string }> implements Collection<T> {
       const temp = `${this.file(id)}.${crypto.randomUUID()}.tmp`;
       try {
         await fs.writeFile(temp, JSON.stringify(next, null, 2), "utf-8");
-        await fs.rename(temp, this.file(id));
+        await retryTransientFs(() => fs.rename(temp, this.file(id)));
       } finally { await fs.unlink(temp).catch(() => undefined); }
       return next;
     });
@@ -2553,84 +2578,95 @@ export async function submitAttempt(input: SubmitAttemptInput): Promise<Attempt>
   return attempt;
 }
 
-/**
- * Idempotent demo identity: org_demo has a platform super_admin (owner) and a
- * teacher (author) membership. Safe to call on every boot / demo sign-in.
- */
-export async function ensureDemoIdentity(): Promise<void> {
-  const now = nowIso();
+let demoIdentityInFlight: Promise<void> | null = null;
 
-  const demo =
-    (await usersStore.get(DEMO_USER_ID)) ??
-    (await getUserByEmail(DEMO_USER_EMAIL)) ??
-    null;
-  const demoUser: User = {
-    id: DEMO_USER_ID,
-    orgId: DEFAULT_ORG_ID,
+async function ensureDemoPersona(spec: {
+  userId: string;
+  email: string;
+  defaultName: string;
+  role: User["role"];
+  platformRole?: User["platformRole"];
+  membershipId: string;
+  membershipRole: MembershipRole;
+}): Promise<void> {
+  const existing =
+    (await usersStore.get(spec.userId)) ?? (await getUserByEmail(spec.email)) ?? null;
+  if (
+    !existing ||
+    existing.id !== spec.userId ||
+    existing.orgId !== DEFAULT_ORG_ID ||
+    existing.email !== spec.email ||
+    existing.role !== spec.role ||
+    (existing.platformRole ?? undefined) !== spec.platformRole
+  ) {
+    const nextUser: User = {
+      id: spec.userId,
+      orgId: DEFAULT_ORG_ID,
+      email: spec.email,
+      name: existing?.name ?? spec.defaultName,
+      role: spec.role,
+      platformRole: spec.platformRole,
+      authProviderId: existing?.authProviderId,
+      image: existing?.image,
+      createdAt: existing?.createdAt ?? nowIso(),
+    };
+    await usersStore.put(nextUser);
+  }
+  const membership = await getMembershipForUserOrg(spec.userId, DEFAULT_ORG_ID);
+  if (!membership || membership.role !== spec.membershipRole || membership.status !== "active") {
+    await createMembership({
+      id: spec.membershipId,
+      userId: spec.userId,
+      orgId: DEFAULT_ORG_ID,
+      role: spec.membershipRole,
+    });
+  }
+}
+
+async function runEnsureDemoIdentity(): Promise<void> {
+  await ensureDemoPersona({
+    userId: DEMO_USER_ID,
     email: DEMO_USER_EMAIL,
-    name: demo?.name ?? "Demo Teacher",
+    defaultName: "Demo Teacher",
     role: "admin",
     platformRole: "super_admin",
-    authProviderId: demo?.authProviderId,
-    image: demo?.image,
-    createdAt: demo?.createdAt ?? now,
-  };
-  await usersStore.put(demoUser);
-  await createMembership({
-    id: "mem_demo_owner",
-    userId: DEMO_USER_ID,
-    orgId: DEFAULT_ORG_ID,
-    role: "owner",
+    membershipId: "mem_demo_owner",
+    membershipRole: "owner",
   });
-
-  const teacher =
-    (await usersStore.get(DEMO_TEACHER_USER_ID)) ??
-    (await getUserByEmail(DEMO_TEACHER_EMAIL)) ??
-    null;
-  const teacherUser: User = {
-    id: DEMO_TEACHER_USER_ID,
-    orgId: DEFAULT_ORG_ID,
-    email: DEMO_TEACHER_EMAIL,
-    name: teacher?.name ?? "Dr. Priya Katyal",
-    role: "author",
-    authProviderId: teacher?.authProviderId,
-    image: teacher?.image,
-    createdAt: teacher?.createdAt ?? now,
-  };
-  await usersStore.put(teacherUser);
-  await createMembership({
-    id: "mem_demo_teacher",
+  await ensureDemoPersona({
     userId: DEMO_TEACHER_USER_ID,
-    orgId: DEFAULT_ORG_ID,
+    email: DEMO_TEACHER_EMAIL,
+    defaultName: "Dr. Priya Katyal",
     role: "author",
+    membershipId: "mem_demo_teacher",
+    membershipRole: "author",
   });
-
-  const student =
-    (await usersStore.get(DEMO_STUDENT_USER_ID)) ??
-    (await getUserByEmail(DEMO_STUDENT_EMAIL)) ??
-    null;
-  const studentUser: User = {
-    id: DEMO_STUDENT_USER_ID,
-    orgId: DEFAULT_ORG_ID,
-    email: DEMO_STUDENT_EMAIL,
-    name: student?.name ?? "Demo Student",
-    role: "student",
-    authProviderId: student?.authProviderId,
-    image: student?.image,
-    createdAt: student?.createdAt ?? now,
-  };
-  await usersStore.put(studentUser);
-  await createMembership({
-    id: "mem_demo_student",
+  await ensureDemoPersona({
     userId: DEMO_STUDENT_USER_ID,
-    orgId: DEFAULT_ORG_ID,
+    email: DEMO_STUDENT_EMAIL,
+    defaultName: "Demo Student",
     role: "student",
+    membershipId: "mem_demo_student",
+    membershipRole: "student",
   });
 
   const author = await getAuthor(DEFAULT_ORG_ID, "auth_demo");
   if (author && !author.userId) {
     await updateAuthor(DEFAULT_ORG_ID, author.id, { userId: DEMO_TEACHER_USER_ID });
   }
+}
+
+/**
+ * Idempotent demo identity: org_demo has a platform super_admin (owner) and a
+ * teacher (author) membership. Safe and lock-free to call concurrently on boot / demo sign-in.
+ */
+export async function ensureDemoIdentity(): Promise<void> {
+  if (!demoIdentityInFlight) {
+    demoIdentityInFlight = runEnsureDemoIdentity().finally(() => {
+      demoIdentityInFlight = null;
+    });
+  }
+  return demoIdentityInFlight;
 }
 
 // ---------------------------------------------------------------------------

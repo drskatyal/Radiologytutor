@@ -64,6 +64,9 @@ class FakeAudio {
 }
 
 let lastAudio: FakeAudio | null = null;
+function currentAudio(): FakeAudio | null {
+  return lastAudio;
+}
 
 test("stopSpeaking cancels a queued utterance before Chrome marks it speaking", async () => {
   installWindow();
@@ -120,10 +123,10 @@ test("a clip that starts after stopSpeaking stays silent", async () => {
 
   try {
     const pending = speak("Follow the stack.", undefined, { persona: "attending" });
-    for (let i = 0; i < 30 && !lastAudio?.playStarted; i++) {
+    for (let i = 0; i < 30 && !currentAudio()?.playStarted; i++) {
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
-    const audio = lastAudio;
+    const audio = currentAudio();
     assert.ok(audio?.playStarted);
     stopSpeaking();
     await new Promise((resolve) => setTimeout(resolve, 40));
@@ -138,7 +141,7 @@ test("a clip that starts after stopSpeaking stays silent", async () => {
 test("speakBeats fetches the next sentence while the first fetch is still open", async () => {
   installWindow();
   const fetched: string[] = [];
-  let releaseFirst: (() => void) | null = null;
+  let releaseFirst = () => {};
   (globalThis as unknown as { Audio: typeof FakeAudio }).Audio = FakeAudio;
   (globalThis as unknown as { speechSynthesis: { speak: () => void; cancel: () => void; speaking: boolean; pending: boolean } }).speechSynthesis =
     {
@@ -167,17 +170,19 @@ test("speakBeats fetches the next sentence while the first fetch is still open",
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
     assert.deepEqual(fetched, ["Look here.", "Name the nodule."]);
-    releaseFirst?.();
-    for (let i = 0; i < 40 && !lastAudio?.playStarted; i++) {
+    releaseFirst();
+    for (let i = 0; i < 40 && !currentAudio()?.playStarted; i++) {
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
-    lastAudio?.onended?.();
+    const firstClip = currentAudio();
+    firstClip?.onended?.();
     // Second clip: let it start, then end it so the pipeline can finish.
     for (let i = 0; i < 40; i++) {
       await new Promise((resolve) => setTimeout(resolve, 0));
-      if (lastAudio && lastAudio.playStarted && lastAudio.onended) {
-        const end = lastAudio.onended;
-        lastAudio.onended = null;
+      const clip = currentAudio();
+      if (clip && clip.playStarted && clip.onended) {
+        const end = clip.onended;
+        clip.onended = null;
         end();
       }
     }
@@ -216,11 +221,11 @@ test("a primed attending line is not fetched again when it plays", async () => {
     }
     assert.equal(fetches, 1);
     const pending = speak("Lean in.", undefined, { persona: "attending" });
-    for (let i = 0; i < 40 && !lastAudio?.playStarted; i++) {
+    for (let i = 0; i < 40 && !currentAudio()?.playStarted; i++) {
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
     assert.equal(fetches, 1);
-    lastAudio?.onended?.();
+    currentAudio()?.onended?.();
     await pending;
     assert.equal(fetches, 1);
   } finally {
@@ -257,10 +262,10 @@ test("stopSpeaking drops a primed line so the next speak fetches fresh", async (
     }
     stopSpeaking();
     const pending = speak("Follow the stack.", undefined, { persona: "attending" });
-    for (let i = 0; i < 40 && !lastAudio?.playStarted; i++) {
+    for (let i = 0; i < 40 && !currentAudio()?.playStarted; i++) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
-    const clip = lastAudio;
+    const clip = currentAudio();
     assert.ok(clip?.playStarted);
     clip?.onended?.();
     await pending;
