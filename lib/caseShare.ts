@@ -83,8 +83,14 @@ export function caseTeachHref(caseId: string): string {
 
 export function caseHasTeachingPack(caseData: {
   liveTeachingPack?: { findings?: readonly unknown[] } | null;
+  findings?: readonly { currentVersion?: number; approvedVersion?: number }[] | null;
 }): boolean {
-  return (caseData.liveTeachingPack?.findings?.length ?? 0) > 0;
+  if ((caseData.liveTeachingPack?.findings?.length ?? 0) > 0) return true;
+  return Boolean(
+    caseData.findings?.some(
+      (f) => f.currentVersion != null && f.currentVersion === f.approvedVersion
+    )
+  );
 }
 
 /** Locker row actions. View is always there. Teach only when a pack exists. */

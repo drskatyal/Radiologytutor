@@ -75,6 +75,8 @@ test("locker and share chrome keep teach off the shared link", () => {
   );
   assert.equal(caseHasTeachingPack({ liveTeachingPack: { findings: [{}] } }), true);
   assert.equal(caseHasTeachingPack({ liveTeachingPack: { findings: [] } }), false);
+  assert.equal(caseHasTeachingPack({ findings: [{ currentVersion: 2, approvedVersion: 2 }] }), true);
+  assert.equal(caseHasTeachingPack({ findings: [{ currentVersion: 2, approvedVersion: 1 }] }), false);
   assert.equal(caseHasTeachingPack({}), false);
 });
 

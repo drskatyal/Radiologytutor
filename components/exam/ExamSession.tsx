@@ -91,7 +91,7 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
     const c = controls.current;
     if (!c) return;
     const idx = c.indexOfSop?.(pt.sopUID) ?? -1;
-    await c.showState({ sliceIndex: idx > 0 ? idx : Math.max(0, pt.frame - 1) }, 250);
+    await c.showState({ sliceIndex: idx >= 0 ? idx : Math.max(0, pt.frame - 1) }, 250);
   }
   const teaching = useMemo<TeachingLayer>(() => ({
     bindControls: i => i === 0 ? controls : null,
@@ -150,7 +150,7 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
             <p className="mt-2 text-sm text-secondary">{receipt?.score?.assisted ? 'Assisted answer' : 'Unassisted answer'} · {receipt?.hintCount ?? 0} hints · {receipt?.retryCount ?? 0} retries</p>
             <ul className="mt-2 flex flex-col gap-1 text-sm text-secondary">{receipt?.score?.evidence.map(e => <li key={e.item}>Finding {e.item}: {e.correct ? 'Matched' : 'Not matched'}{e.assisted ? ' (assisted)' : ''}</li>)}</ul>
           </div>
-          <Button variant="secondary" disabled={busy || !!reveal} onClick={async () => { setBusy(true); try { setReveal(await json(`${base}/reveal`)); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } }}>Reveal reference answers</Button>
+          <Button variant="secondary" disabled={busy || !!reveal} onClick={async () => { setBusy(true); try { const rev: Reveal = await json(`${base}/reveal`); setReveal(rev); const firstPt = rev.items.find(i => i.point)?.point; if (firstPt) void jumpToPoint(firstPt); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } }}>Reveal reference answers</Button>
           {reveal && <div aria-label="Reference answers">{reveal.items.map(item => <article key={item.item} className="border-t border-subtle py-3"><div className="flex items-start justify-between gap-2"><h2 className="font-medium text-primary">{item.label}</h2>{item.point && <Button size="sm" variant="ghost" leadingIcon={<Crosshair className="h-3.5 w-3.5" aria-hidden="true" />} onClick={() => void jumpToPoint(item.point!)}>Show on scan</Button>}</div><p className="mt-1 text-sm text-secondary">{item.description}</p>{item.phrases.length > 0 && <><p className="mt-2 text-[11px] font-semibold uppercase tracking-wide text-muted">Reference phrases</p><ul className="mt-1 list-disc pl-4 text-sm text-secondary">{item.phrases.map((phrase, i) => <li key={i}>{phrase}</li>)}</ul></>}{item.teachingPoints.length > 0 && <ul className="mt-2 list-disc pl-4 text-xs text-muted">{item.teachingPoints.map((tp, i) => <li key={i}>{tp}</li>)}</ul>}{item.point && <p className="mt-1.5 text-sm text-muted">Reference image {item.point.sopUID}, frame {item.point.frame}; pixel ({item.point.imagePoint.x}, {item.point.imagePoint.y})</p>}</article>)}</div>}
         </> : <>
           <p className="text-sm text-secondary">{caseData.stem}</p>
