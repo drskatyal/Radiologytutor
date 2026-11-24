@@ -18,6 +18,10 @@ test('M10 hints and assistance persist, active receipts exclude all scores/priva
   const publicState = publicExamAttempt(saved);
   assert.equal(publicState.hintCount, 1); assert.equal(publicState.answers[0].assisted, true);
   assert.doesNotMatch(JSON.stringify(publicState), /CANARY|correct|score|phrases|tolerancePixels|keyId/);
+  const abandonedPublic = publicExamAttempt({ ...saved, status: 'closed', abandoned: true, closedAt: 'synthetic' });
+  assert.equal(abandonedPublic.status, 'closed');
+  assert.equal(abandonedPublic.abandoned, true);
+  assert.equal(abandonedPublic.score, undefined);
   const score = scoreExamAttempt(key, saved); assert.equal(score.score, 100); assert.equal(score.assisted, true); assert.equal(score.hintCount, 1);
   assert.deepEqual(score, scoreExamAttempt(key, structuredClone(saved)));
 });

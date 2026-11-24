@@ -82,6 +82,15 @@ import { buildOfflineTutorGuide } from "@/lib/offlineTutorGuide";
 
 export type SessionMode = "guided" | "socratic" | "free" | "reporting" | "viva";
 
+/** Concise learner prompts that ask the attending to start or resume the guided tour. */
+export function isContinueTeachingIntent(text: string): boolean {
+  const normalized = text.trim().replace(/[.!?]+$/g, "").trim();
+  if (!normalized || normalized.length > 64) return false;
+  return /^(?:(?:please|ok(?:ay)?|alright)\s+)?(?:continue(?:\s+(?:the\s+)?(?:guided\s+)?(?:tour|teaching|lesson))?|resume(?:\s+(?:the\s+)?(?:guided\s+)?(?:tour|teaching|lesson))?|start(?:\s+(?:the\s+)?(?:guided\s+)?(?:tour|lesson))?|keep\s+teaching|next\s+in\s+tour)$/i.test(
+    normalized
+  );
+}
+
 /** The agent orb's visible mood (mirrors AgentOrb's OrbState). */
 export type OrbState = "idle" | "listening" | "thinking" | "searching" | "speaking";
 
@@ -139,6 +148,59 @@ function spokenSources(findings: Finding[], primaryDiagnosis?: string): SpokenFi
 let turnSeq = 0;
 const nextId = () => `t${Date.now().toString(36)}_${turnSeq++}`;
 
+/** Speak an offline/unanchored guide line using the browser speech engine. */
+function speakWithBrowserSynth(text: string, cancelled: () => boolean): Promise<void> {
+  return new Promise((resolve) => {
+    if (
+      cancelled() ||
+      !text.trim() ||
+      typeof window === "undefined" ||
+      !("speechSynthesis" in window) ||
+      typeof SpeechSynthesisUtterance === "undefined"
+    ) {
+      resolve();
+      return;
+    }
+    const synth = window.speechSynthesis;
+    try {
+      synth.cancel();
+    } catch {
+      /* empty queue */
+    }
+    if (cancelled()) {
+      resolve();
+      return;
+    }
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.rate = 1.0;
+    utter.lang = "en-US";
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const timer = window.setTimeout(done, 8_000);
+    utter.onend = done;
+    utter.onerror = done;
+    utter.onstart = () => {
+      if (!cancelled()) return;
+      try {
+        synth.cancel();
+      } catch {
+        /* already idle */
+      }
+      done();
+    };
+    try {
+      synth.speak(utter);
+    } catch {
+      done();
+    }
+  });
+}
+
 export function useStudentSession(
   caseData: CaseData,
   mode: SessionMode,
@@ -190,6 +252,8 @@ export function useStudentSession(
   );
   const runGuidedRef = useRef<(index: number) => Promise<void>>(async () => {});
   const finishTourRef = useRef<() => void>(() => {});
+  const progressCompletedRef = useRef(false);
+  const markCaseCompleteRef = useRef<() => void>(() => {});
   /** In-flight check-in fetch. Interrupt aborts it so a late payload cannot land. */
   const checkInAbortRef = useRef<AbortController | null>(null);
   /** Resolves the option the student picked, or -1 when the tour is paused. */
@@ -794,7 +858,12 @@ export function useStudentSession(
           tutorReplayRef.current = false; tutorPlanRef.current = beats.filter(b => b.text.trim());
           setTurns(prev => appendGuideTurn(prev, { id, role: "assistant", text: "", sources, findingId: currentFindingId, approvalIds: [...(allowedApprovalRef.current ?? [])] }, epoch, revealEpochRef.current));
           const outcome = await ensureTutor().run(beats, currentFindingId);
-          if (outcome === "completed" && !staleTutor()) queueGuidedAdvance();
+          if (outcome === "completed" && !staleTutor()) {
+            if (mode === "reporting" || activeIndexRef.current >= orderedFindings.length - 1) {
+              markCaseCompleteRef.current();
+            }
+            queueGuidedAdvance();
+          }
         };
 
         const priorTurns = history.map((turn) => ({
@@ -815,8 +884,10 @@ export function useStudentSession(
           : 3;
 
         if (!res.ok) {
-          if (res.status === 503) {
-            setAiAvailable(false);
+          const isPhiError = /patient identifier|phi/i.test(String(data?.error ?? ""));
+          if (res.status === 503 || (res.status === 422 && !isPhiError)) {
+            if (res.status === 503) setAiAvailable(false);
+            else setTutorNotice("Using offline authored guide while approved viewer anchors are unavailable.");
             setSearching(false);
             const fallbackText = buildOfflineTutorGuide({
               caseTitle: caseData.title,
@@ -843,11 +914,18 @@ export function useStudentSession(
                 revealEpochRef.current
               )
             );
-            if (mode === "guided") {
-              tourActiveRef.current = false;
-              setTourActive(false);
-            }
+            setSpeakingTurnId(id);
+            setPhase("speaking");
+            await speakWithBrowserSynth(fallbackText, staleTutor);
+            if (staleTutor()) return;
+            setSpeakingTurnId(null);
             setPhase("idle");
+            if (mode === "reporting" || activeIndexRef.current >= orderedFindings.length - 1) {
+              markCaseCompleteRef.current();
+            }
+            if (mode === "guided" && tourActiveRef.current) {
+              queueGuidedAdvance();
+            }
             return;
           }
           throw new Error(data.error || "Tutor unavailable");
@@ -908,36 +986,46 @@ export function useStudentSession(
 
   runTutorRef.current = runTutor;
 
+  const markCaseComplete = useCallback(() => {
+    if (!courseId || progressCompletedRef.current) return;
+    progressCompletedRef.current = true;
+    void fetch("/api/progress", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({
+        courseId,
+        caseId: caseData.caseId,
+        markComplete: true,
+        lastOpenedCaseId: caseData.caseId,
+      }),
+    }).catch(() => {
+      progressCompletedRef.current = false;
+    });
+  }, [courseId, caseData.caseId]);
+
+  markCaseCompleteRef.current = markCaseComplete;
+
   const finishTour = useCallback(() => {
     tourActiveRef.current = false;
     setTourActive(false);
-    if (courseId) {
-      void fetch("/api/progress", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({
-          courseId,
-          caseId: caseData.caseId,
-          markComplete: true,
-          lastOpenedCaseId: caseData.caseId,
-        }),
-      }).catch(() => undefined);
-    }
+    markCaseComplete();
     void runTutorRef.current(
       "Tour complete. Model a concise Impression for this case from the authored findings only, then invite the registrar to ask questions or practice dictating Findings.",
       turnsRef.current
     );
-  }, [courseId, caseData.caseId]);
+  }, [markCaseComplete]);
 
   finishTourRef.current = finishTour;
 
   const runGuidedFrom = useCallback(async (index: number) => {
     if (!tourActiveRef.current) return;
     if (index >= orderedFindings.length) { finishTour(); return; }
-    interruptPlayback(); commitFindingStep(index);
+    interruptPlayback();
+    await revealFinding(index, { spoil: true });
+    if (!tourActiveRef.current) return;
     await runTutor("Teach the approved finding currently in focus.", turnsRef.current);
-  }, [orderedFindings.length, finishTour, interruptPlayback, commitFindingStep, runTutor]);
+  }, [orderedFindings.length, finishTour, interruptPlayback, revealFinding, runTutor]);
 
   runGuidedRef.current = runGuidedFrom;
 
@@ -950,10 +1038,17 @@ export function useStudentSession(
       void runGuidedRef.current(0);
       return;
     }
+    const curFinding = orderedFindings[cur];
+    const curAlreadyTaught = !!curFinding && turnsRef.current.some(
+      t => t.role === "assistant" && !t.error && t.findingId === curFinding.id
+    );
+    if (curAlreadyTaught && cur < orderedFindings.length - 1) {
+      void runGuidedRef.current(cur + 1);
+      return;
+    }
     if (cur >= orderedFindings.length - 1) {
-      const finding = orderedFindings[cur];
-      const guide = finding ? resolveTeachingGuide(finding) : null;
-      if (guide && guideHasMotion(guide)) {
+      const guide = curFinding ? resolveTeachingGuide(curFinding) : null;
+      if (!curAlreadyTaught || (guide && guideHasMotion(guide))) {
         void runGuidedRef.current(cur);
         return;
       }
@@ -966,21 +1061,29 @@ export function useStudentSession(
     void runGuidedRef.current(cur);
   }, [mode, busy, orderedFindings, runTutor]);
 
+  const resumeTourRef = useRef(resumeTour);
+  resumeTourRef.current = resumeTour;
+
   // --- Typed question: straight to CALL 2 ----------------------------------
   const sendText = useCallback(
     (text: string) => {
       const trimmed = text.trim();
       if (!trimmed || busy) return;
-      pauseTour();
       const history = turnsRef.current;
       const findingId =
         activeIndexRef.current >= 0
           ? orderedFindings[activeIndexRef.current]?.id
           : undefined;
+      if (mode === "guided" && isContinueTeachingIntent(trimmed)) {
+        setTurns((prev) => [...prev, { id: nextId(), role: "user", text: trimmed, findingId }]);
+        resumeTour();
+        return;
+      }
+      pauseTour();
       setTurns((prev) => [...prev, { id: nextId(), role: "user", text: trimmed, findingId }]);
       runTutor(trimmed, history);
     },
-    [busy, orderedFindings, runTutor, pauseTour]
+    [busy, mode, orderedFindings, runTutor, pauseTour, resumeTour]
   );
 
   const sayDontKnow = useCallback(() => {
@@ -1011,6 +1114,11 @@ export function useStudentSession(
       if (!transcript) throw new Error("No speech detected. Hold and try again.");
       const history = turnsRef.current.filter(t => t.id !== pendingId);
       setTurns(prev => prev.map(t => t.id === pendingId ? { ...t, text: transcript, pending: false } : t));
+      if (modeRef.current === "guided" && isContinueTeachingIntent(transcript)) {
+        setPhase("idle");
+        resumeTourRef.current();
+        return;
+      }
       await runTutor(transcript, history);
     } catch (error) {
       if (!ac.signal.aborted && epoch === playbackGenRef.current) { setTutorNotice(error instanceof Error ? error.message : "Voice unavailable. Try again."); setPhase("idle"); }
@@ -1141,6 +1249,16 @@ export function useStudentSession(
     setTourActive(false);
     void revealFinding(0, { spoil: !isExamMode(modeRef.current) });
   }, [ready, orderedFindings.length, revealFinding]);
+
+  // Persist course progress when all findings are viewed (or located/revealed in viva),
+  // rather than gating completion solely on finishing the auto-tour.
+  useEffect(() => {
+    if (!courseId || orderedFindings.length === 0) return;
+    const done = examMode
+      ? orderedFindings.every((f) => locatedIds.includes(f.id) || revealedIds.includes(f.id))
+      : orderedFindings.every((f) => revealedIds.includes(f.id));
+    if (done) markCaseComplete();
+  }, [courseId, examMode, orderedFindings, revealedIds, locatedIds, markCaseComplete]);
 
   // Teach → Exam: the guide has already marked this finding revealed and is
   // often still speaking. Drop that spoiler, stop the clip, and let locate arm

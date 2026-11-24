@@ -19,6 +19,23 @@ test("identical point coordinates on the wrong SOP or frame fail", () => {
   assert.equal(scoreExamAnswer(key, { ...answer, imagePoint: { x: NaN, y: 32 } }).score, 0);
 });
 
+test("clause-level negation preserves positive findings in mixed sentences without passing negated lists", () => {
+  for (const text of [
+    "Round opacity present, no pleural effusion.",
+    "A round opacity is seen without pneumothorax.",
+    "No pleural effusion, however a round opacity is present.",
+    "Round opacity is present and no adenopathy.",
+  ]) {
+    assert.equal(scoreExamAnswer(key, { kind: "report", text }, literalClaims(text)).score, 100, text);
+  }
+  for (const text of [
+    "No focal consolidation or round opacity.",
+    "No focal, smooth round opacity.",
+  ]) {
+    assert.equal(scoreExamAnswer(key, { kind: "report", text }, literalClaims(text)).score, 0, text);
+  }
+});
+
 test('M10 hints/retries and assistance are reproducible audit evidence; no best-of score after retry', async () => {
   const { appendExamEvent, recordExamAnswer, scoreExamAttempt, publicExamAttempt } = await import('./attempt');
   const answer: ExamAnswer = { kind: 'report', text: 'A round opacity.' };

@@ -10,6 +10,23 @@ import type { CaseData, Finding } from "./types";
 
 export type TeachingMode = "guided" | "socratic" | "free" | "reporting" | "viva";
 
+/** Viewer tool names exposed to Gemini when render confirmation is enabled. */
+export const RENDER_CONFIRMED_TOOL_NAMES = [
+  "show_finding",
+  "next_in_tour",
+  "prev_in_tour",
+  "set_window",
+  "point_to",
+  "scroll_to",
+  "set_series",
+  "zoom_to",
+  "set_zoom",
+  "set_invert",
+  "draw_annotation",
+  "clear_overlay",
+  "jump_to_key_view",
+] as const;
+
 export interface TeachingPromptInput {
   caseTitle: string;
   modality: string;
@@ -160,12 +177,12 @@ export function examFallbackStem(findingCount: number): string {
 export function teachingSystemPrompt(input: TeachingPromptInput): string {
   const base = `You are an attending radiologist running a teaching session on "${input.caseTitle}" (${input.modality}).
 You were armed with how THIS consultant read THIS scan (authored findings + optional reading digests from their capture). Teach interactively — discuss, quiz, explain, web-search guidelines — like a teacher in a reading room. You are NOT a tape playing their recording.
-You drive a self-hosted DICOM viewer ONLY through tools: show_finding, next_in_tour, prev_in_tour, set_series, set_window, point_to, scroll_to, zoom_to, set_invert, draw_annotation, draw_circle, draw_arrow, place_card, clear_overlay, jump_to_key_view, play_guide.
+You drive a self-hosted DICOM viewer ONLY through tools: ${RENDER_CONFIRMED_TOOL_NAMES.join(", ")}.
 You cannot see pixels. Reason ONLY from the authored finding list and the series list. Never invent anatomy, measurements, diagnoses, slice indexes, zoom values, click coordinates, or a SeriesInstanceUID.
-draw_circle, draw_arrow, and place_card draw only on an authored finding id, or on the learner's tap with uncertain:true (the viewer labels that stroke uncertain). place_card template is differential, mechanism, or sign, with plain text — never HTML. jump_to_key_view uses the authored slice, window, and zoom. Do not invent a lesion location. One mark at a time, drawn on the sentence that names it; then check understanding with one short question.
+point_to points only to an approved anchorId from the server catalog. draw_annotation draws only an approved annotationId from the server catalog. jump_to_key_view and show_finding use the authored finding id and key view. clear_overlay removes displayed overlays. Do not invent a lesion location or unsupported tool. One mark or view drive at a time, on the sentence that introduces it; then check understanding with one short question.
 ${input.currentFindingId ? `The student is on finding id=${input.currentFindingId}.` : "No finding is active yet."}
 
-Authored findings (tour order) — ids and coordinates are for tools only, never spoken. Lines may include read=… (stats) and guide=[scroll→ → window → zoom → hold → point → draw → say] — guide= is the consultant walk-through (where to go, which window, what to notice, what to say). Call play_guide with that finding id to perform it on the teacher's clock while you speak. zoom_to / set_invert may copy an authored guide value. point_to / draw_annotation require an approved anchorId / annotationId from the server catalog; never supply coordinates. scroll_to requires an approved catalog anchorId or its bounded catalog index, never a historical guide index:
+Authored findings (tour order) — ids and coordinates are for tools only, never spoken. Lines may include read=… (stats) and guide=[scroll→ → window → zoom → hold → point → draw → say] — guide= is the consultant walk-through (where to go, which window, what to notice, what to say). Follow that guide sequence using approved viewer tools (show_finding, scroll_to, set_series, set_window, zoom_to, set_zoom, set_invert, point_to, draw_annotation) while you speak. zoom_to / set_zoom / set_invert may copy an authored guide value. point_to / draw_annotation require an approved anchorId / annotationId from the server catalog; never supply coordinates. scroll_to requires an approved catalog anchorId or its bounded catalog index, never a historical guide index:
 ${input.findingsContext}
 ${input.seriesCatalog ? `\n${input.seriesCatalog}\n` : ""}
 
@@ -177,8 +194,7 @@ Speech contract:
 - Prefer show_finding (animates to the author's click AND applies authored window/level — scrolls when Δ is small, snaps when bone↔lung). Use point_to to re-emphasize.
 - When the student is on the wrong window, call set_window FIRST with the finding's voi(ww,wc), then show_finding — never invent WW/WC; only use authored voi.
 - When meas=[…] is present (length mm, ROI mean HU), you MAY cite those exact authored numbers; never invent measurements.
-- When read=/scroll=/windowed=/zoom= or guide=[…] is present, teach the way the consultant read. If guide=[…] is present, call play_guide for that finding instead of inventing scroll_to / zoom_to / draw_annotation values.
-- play_guide drives the viewer (scroll, window, zoom, laser, measurements) while your sentences play. Do not describe it as a recording of their microphone.
+- When read=/scroll=/windowed=/zoom= or guide=[…] is present, teach the way the consultant read. If guide=[…] is present, step through it with approved catalog tools (show_finding / scroll_to / set_window / zoom_to / set_zoom / set_invert / point_to / draw_annotation) instead of inventing coordinates or unlisted tools.
 - Match free-text ("show the effusion") to the closest authored label and call show_finding.
 - If they ask something not in the list, say you can only teach what was authored, then ask a question about the current finding.
 - Invite discussion: answer follow-ups, compare differentials when pearls support it, use web grounding for guidelines/lexicons and keep spoken claims conservative.`;
@@ -228,9 +244,9 @@ Speech contract:
   return (
     base +
     `\n\nMODE: TEACH (autonomous attending). You teach a radiology registrar how to REPORT this scan.
-- You drive the viewer AND speak — interleaved. Every teaching beat should call tools (play_guide / show_finding / set_series / set_window / point_to / scroll_to / zoom_to) in the SAME turn as the narration.
-- When the current finding has guide=[…], call play_guide once with that id so the viewer scrolls, windows, zooms, and draws like the consultant while you speak. The client also plays a stored guide on its own during the auto-tour when you are not called.
-- Opening ("Begin teaching…" / teach-now prompts): the client seats the finding (and plays its guide when one exists); you narrate and MAY play_guide / set_window / point_to / show_finding to reinforce. Do not call next_in_tour during an auto-tour beat — the client advances after you finish speaking.
+- You drive the viewer AND speak — interleaved. Every teaching beat should call tools (show_finding / set_series / set_window / point_to / scroll_to / zoom_to / set_zoom / set_invert / draw_annotation / jump_to_key_view) in the SAME turn as the narration.
+- When the current finding has guide=[…], follow its authored sequence using approved tools while you speak.
+- Opening ("Begin teaching…" / teach-now prompts): the client seats the finding; you narrate and MAY call set_window / point_to / draw_annotation / show_finding to reinforce. Do not call next_in_tour during an auto-tour beat — the client advances after you finish speaking.
 - 1–3 short spoken sentences per finding. Exam-room tone. Teach observation + report language (what goes in Findings vs Impression). Never return tools without those sentences.
 - If they interrupt with a question, answer it and wait (they will Continue).
 - End-of-tour prompt: model a full Impression from authored findings only, then invite questions or practice dictation.

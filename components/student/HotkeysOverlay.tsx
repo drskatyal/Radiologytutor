@@ -1,20 +1,19 @@
 "use client";
 
+import { useEffect, useMemo, useState } from "react";
 import { Modal, Kbd } from "@/components/ui";
 import { SERIES_RAIL_TOGGLE_KEY } from "@/lib/seriesRailPreference";
-import { VIEWER_SHORTCUT_GROUPS } from "@/lib/viewerHotkeys";
+import {
+  VIEWER_POINTER_HINTS,
+  VIEWER_SHORTCUT_GROUPS,
+  viewerPointerHints,
+} from "@/lib/viewerHotkeys";
 
 // Session keys are global. Viewport keys are scoped to the image — click or
 // tab into it first — so they cannot fight the session's bindings
 // (lib/viewerHotkeys.ts).
 const ROWS: { keys: string[]; does: string }[] = [
   { keys: ["Space"], does: "Interrupt the attending, then hold to answer" },
-  { keys: ["Wheel"], does: "Scroll the stack" },
-  { keys: ["Drag"], does: "Scroll the stack (default). One finger does the same." },
-  { keys: ["Pinch"], does: "Zoom" },
-  { keys: ["Right-drag"], does: "Zoom" },
-  { keys: ["Middle-drag"], does: "Pan" },
-  { keys: ["W/L"], does: "Window and level — select the tool, then drag" },
   { keys: ["?"], does: "Show or hide this cheatsheet" },
   { keys: ["C"], does: "Toggle compare (second series / prior)" },
   { keys: ["R"], does: "Reveal the current finding (Exam)" },
@@ -39,6 +38,14 @@ export function HotkeysOverlay({
   open: boolean;
   onClose: () => void;
 }) {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+
+  const pointerRows = useMemo(
+    () => (mounted && open ? viewerPointerHints() : VIEWER_POINTER_HINTS),
+    [mounted, open]
+  );
+
   return (
     <Modal
       open={open}
@@ -60,6 +67,24 @@ export function HotkeysOverlay({
             </li>
           ))}
         </ul>
+        <section className="flex flex-col gap-2 border-t border-subtle pt-4">
+          <h3 className="text-sm font-medium text-primary">Mouse &amp; touch</h3>
+          <ul className="flex flex-col gap-2">
+            {pointerRows.map((row) => (
+              <li
+                key={`${row.keys.join("+")}:${row.does}`}
+                className="flex items-center justify-between gap-3"
+              >
+                <span className="text-sm text-secondary">{row.does}</span>
+                <span className="flex shrink-0 items-center gap-1">
+                  {row.keys.map((k) => (
+                    <Kbd key={k}>{k}</Kbd>
+                  ))}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
         <section className="flex flex-col gap-2 border-t border-subtle pt-4">
           <h3 className="text-sm font-medium text-primary">On the image</h3>
           <p className="text-xs text-secondary">

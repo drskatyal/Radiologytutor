@@ -7,7 +7,13 @@ import type {
   ClickFindingQuestion,
   McqQuestion,
   Question,
+  ReportQuestion,
 } from "./types";
+
+const normalize = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}_]+/gu, " ").trim();
+const REPORT_NEGATION_RE = /\b(no|not|without|absent|denies|negative)\b/i;
+const REPORT_CLAUSE_SPLIT_RE =
+  /[.!?;,\n]+|\s+(?=(?:without|with\s+no|but|however|though|although|yet|whereas|while)\b)|\s+and\s+(?=(?:no|not|without|absent|denies|negative)\b)/i;
 
 export type LearnerAnswer = {
   questionId: string;
@@ -31,6 +37,28 @@ export function gradeClickFinding(
   return clickHitsFinding(question.targetMarker, x_pct ?? NaN, y_pct ?? NaN, radius);
 }
 
+/** Deterministic keyword rubric check for non-empty `report` questions. */
+export function gradeReport(
+  question: ReportQuestion,
+  text: string | undefined
+): boolean {
+  const trimmed = text?.trim();
+  if (!trimmed) return false;
+  const phrases = (question.rubric ?? []).map(normalize).filter(Boolean);
+  if (phrases.length === 0) return false;
+  const fullNormalized = ` ${normalize(trimmed)} `;
+  const affirmative = trimmed
+    .split(REPORT_CLAUSE_SPLIT_RE)
+    .map((s) => s.trim())
+    .filter((s) => s && !REPORT_NEGATION_RE.test(s))
+    .map((s) => ` ${normalize(s)} `);
+  return phrases.every((phrase) =>
+    REPORT_NEGATION_RE.test(phrase)
+      ? fullNormalized.includes(` ${phrase} `)
+      : affirmative.some((clause) => clause.includes(` ${phrase} `))
+  );
+}
+
 export function gradeQuestion(question: Question, answer: LearnerAnswer | undefined): boolean {
   if (!answer || answer.questionId !== question.id) return false;
   switch (question.kind) {
@@ -39,8 +67,7 @@ export function gradeQuestion(question: Question, answer: LearnerAnswer | undefi
     case "click_finding":
       return gradeClickFinding(question, answer.x_pct, answer.y_pct);
     case "report":
-      // Report grading is async (Gemini); treat unanswered as incorrect here.
-      return false;
+      return gradeReport(question, answer.text);
     default:
       return false;
   }

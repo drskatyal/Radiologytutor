@@ -4,8 +4,12 @@ import {
   examFallbackStem,
   formatFindingsContext,
   formatSeriesCatalog,
+  RENDER_CONFIRMED_TOOL_NAMES,
   teachingSystemPrompt,
+  type TeachingMode,
 } from "./teachingPrompt.ts";
+import { runTeachingPlan } from "./gemini.ts";
+import { planInput } from "./fixtures/gemini/inputs.ts";
 import type { Finding } from "./types.ts";
 
 const findings: Finding[] = [
@@ -180,4 +184,59 @@ test("series catalog is the only set_series allowlist the prompt names", () => {
   assert.match(prompt, /set_series/);
   assert.match(prompt, /uid=1\.2\.840\.flair/);
   assert.match(prompt, /drive\.series/);
+});
+
+test("teachingSystemPrompt tool names stay 1:1 with render-confirmed Gemini declarations", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  const prevFetch = globalThis.fetch;
+  process.env.GEMINI_API_KEY = "synthetic-test-key";
+  let offeredToolNames: string[] = [];
+  globalThis.fetch = (async (_url, init) => {
+    const body = JSON.parse(String(init?.body)) as {
+      tools?: Array<{ functionDeclarations?: Array<{ name: string }> }>;
+    };
+    offeredToolNames = (body.tools ?? []).flatMap((t) =>
+      (t.functionDeclarations ?? []).map((d) => d.name)
+    );
+    return Response.json({
+      candidates: [{ content: { parts: [{ text: "Look at this slice." }] } }],
+    });
+  }) as typeof fetch;
+
+  try {
+    await runTeachingPlan({ ...planInput, renderConfirmed: true });
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevKey;
+  }
+
+  assert.deepEqual(
+    [...offeredToolNames].sort(),
+    [...RENDER_CONFIRMED_TOOL_NAMES].sort()
+  );
+
+  const modes: TeachingMode[] = ["guided", "socratic", "free", "reporting", "viva"];
+  for (const mode of modes) {
+    const prompt = teachingSystemPrompt({
+      caseTitle: "Brain MRI",
+      modality: "MR",
+      mode,
+      findingsContext: formatFindingsContext(findings),
+    });
+    for (const omitted of ["play_guide", "draw_circle", "draw_arrow", "place_card"]) {
+      assert.equal(
+        prompt.includes(omitted),
+        false,
+        `${mode} prompt must not mention omitted tool ${omitted}`
+      );
+    }
+    for (const allowed of RENDER_CONFIRMED_TOOL_NAMES) {
+      assert.equal(
+        prompt.includes(allowed),
+        true,
+        `${mode} prompt must advertise render-confirmed tool ${allowed}`
+      );
+    }
+  }
 });

@@ -4,9 +4,10 @@ import {
   gradeAttempt,
   gradeClickFinding,
   gradeMcq,
+  gradeReport,
   toPublicQuestions,
 } from "./assessmentGrade.ts";
-import type { ClickFindingQuestion, McqQuestion, Question } from "./types.ts";
+import type { ClickFindingQuestion, McqQuestion, Question, ReportQuestion } from "./types.ts";
 
 const mcq: McqQuestion = {
   id: "q1",
@@ -75,4 +76,21 @@ test("toPublicQuestions strips answer keys and target markers", () => {
     findingId: "f1",
   });
   assert.equal("targetMarker" in pub[1], false);
+});
+
+const reportQ: ReportQuestion = {
+  id: "q3",
+  kind: "report",
+  prompt: "Summarize the CT findings.",
+  caseId: "case-1",
+  rubric: ["round opacity", "no pneumothorax"],
+};
+
+test("gradeReport checks non-empty rubric keywords with negation awareness and fails closed on empty rubrics", () => {
+  assert.equal(gradeReport(reportQ, "Right upper lobe round opacity, no pneumothorax."), true);
+  assert.equal(gradeReport(reportQ, "No round opacity, no pneumothorax."), false);
+  assert.equal(gradeReport(reportQ, "   "), false);
+  assert.equal(gradeReport({ ...reportQ, rubric: [] }, "Round opacity present."), false);
+  const { score } = gradeAttempt([reportQ], [{ questionId: "q3", text: "Round opacity seen, no pneumothorax." }]);
+  assert.equal(score, 100);
 });

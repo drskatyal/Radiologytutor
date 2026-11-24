@@ -42,3 +42,25 @@ test('a submitted question does not keep the microphone locked while transcripti
   hold.press(); await flush(); now = 500; hold.release(); await hold.settled();
   hold.press(); await flush(); assert.equal(starts, 2); assert.equal(interrupts, 2); hold.release('escape'); await hold.settled();
 });
+
+test('hold duration counts button-down timestamp even when recorder.start takes most of a short hold', async () => {
+  let now = 0, finishStart!: () => void;
+  const sent: string[] = [];
+  const hold = new HoldToTalk({
+    now: () => now,
+    recorder: {
+      start: () => new Promise<void>(r => { finishStart = r; }),
+      stop: async () => 'audio',
+    },
+    submit: v => { sent.push(v); },
+    interrupt() {},
+  });
+  hold.press();
+  now = 220;
+  finishStart();
+  await flush();
+  now = 320;
+  hold.release();
+  await hold.settled();
+  assert.deepEqual(sent, ['audio']);
+});

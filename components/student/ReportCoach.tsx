@@ -115,10 +115,12 @@ export function ReportCoach({
 
   if (findings.length === 0) {
     return (
-      <EmptyState
-        title="No findings to report"
-        description="This case has no authored findings, so there is nothing to grade against."
-      />
+      <div className={compact ? "p-3" : "p-4"}>
+        <EmptyState
+          title="No findings to report"
+          description="This case has no authored findings, so there is nothing to grade against."
+        />
+      </div>
     );
   }
 
@@ -207,7 +209,7 @@ export function ReportCoach({
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="h-6 shrink-0 px-1.5 text-[11px]"
+                  className="shrink-0 px-2 text-xs"
                   leadingIcon={<Crosshair className="h-3 w-3" aria-hidden="true" />}
                   onClick={() => onSelectFinding(item.findingId)}
                 >
@@ -251,7 +253,7 @@ export function ReportCoach({
                         <Button
                           size="sm"
                           variant="ghost"
-                          className="h-6 px-1.5 text-[11px]"
+                          className="shrink-0 px-2 text-xs"
                           leadingIcon={<Crosshair className="h-3 w-3" aria-hidden="true" />}
                           onClick={() => onSelectFinding(item.findingId)}
                         >

@@ -17,7 +17,8 @@ export { GeminiCapabilityError } from "./geminiPolicy";
 // Model is configurable via GEMINI_MODEL (default: gemini-3.8-flash).
 // ============================================================================
 
-import { teachingSystemPrompt } from "./teachingPrompt";
+import { RENDER_CONFIRMED_TOOL_NAMES, teachingSystemPrompt } from "./teachingPrompt";
+export { RENDER_CONFIRMED_TOOL_NAMES };
 import {
   ensureSpokenAnswer,
   examHintLevel,
@@ -492,6 +493,8 @@ export interface TeachingPlanResult {
   sources: GroundingSource[];
 }
 
+const RENDER_CONFIRMED_TOOL_SET = new Set<string>(RENDER_CONFIRMED_TOOL_NAMES);
+
 /** Tools the tutor uses to drive our self-hosted viewer (harness registry). */
 const TEACHING_TOOLS: FunctionDeclaration[] = HARNESS_VIEWER_TOOLS;
 
@@ -536,7 +539,7 @@ export async function runTeachingPlan(input: TeachingPlanInput): Promise<Teachin
   const result = await generate({
     systemInstruction: `${teachingSystemPrompt({ ...input, hintLevel })}\n\n${approvedToolsPrompt(input.approvedTools)}`,
     temperature: 0.4,
-    tools: input.renderConfirmed ? TEACHING_TOOLS.filter(tool => ["show_finding", "next_in_tour", "prev_in_tour", "set_window", "point_to", "scroll_to", "set_series", "zoom_to", "set_zoom", "set_invert", "draw_annotation", "clear_overlay", "jump_to_key_view"].includes(tool.name)).map(tool => ["zoom_to", "set_zoom"].includes(tool.name) ? { ...tool, description: "Set bounded magnification on the current approved image. Camera position is preserved.", parameters: { type: "object", properties: { zoom: { type: "number", minimum: 0.1, maximum: 10 } }, required: ["zoom"] } } : tool) : TEACHING_TOOLS,
+    tools: input.renderConfirmed ? TEACHING_TOOLS.filter(tool => RENDER_CONFIRMED_TOOL_SET.has(tool.name)).map(tool => ["zoom_to", "set_zoom"].includes(tool.name) ? { ...tool, description: "Set bounded magnification on the current approved image. Camera position is preserved.", parameters: { type: "object", properties: { zoom: { type: "number", minimum: 0.1, maximum: 10 } }, required: ["zoom"] } } : tool) : TEACHING_TOOLS,
     // Web-grounded teaching: answers cite current radiology references.
     googleSearch: true,
     contents,

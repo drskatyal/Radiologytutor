@@ -26,6 +26,19 @@ test("exam structuring sends only learner text; invented claims and scoring fiel
     return { text: JSON.stringify({ claims: [{ text: "A round opacity is present", negated: false, score: 100 }, { text: "CANARY_ANSWER", negated: false }, { text: "No effusion", negated: false }] }) };
   });
   assert.deepEqual(claims, [{ text: "A round opacity is present", negated: false }, { text: "No effusion", negated: true }]);
+
+  const fallbackOnError = await structureAnswer(text, async () => {
+    throw new Error("Upstream unavailable");
+  });
+  assert.deepEqual(fallbackOnError, [{ text: "A round opacity is present", negated: false }, { text: "No effusion", negated: true }]);
+
+  const fallbackOnBadJson = await structureAnswer(text, async () => ({ text: "not valid json" }));
+  assert.deepEqual(fallbackOnBadJson, [{ text: "A round opacity is present", negated: false }, { text: "No effusion", negated: true }]);
+
+  const splitMixedClaim = await structureAnswer("A round opacity is present, no effusion.", async () => ({
+    text: JSON.stringify({ claims: [{ text: "A round opacity is present, no effusion", negated: false }] }),
+  }));
+  assert.deepEqual(splitMixedClaim, [{ text: "A round opacity is present", negated: false }, { text: "no effusion", negated: true }]);
 });
 test("legacy exam tutor entry cannot send answer-bearing context to a model", async () => {
   const result = await runTeachingPlan({ question: "Explain", mode: "viva", caseTitle: "CANARY_TITLE", modality: "CT", history: [{ role: "assistant", text: "CANARY_ANSWER" }], findingsContext: "CANARY_RUBRIC" });

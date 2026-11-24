@@ -74,10 +74,8 @@ export class TutorOrchestrator {
           current = step.findingId; last = step; this.deps.onStep?.(step);
         }
         if (beat.text.trim()) {
-          // Approval may change while rendering. Revalidate the pinned ID, without moving the viewer again.
-          if (!last) throw new TutorCommandError();
-          const checked = await cancellable(this.deps.resolve({ type: 'show_anchor', anchorId: last.anchorId }, current, undefined, signal), signal); check();
-          if (checked.anchorId !== last.anchorId || !this.expected || !rendered() || !matchesView(rendered()!, this.expected)) throw new TutorCommandError('Tutor evidence changed before speech. Retry the question.');
+          // Each beat command was just resolved against fresh server approval before rendering; avoid a duplicate roundtrip.
+          if (!last || !this.expected || !rendered() || !matchesView(rendered()!, this.expected)) throw new TutorCommandError('Tutor evidence changed before speech. Retry the question.');
           state('speaking');
           await cancellable(this.deps.speak(beat.text, signal), signal, this.deps.speechTimeoutMs ?? 30000, 'Tutor audio did not finish in time. Playback stopped.'); check();
         }

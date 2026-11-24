@@ -7,7 +7,7 @@
 // transcript / finding spine. Capture tracks arm the model; they are not a tape.
 
 import { bindHoldKeys } from "@/lib/tutor/holdToTalk";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   Box,
   ChevronLeft,
@@ -21,6 +21,8 @@ import {
   MessageCircle,
   PanelRightClose,
   PanelRightOpen,
+  Pause,
+  Play,
 } from "lucide-react";
 import { Badge, Button, IconButton, MicButton, Tabs } from "@/components/ui";
 import { cn } from "@/components/ui/cn";
@@ -58,6 +60,40 @@ const ORB_TAGLINE: Record<OrbState, string> = {
   speaking: "Speaking…",
 };
 
+/** Dark reading-room token overrides for `/case/[caseId]` chrome and rail children. */
+const READING_ROOM_STYLE = {
+  "--canvas": "14 13 12",
+  "--surface": "20 20 20",
+  "--elevated": "28 27 25",
+  "--overlay": "38 36 34",
+  "--background": "14 13 12",
+  "--foreground": "244 241 234",
+  "--card": "20 20 20",
+  "--card-foreground": "244 241 234",
+  "--popover": "28 27 25",
+  "--popover-foreground": "244 241 234",
+  "--secondary": "38 36 34",
+  "--secondary-foreground": "244 241 234",
+  "--muted": "28 27 25",
+  "--muted-foreground": "156 150 142",
+  "--text-primary": "244 241 234",
+  "--text-secondary": "203 198 190",
+  "--text-muted": "156 150 142",
+  "--border-subtle": "42 40 38",
+  "--border-strong": "68 65 61",
+  "--border": "42 40 38",
+  "--input": "68 65 61",
+  "--accent": "79 125 255",
+  "--accent-foreground": "255 255 255",
+  "--accent-muted": "26 39 74",
+  "--accent-bright": "120 156 255",
+  "--success": "52 199 123",
+  "--warning": "240 175 62",
+  "--danger": "242 98 90",
+  "--info": "79 125 255",
+  colorScheme: "dark",
+} as CSSProperties;
+
 function intentFromMode(mode: SessionMode): Intent {
   if (mode === "viva" || mode === "socratic") return "exam";
   if (mode === "reporting") return "report";
@@ -89,10 +125,8 @@ export default function StudentSession({
   // Teach is the product: autonomous attending. Exam = viva.
   const [mode, setMode] = useState<SessionMode>("guided");
   const [panel, setPanel] = useState<PanelTab>("ask");
-  // Closed until measured. Opening both this drawer and the series rail on a
-  // phone covers the image completely.
+  // Collapsed by default on initial Teach entry so the DICOM study takes the full reading room.
   const [railOpen, setRailOpen] = useState(false);
-  const tutorChosen = useRef(false);
   const [keysOpen, setKeysOpen] = useState(false);
   const [anatomyOpen, setAnatomyOpen] = useState(false);
   const hinted = series;
@@ -115,11 +149,6 @@ export default function StudentSession({
   useLayoutEffect(() => {
     const mq = window.matchMedia(NARROW_LAYOUT_MEDIA);
     const apply = () => {
-      if (!tutorChosen.current) {
-        setRailOpen(!mq.matches);
-        tutorChosen.current = true;
-        return;
-      }
       if (mq.matches) setRailOpen(false);
     };
     apply();
@@ -325,8 +354,11 @@ export default function StudentSession({
   );
 
   return (
-    <div className="flex h-dvh max-h-dvh w-full min-w-0 max-w-full flex-col overflow-hidden bg-canvas">
-      <header className="z-30 flex shrink-0 flex-col border-b border-subtle bg-surface pt-[env(safe-area-inset-top)]">
+    <div
+      style={READING_ROOM_STYLE}
+      className="flex h-dvh max-h-dvh w-full min-w-0 max-w-full flex-col overflow-hidden bg-[#0e0d0c] text-[#f4f1ea]"
+    >
+      <header className="z-30 flex shrink-0 flex-col border-b border-subtle bg-[#141414] pt-[env(safe-area-inset-top)]">
         <div className="flex min-h-12 min-w-0 flex-wrap items-center justify-between gap-2 px-2 py-2 sm:px-3">
           <div className="flex min-w-0 items-center gap-2">
             <a
@@ -439,7 +471,7 @@ export default function StudentSession({
             {showViewer ? (
             <StudentViewer
           dock={
-            <div className="max-w-sm rounded-lg bg-surface/95 p-2 text-xs text-secondary">
+            <div className="max-w-sm rounded-lg border border-subtle bg-[#141414]/95 p-2 text-xs text-secondary">
               <MicButton
                 holdToTalk onCancel={() => s.onMicCancel()}
                 state={s.micState}
@@ -535,7 +567,7 @@ export default function StudentSession({
 
       <aside
         className={cn(
-          "absolute z-40 flex flex-col bg-surface/95 shadow-lg backdrop-blur transition-transform duration-300",
+          "absolute z-40 flex flex-col bg-[#141414]/95 shadow-lg backdrop-blur transition-transform duration-300",
           "max-lg:inset-x-0 max-lg:bottom-0 max-lg:top-auto max-lg:h-[min(52dvh,24rem)] max-lg:w-full max-lg:border-t max-lg:border-subtle",
           "lg:inset-y-0 lg:right-0 lg:w-[380px] lg:border-l lg:border-subtle",
           railOpen
@@ -629,7 +661,7 @@ export default function StudentSession({
           />
         </div>
 
-        <div className={cn("min-h-0 flex-1 overflow-y-auto p-4", panel === "report" ? "block" : "hidden")}>
+        <div className={cn("min-h-0 flex-1 flex-col", panel === "report" ? "flex" : "hidden")}>
           <ReportCoach
             caseId={caseData.caseId}
             findings={s.orderedFindings}
@@ -649,7 +681,7 @@ export default function StudentSession({
       {/* One slim line while reading (was ~20% of the height): mode, the
           tutor's current sentence (click for the full transcript), progress,
           and the mic. The image keeps the room. */}
-      <footer className="z-30 shrink-0 border-t border-subtle bg-surface px-2 pb-[max(0.25rem,env(safe-area-inset-bottom))] pt-1">
+      <footer className="z-30 shrink-0 border-t border-subtle bg-[#141414] px-2 pb-[max(0.25rem,env(safe-area-inset-bottom))] pt-1">
         {s.checkIn && !railOpen && (
           <div className="mx-auto mb-1 w-full max-w-3xl">
             <CheckInCard
@@ -660,34 +692,58 @@ export default function StudentSession({
           </div>
         )}
         <div className="flex min-h-11 w-full min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 py-0.5">
-          <div
-            role="group"
-            aria-label="Session mode"
-            className="flex shrink-0 items-center rounded-md border border-subtle bg-elevated p-0.5"
-          >
-            {(
-              [
-                ["teach", "Teach"],
-                ["report", "Report"],
-                ["exam", "Exam"],
-              ] as const
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={intent === value}
-                onClick={() => setIntent(value)}
-                className={cn(
-                  "h-8 rounded px-2.5 text-xs font-semibold transition-[transform,background-color,color] duration-75 active:scale-[0.96]",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60",
-                  intent === value
-                    ? "bg-accent text-accent-foreground"
-                    : "text-secondary hover:text-primary"
-                )}
+          <div className="flex shrink-0 items-center gap-1.5">
+            <div
+              role="group"
+              aria-label="Session mode"
+              className="flex shrink-0 items-center rounded-md border border-subtle bg-elevated p-0.5"
+            >
+              {(
+                [
+                  ["teach", "Teach"],
+                  ["report", "Report"],
+                  ["exam", "Exam"],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={intent === value}
+                  onClick={() => setIntent(value)}
+                  className={cn(
+                    "h-8 rounded px-2.5 text-xs font-semibold transition-[transform,background-color,color] duration-75 active:scale-[0.96]",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60",
+                    intent === value
+                      ? "bg-accent text-accent-foreground"
+                      : "text-secondary hover:text-primary"
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {intent === "teach" && hasFindings && (
+              <Button
+                size="sm"
+                variant={s.tourActive ? "secondary" : "primary"}
+                disabled={!s.ready || s.busy}
+                aria-pressed={s.tourActive}
+                leadingIcon={
+                  s.tourActive ? (
+                    <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  )
+                }
+                onClick={s.tourActive ? s.pauseTour : s.resumeTour}
               >
-                {label}
-              </button>
-            ))}
+                {s.tourActive
+                  ? "Pause tour"
+                  : visibleTurns.some((t) => t.role === "assistant" && !t.error)
+                    ? "Resume tour"
+                    : "Start tour"}
+              </Button>
+            )}
           </div>
 
           <button
@@ -763,7 +819,7 @@ export default function StudentSession({
             </div>
           )}
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
             {tutorVoice?.cloned && (
               <span
                 title={`Tutor voice is a synthetic clone modeled on ${tutorVoice.authorName}.`}
@@ -771,6 +827,28 @@ export default function StudentSession({
               >
                 AI voice
               </span>
+            )}
+            {(!s.examMode || s.tutorNotice) && (
+              <div
+                className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-secondary"
+                data-tutor-status
+              >
+                {!s.examMode && (
+                  <label
+                    title="My question contains no patient identifiers."
+                    className="inline-flex min-h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={s.voiceReviewed}
+                      aria-label="My question contains no patient identifiers."
+                      onChange={(e) => s.setVoiceReviewed(e.target.checked)}
+                    />
+                    <span aria-hidden="true">No patient IDs</span>
+                  </label>
+                )}
+                {s.tutorNotice && <p role="status">{s.tutorNotice}</p>}
+              </div>
             )}
             <button
               type="button"
@@ -793,12 +871,6 @@ export default function StudentSession({
           </div>
         </div>
       </footer>
-
-
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-subtle bg-surface px-3 py-1.5 text-xs text-secondary sm:px-4 sm:py-2" data-tutor-status>
-        {!s.examMode && <label className="inline-flex min-h-8 items-center gap-2"><input type="checkbox" checked={s.voiceReviewed} onChange={e => s.setVoiceReviewed(e.target.checked)} />My question contains no patient identifiers.</label>}
-        {s.tutorNotice && <p role="status">{s.tutorNotice}</p>}
-      </div>
       <HotkeysOverlay open={keysOpen} onClose={() => setKeysOpen(false)} />
     </div>
   );

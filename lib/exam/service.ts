@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { findActiveExam, readExamAttempt, writeExamAttempt, mutateExamAttempt } from '../cases';
 import { pinnedExamKey, snapshotExamKey } from './keyStore';
 import { scoreExamAnswer } from './score';
-import { structureAnswer, literalClaims } from './structureAnswer';
+import { structureAnswer } from './structureAnswer';
 import { ExamError, attemptReceipt, type ExamAnswer, type ExamAttempt, type ExamKey } from './types';
 import { parseExamAnswer } from './input';
 import { appendExamEvent, checkedRevision, publicExamAttempt, recordExamAnswer, repeatedEvent, scoreExamAttempt } from './attempt';
@@ -55,7 +55,7 @@ export async function submitExamAnswer(orgId: string, userId: string, id: string
   const revision = attempt.revision ?? 0, key = await pinnedExamKey(orgId, attempt.keyId);
   await validatePoint(key, answer);
   const claims = answer.kind === 'point' ? [] : await structureAnswer(answer.text);
-  const score = scoreExamAnswer(key, answer, answer.kind === 'point' ? [] : literalClaims(answer.text)), at = new Date().toISOString();
+  const score = scoreExamAnswer(key, answer, claims), at = new Date().toISOString();
   const next = await mutateExamAttempt(orgId, userId, id, latest => {
     if (repeatedEvent(latest, requestId, fingerprint)) return latest;
     checkedRevision(latest, revision);
@@ -67,7 +67,7 @@ export async function submitExamAnswer(orgId: string, userId: string, id: string
   });
   return { ...publicExamAttempt(next), ...(next.status === 'active' ? { accepted: true } : {}) };
 }
-export async function examAction(org: string, user: string, id: string, action: 'hint' | 'retry' | 'close', options: ExamOperation = {}) {
+export async function examAction(org: string, user: string, id: string, action: 'hint' | 'retry' | 'close' | 'abandon', options: ExamOperation = {}) {
   const a = await ownedExam(org, user, id), requestId = options.requestId ?? randomUUID(), fingerprint = hashContent({ action });
   if (repeatedEvent(a, requestId, fingerprint)) return publicExamAttempt(a);
   checkedRevision(a, options.revision);
@@ -77,13 +77,15 @@ export async function examAction(org: string, user: string, id: string, action: 
     checkedRevision(latest, a.revision ?? 0);
     if (action === 'close' && !latest.answers.some(r => (r.round ?? 0) === (latest.round ?? 0))) throw new ExamError('Save an answer before finishing.', 422);
     const round = (latest.round ?? 0) + (action === 'retry' ? 1 : 0), at = new Date().toISOString();
-    const next = appendExamEvent({ ...latest, round }, { id: requestId, kind: action, at, round, fingerprint });
+    const next = appendExamEvent({ ...latest, round }, { id: requestId, kind: action === 'abandon' ? 'close' : action, at, round, fingerprint });
     if (action === 'close') { next.status = 'closed'; next.closedAt = at; next.finalScore = scoreExamAttempt(key!, next); }
+    if (action === 'abandon') { next.status = 'closed'; next.closedAt = at; next.abandoned = true; }
     return next;
   }); return publicExamAttempt(next);
 }
 export async function revealExam(org: string, user: string, id: string) {
   const a = await ownedExam(org, user, id);
+  if (a.abandoned) throw new ExamError('Reference answers are unavailable for abandoned examinations.', 409);
   if (a.status !== 'closed' || await findActiveExam(org, user)) throw new ExamError('Finish active attempts before revealing reference answers.', 409);
   const key = await pinnedExamKey(org, a.keyId);
   return { rubricVersion: key.rubricVersion, items: key.items.map((r, i) => ({ item: i + 1, label: r.label ?? '', description: r.description ?? '', teachingPoints: r.teachingPoints ?? [], phrases: r.phrases, point: r.point, approvedVersion: r.approvedVersion })) };

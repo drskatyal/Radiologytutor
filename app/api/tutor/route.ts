@@ -19,7 +19,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { activeOrgId, jsonAuthError, requireSession } from "@/lib/auth";
 import { canAccessOrgResource } from "@/lib/authRoles";
 import { geminiConfigured, runTeachingPlan } from "@/lib/gemini";
-import { getCaseForOrg, groundedCase } from "@/lib/cases";
+import { getMarketplaceCase, groundedCase } from "@/lib/cases";
 import { formatFindingsContextFromCase, formatSeriesCatalog } from "@/lib/teachingPrompt";
 import {
   authoredSeriesAllowlist,
@@ -66,22 +66,24 @@ export async function POST(req: NextRequest) {
       ? String(body.currentFindingId)
       : undefined;
 
-    let stored = await getCaseForOrg(orgId, caseId);
+    let stored = await getMarketplaceCase(orgId, caseId);
     if (!stored) return NextResponse.json({ error: "Case not found" }, { status: 404 });
     // The prompt and its pinned IDs must describe the same revision, including
     // an edit/reapproval that arrived during metadata I/O.
     const approvedTools = await loadApprovedToolContext(stored, undefined, async () => {
-      stored = await getCaseForOrg(orgId, caseId); return stored;
+      stored = await getMarketplaceCase(orgId, caseId); return stored;
     });
     const data = stored ? await groundedCase(stored) : null;
     if (!data) return NextResponse.json({ error: "Case not found" }, { status: 404 });
 
     if (data.status !== "published") {
-      const canSeeDraft = canAccessOrgResource({
-        platformRole: user.platformRole,
-        membershipRole: user.membershipRole,
-        need: "author",
-      });
+      const canSeeDraft =
+        data.orgId === orgId &&
+        canAccessOrgResource({
+          platformRole: user.platformRole,
+          membershipRole: user.membershipRole,
+          need: "author",
+        });
       if (!canSeeDraft) {
         return NextResponse.json({ error: "Case not found" }, { status: 404 });
       }
@@ -136,7 +138,7 @@ export async function POST(req: NextRequest) {
     });
 
     const approvalIds = approvedTools.anchors.map(a => a.id).sort();
-    const after = await loadApprovedToolContext(stored!, undefined, () => getCaseForOrg(orgId, caseId));
+    const after = await loadApprovedToolContext(stored!, undefined, () => getMarketplaceCase(orgId, caseId));
     if (JSON.stringify(approvalIds) !== JSON.stringify(after.anchors.map(a => a.id).sort())) return NextResponse.json({ error: "Approved evidence changed during planning. Ask again." }, { status: 409 });
     return NextResponse.json({ ...result, approvalIds }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (err) {

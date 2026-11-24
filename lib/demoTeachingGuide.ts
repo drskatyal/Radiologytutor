@@ -10,7 +10,9 @@
  */
 
 import { DEFAULT_ORG_ID } from "./cases";
+import { anchorFromFinding } from "./findingContent";
 import { secondaryAnchor } from "./findingAnchors";
+import { snapshot } from "./findingVersions";
 import { getPublicCaseTemplate } from "./publicCases/catalog";
 import { buildTeachingGuide, teacherTrackPresent } from "./teachingGuide";
 import type {
@@ -279,14 +281,38 @@ export function planPublicCaseFindings(
 
 const SEED_STAMP = "2026-01-01T00:00:00.000Z";
 
+const SEED_AUTHOR_ID = "auth_radlearn";
+
 /** Catalog case with demo guides scaled to the public 65-slice stack. */
 export function buildLidcSeedCase(): Case & { id: string } {
   const template = getPublicCaseTemplate(LIDC_CASE_ID);
   if (!template) throw new Error(`Missing public case template ${LIDC_CASE_ID}.`);
   const planned = planPublicCaseFindings(LIDC_CASE_ID, template.findings, LIDC_STACK_SLICES);
-  const findings: Finding[] = planned.create.map((finding) => ({
-    ...(finding as Omit<Finding, "id">),
-    id: `f_${LIDC_CASE_ID.replace(/-/g, "").slice(0, 10)}_${finding.order ?? 1}`,
+  const findings: Finding[] = planned.create.map((finding) => {
+    const base: Finding = {
+      ...(finding as Omit<Finding, "id">),
+      id: `f_${LIDC_CASE_ID.replace(/-/g, "").slice(0, 10)}_${finding.order ?? 1}`,
+      frameNumber: 1,
+      phiReview: { pixels: true, audio: true, screen: true },
+    };
+    return {
+      ...base,
+      anchor: anchorFromFinding(base),
+      anchorStatus: "resolved",
+      currentVersion: 1,
+      approvedVersion: 1,
+      status: "approved",
+    };
+  });
+  const findingVersions = findings.map((f) =>
+    snapshot(f, 1, SEED_AUTHOR_ID, SEED_STAMP)
+  );
+  const findingApprovals = findingVersions.map((v) => ({
+    findingId: v.findingId,
+    version: 1,
+    contentHash: v.contentHash,
+    approvedBy: SEED_AUTHOR_ID,
+    approvedAt: SEED_STAMP,
   }));
   return {
     id: template.caseId,
@@ -295,6 +321,8 @@ export function buildLidcSeedCase(): Case & { id: string } {
     modality: template.modality,
     pacsbinBaseUrl: "/cornerstone",
     findings,
+    findingVersions,
+    findingApprovals,
     orgId: DEFAULT_ORG_ID,
     patientId: template.patientId,
     status: "published",
@@ -302,7 +330,7 @@ export function buildLidcSeedCase(): Case & { id: string } {
     difficulty: template.difficulty,
     system: template.system,
     tags: template.tags,
-    authorId: "auth_demo",
+    authorId: SEED_AUTHOR_ID,
     studyRefs: [
       {
         studyInstanceUID: template.source.studyInstanceUID,

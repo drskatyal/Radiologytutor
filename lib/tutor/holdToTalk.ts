@@ -20,10 +20,11 @@ export class HoldToTalk<T> {
     this.held = true; this.reason = 'release'; this.started = null; this.options.interrupt(); this.options.state?.('starting');
     const released = new Promise<void>(r => { this.releaseCapture = r; });
     const now = this.options.now ?? (() => performance.now());
+    const pressedAt = now();
     this.pending = (async () => {
       try {
         await this.options.recorder.start();
-        if (this.held) { this.started = now(); this.options.state?.('recording'); this.timer = (this.options.setTimer ?? setTimeout)(() => this.release('maximum'), this.options.maxMs ?? 30000); }
+        if (this.held) { this.started = pressedAt; this.options.state?.('recording'); this.timer = (this.options.setTimer ?? setTimeout)(() => this.release('maximum'), this.options.maxMs ?? 30000); }
         await released;
         const duration = this.started === null ? 0 : now() - this.started;
         const value = await this.options.recorder.stop();

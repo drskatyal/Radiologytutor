@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
-import { getCaseForOrg, approvedCurrent, readExamKey, writeExamKey } from "../cases";
+import { getMarketplaceCase, approvedCurrent, readExamKey, writeExamKey } from "../cases";
 import { readFindingMetadata } from "../findingInventory";
 import type { ExamKey } from "./types";
 import { ExamError } from "./types";
@@ -9,7 +9,7 @@ type MetadataRow = Record<string, { Value?: unknown[] }>;
 
 /** A separate, immutable server document pinned at attempt start. */
 export async function snapshotExamKey(orgId: string, caseId: string): Promise<ExamKey> {
-  const data = await getCaseForOrg(orgId, caseId);
+  const data = await getMarketplaceCase(orgId, caseId);
   if (!data || data.status !== "published") throw new ExamError("Published case not found", 404);
   const metadataBySeries = new Map<string, Promise<MetadataRow[] | null>>();
   const loadSeriesMetadata = (studyUID: string, seriesUID: string, sopUID: string, frame: number) => {
@@ -24,7 +24,7 @@ export async function snapshotExamKey(orgId: string, caseId: string): Promise<Ex
     return pending;
   };
   const items = await Promise.all(
-    (await approvedCurrent(orgId, caseId)).map(async (f) => {
+    (await approvedCurrent(data.orgId, caseId)).map(async (f) => {
       const studyUID = f.studyInstanceUID ?? f.anchor?.studyUID;
       const seriesUID = f.seriesInstanceUID ?? f.anchor?.seriesUID;
       const sopUID = f.sopInstanceUID ?? f.anchor?.sopUID;

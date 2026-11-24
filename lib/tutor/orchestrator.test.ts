@@ -22,7 +22,8 @@ test('wrong/reordered acknowledgement, timeout, missing image and revoked approv
       if (kind === 'timeout') return new Promise(() => {}); if (kind === 'missing') throw new Error('SOP missing');
       return { ...c, at: 0, ...(kind === 'wrong-id' ? { commandId: 'earlier-turn' } : {}), snapshot: kind === 'wrong-frame' ? { ...view, frame: 2 } : c.snapshot };
     } }), resolve: async c => { if (++resolved > 1 && kind === 'revoked') throw new Error('approval stale'); return step(c); }, speak: async () => { spoke++; }, stopSpeech() {}, onState: state => states.push(state) });
-    assert.equal(await queue.run([{ text: 'Never early.', actions: [{ type: 'show_finding', findingId: 'one' }] }]), 'failed'); assert.equal(spoke, 0, kind); assert.equal(states.at(-1), 'failed');
+    const actions: TutorCommand[] = kind === 'revoked' ? [{ type: 'show_finding', findingId: 'one' }, { type: 'zoom', zoom: 2 }] : [{ type: 'show_finding', findingId: 'one' }];
+    assert.equal(await queue.run([{ text: 'Never early.', actions }]), 'failed'); assert.equal(spoke, 0, kind); assert.equal(states.at(-1), 'failed');
   }
 });
 test('barge-in cancels pending render and audio; stale acknowledgement cannot release speech', async () => {
@@ -35,7 +36,19 @@ test('manual view movement while speaking pauses the tutor and drops the remaini
   let onRender!: (v: { snapshot: ViewerSnapshot; at: number }) => void, started = 0, resolveCount = 0;
   const queue = new TutorOrchestrator({ viewer: () => ({ getRenderedView: () => ({ snapshot: view, at: 0 }), onRendered: fn => { onRender = fn; return () => {}; }, requestView: async c => ({ ...c, at: 0 }) }), resolve: async c => { resolveCount++; return step(c); }, speak: async () => { started++; return new Promise(() => {}); }, stopSpeech() {} });
   const run = queue.run([{ text: 'First.', actions: [] }, { text: 'No second.', actions: [{ type: 'next_in_tour' }] }]);
-  await flush(); assert.equal(started, 1); onRender({ snapshot: { ...view, frame: 2 }, at: 0 }); assert.equal(await run, 'cancelled'); assert.equal(resolveCount, 2);
+  await flush(); assert.equal(started, 1); onRender({ snapshot: { ...view, frame: 2 }, at: 0 }); assert.equal(await run, 'cancelled'); assert.equal(resolveCount, 1);
+});
+
+test('single-action and hold beats resolve once without duplicate tutor-commands requests', async () => {
+  let resolves = 0;
+  const queue = new TutorOrchestrator({
+    viewer: () => ({ getRenderedView: () => ({ snapshot: view, at: 0 }), requestView: async c => ({ ...c, at: 0 }) }),
+    resolve: async c => { resolves++; return step(c); },
+    speak: async () => {},
+    stopSpeech() {},
+  });
+  assert.equal(await queue.run([{ text: 'Hold reply.', actions: [] }]), 'completed');
+  assert.equal(resolves, 1);
 });
 
 test('a failed speech promise or deadline stops the queue without executing the next action', async () => {

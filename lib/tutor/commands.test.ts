@@ -28,6 +28,15 @@ test('P0-8 legacy planner adapter retains all ordered actions; server applies bo
   assert.deepEqual(zoomed.snapshot.voi, { ww: 1500, wc: -600 }); assert.equal(zoomed.snapshot.camera.zoom, 2);
   assert.throws(() => plannerCommand({ type: 'point_to', anchorId: 'approved-one-v1', x_pct: .4 }));
   assert.throws(() => resolveTutorCommand(data, context, { type: 'hold' }, 'one', { ...snapshot, frame: 2 }));
+  const scrolledSop = study.instances[1]?.sopUID ?? snapshot.sopUID;
+  const scrolledView = { ...snapshot, sopUID: scrolledSop, frame: 1 };
+  const multiSliceContext: ApprovedToolContext = {
+    ...context,
+    series: [{ studyUID: target.studyUID, seriesUID: target.seriesUID, frameCount: 2, frames: [target, { ...target, sopUID: scrolledSop, frame: 1 }] }],
+  };
+  assert.deepEqual(resolveTutorCommand(data, multiSliceContext, { type: 'hold' }, 'one', scrolledView).snapshot, scrolledView);
+  assert.throws(() => resolveTutorCommand(data, multiSliceContext, { type: 'hold' }, 'one', { ...scrolledView, sopUID: '1.2.999.999' }));
+  assert.throws(() => resolveTutorCommand(data, multiSliceContext, { type: 'hold' }, 'one', { ...scrolledView, layout: 'mpr' }));
 });
 test('learner audio needs the PHI flag and bounded format; spoken identifiers in the transcript are rejected', () => {
   assert.throws(() => tutorAudio({ base64: 'YQ==', mime: 'audio/webm' }), /patient identifiers/);

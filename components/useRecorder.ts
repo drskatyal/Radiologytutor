@@ -10,10 +10,12 @@ export interface Recording {
   mimeType: string;
 }
 
-function pickMime(): string {
-  if (typeof MediaRecorder === "undefined") return "audio/webm";
+function pickMime(): string | undefined {
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+    return undefined;
+  }
   const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
-  return candidates.find((m) => MediaRecorder.isTypeSupported(m)) || "audio/webm";
+  return candidates.find((m) => MediaRecorder.isTypeSupported(m));
 }
 
 export function useRecorder() {
@@ -26,12 +28,24 @@ export function useRecorder() {
         !!navigator.mediaDevices &&
         typeof MediaRecorder !== "undefined"
     );
+    return () => {
+      try {
+        if (recorderRef.current && recorderRef.current.state !== "inactive") {
+          recorderRef.current.stop();
+        }
+      } catch {
+        /* ignore stop during teardown */
+      }
+      recorderRef.current = null;
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    };
   }, []);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
-  const firstChunkResolveRef = useRef<(() => void) | null>(null);
+  const mimeRef = useRef<string>("audio/webm");
   const [recording, setRecording] = useState(false);
 
   const start = useCallback(async () => {
@@ -40,62 +54,69 @@ export function useRecorder() {
     streamRef.current = stream;
     const mimeType = pickMime();
     let rec: MediaRecorder;
-    try { rec = new MediaRecorder(stream, { mimeType }); }
-    catch (error) { stream.getTracks().forEach(t => t.stop()); streamRef.current = null; throw error; }
+    try {
+      rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    } catch (primaryErr) {
+      if (!mimeType) {
+        stream.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+        throw primaryErr;
+      }
+      try {
+        rec = new MediaRecorder(stream);
+      } catch (fallbackErr) {
+        stream.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+        throw fallbackErr;
+      }
+    }
     chunksRef.current = [];
-    let resolvedFirst = false;
-    const firstChunk = new Promise<void>((resolve) => {
-      const finish = () => {
-        if (resolvedFirst) return;
-        resolvedFirst = true;
-        clearTimeout(timer);
-        if (firstChunkResolveRef.current === finish) firstChunkResolveRef.current = null;
-        resolve();
-      };
-      const timer = setTimeout(finish, 1000);
-      firstChunkResolveRef.current = finish;
-      rec.ondataavailable = (e) => {
-        if (e.data.size > 0) {
-          chunksRef.current.push(e.data);
-          finish();
-        }
-      };
-      rec.onerror = () => finish();
-      rec.onstop = () => finish();
-    });
-    try { rec.start(100); } catch (error) { firstChunkResolveRef.current?.(); stream.getTracks().forEach(t => t.stop()); streamRef.current = null; throw error; }
+    mimeRef.current = rec.mimeType || mimeType || "audio/webm";
+    rec.ondataavailable = (e) => {
+      if (e.data.size > 0) {
+        if (e.data.type) mimeRef.current = e.data.type;
+        chunksRef.current.push(e.data);
+      }
+    };
+    try {
+      rec.start(100);
+    } catch (error) {
+      stream.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      throw error;
+    }
     recorderRef.current = rec;
     setRecording(true);
-    await firstChunk;
   }, [supported]);
 
   /** Stop and resolve with the recorded audio as base64 (no data: prefix). */
   const stop = useCallback((): Promise<Recording | null> => {
-    firstChunkResolveRef.current?.();
     return new Promise((resolve, reject) => {
       const rec = recorderRef.current;
       if (!rec) return resolve(null);
       recorderRef.current = null;
-      rec.onstop = async () => {
+      const finalize = async () => {
         streamRef.current?.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
         setRecording(false);
-        const blob = new Blob(chunksRef.current, { type: rec.mimeType });
-        if (blob.size === 0) { resolve(null); return; }
+        const type = rec.mimeType || mimeRef.current || "audio/webm";
+        const blob = new Blob(chunksRef.current, { type });
+        if (blob.size === 0) {
+          resolve(null);
+          return;
+        }
         try {
           const base64 = await blobToBase64(blob);
-          resolve(base64 ? { base64, mimeType: rec.mimeType.split(";")[0] } : null);
-        } catch (error) { reject(error); }
+          resolve(base64 ? { base64, mimeType: type.split(";")[0] || "audio/webm" } : null);
+        } catch (error) {
+          reject(error);
+        }
+      };
+      rec.onstop = () => {
+        void finalize();
       };
       if (rec.state === "inactive") {
-        streamRef.current?.getTracks().forEach((t) => t.stop());
-        streamRef.current = null;
-        setRecording(false);
-        const blob = new Blob(chunksRef.current, { type: rec.mimeType });
-        if (blob.size === 0) { resolve(null); return; }
-        void blobToBase64(blob)
-          .then((b64) => resolve(b64 ? { base64: b64, mimeType: rec.mimeType.split(";")[0] } : null))
-          .catch(reject);
+        void finalize();
         return;
       }
       rec.stop();

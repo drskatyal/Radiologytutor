@@ -1,9 +1,10 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Crosshair } from 'lucide-react';
 import { ViewerFrame } from '@/components/viewer/ViewerFrame';
-import { Button, Field, Textarea, Badge, MicButton, Tabs } from '@/components/ui';
+import { Button, Field, Textarea, Badge, MicButton, Modal, Tabs } from '@/components/ui';
 import { useRecorder, type Recording } from '@/components/useRecorder';
 import type { CornerstoneControls } from '@/components/CornerstoneViewer';
 import { seriesHintFromCase } from '@/lib/viewerLoad';
@@ -34,11 +35,13 @@ function projectExamPoint(pt: ExamPoint | null | undefined, frame: SketchFrame |
 
 /** The case prop contains no reference findings; reveal is fetched only after close. */
 export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase; attemptId: string }) {
+  const router = useRouter();
   const [receipt, setReceipt] = useState<Receipt | null>(null), [text, setText] = useState(''), [point, setPoint] = useState<ExamPoint | null>(null);
   const [mode, setMode] = useState('report'), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [reviewed, setReviewed] = useState(false), [transcriptReviewed, setTranscriptReviewed] = useState(false), [assisted, setAssisted] = useState(false);
   const [mic, setMic] = useState<'idle' | 'recording' | 'processing'>('idle'), [reveal, setReveal] = useState<Reveal | null>(null);
   const [frame, setFrame] = useState<SketchFrame | null>(null);
+  const [exitOpen, setExitOpen] = useState(false);
   const recorder = useRecorder(), controls = useRef<CornerstoneControls | null>(null), host = useRef<HTMLDivElement>(null), unsubFrame = useRef<(() => void) | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null), audioUrl = useRef<string | null>(null), voiceAbort = useRef<AbortController | null>(null), generation = useRef(0);
   const base = `/api/exam/sessions/${encodeURIComponent(attemptId)}`, active = receipt?.status === 'active';
@@ -54,7 +57,7 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
     catch (e) { setError((e as Error).message); }
   }, [base]);
   useEffect(() => { void load(); const url = new URL(window.location.href); url.searchParams.set('attempt', attemptId); window.history.replaceState(null, '', url); return () => { unsubFrame.current?.(); stopVoice(); }; }, [load, attemptId, stopVoice]);
-  async function operate(action: 'hint' | 'retry' | 'close') {
+  async function operate(action: 'hint' | 'retry' | 'close' | 'abandon') {
     if (!receipt) return; stopVoice(); setBusy(true); setError('');
     try { const next: Receipt = await json(base, { action, revision: receipt.revision, requestId: crypto.randomUUID() }); setReceipt(next);
       if (action === 'retry') { setText(''); setPoint(null); setTranscriptReviewed(false); setNotice('New try started. Previous answers remain in your attempt history.'); }
@@ -124,6 +127,30 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
     } catch (e) { if (url) URL.revokeObjectURL(url); if (token === generation.current) setError((e as Error).message); }
   }
   const canSubmit = mode === 'point' ? !!point : !!text.trim() && (mode !== 'voice' || transcriptReviewed);
+  const hasRoundAnswer = !!receipt?.answers.some(a => a.round === receipt.round);
+  const handleAbandonExit = async () => {
+    hold.current?.release('cancel');
+    stopVoice();
+    if (receipt && active) {
+      setBusy(true);
+      setError('');
+      try {
+        const next: Receipt = await json(base, {
+          action: 'abandon',
+          revision: receipt.revision,
+          requestId: crypto.randomUUID(),
+        });
+        setReceipt(next);
+      } catch (e) {
+        setError((e as Error).message);
+        setBusy(false);
+        return;
+      }
+      setBusy(false);
+    }
+    setExitOpen(false);
+    router.push('/library');
+  };
   return <div className="flex h-dvh flex-col bg-canvas" data-testid="exam-session" data-attempt-id={attemptId}>
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-subtle bg-surface px-4 py-2.5">
       <div className="flex min-w-0 items-center gap-2">
@@ -132,8 +159,9 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
         {caseData.modality && <Badge variant="neutral">{caseData.modality}</Badge>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {receipt && !closed && <Badge variant="accent" className="tabular-nums">Try #{receipt.round}</Badge>}
+        {receipt && !closed && <Badge variant="accent" className="tabular-nums">Try #{(receipt.round ?? 0) + 1}</Badge>}
         <Badge variant={closed ? 'success' : 'neutral'}>{closed ? 'Completed' : 'In progress'}</Badge>
+        {!closed && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setExitOpen(true)}>Exit exam</Button>}
         {closed && <Link href={`/case/${encodeURIComponent(caseData.caseId)}`}><Button size="sm" variant="secondary">Study with AI Tutor</Button></Link>}
       </div>
     </header>
@@ -143,7 +171,12 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
     <section className="min-h-0 min-w-0 overflow-y-auto border-t border-subtle bg-surface p-4 lg:border-l lg:border-t-0" aria-label="Examination response">
       <div className="mx-auto flex max-w-4xl flex-col gap-3">
         {error && <p role="alert" className="text-sm text-danger">{error} <Button size="sm" variant="ghost" onClick={() => void load()}>Reload attempt</Button></p>}
-        {closed ? <>
+        {closed ? receipt?.abandoned ? (
+          <div className="rounded-xl border border-subtle bg-elevated/60 p-3.5">
+            <p role="status" className="text-sm font-semibold text-primary">Examination abandoned without scoring.</p>
+            <p className="mt-1 text-sm text-secondary">Reference answers stay locked on abandoned attempts. You can return to the library or study the case with the AI Tutor.</p>
+          </div>
+        ) : <>
           <div className="rounded-xl border border-subtle bg-elevated/60 p-3.5">
             <p role="status" className="text-sm font-semibold text-primary">Attempt completed. Score: {receipt?.score?.score ?? 0}%.</p>
             <progress value={receipt?.score?.score ?? 0} max={100} aria-label="Examination score" className="mt-2 h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-elevated [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent" />
@@ -151,7 +184,7 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
             <ul className="mt-2 flex flex-col gap-1 text-sm text-secondary">{receipt?.score?.evidence.map(e => <li key={e.item}>Finding {e.item}: {e.correct ? 'Matched' : 'Not matched'}{e.assisted ? ' (assisted)' : ''}</li>)}</ul>
           </div>
           <Button variant="secondary" disabled={busy || !!reveal} onClick={async () => { setBusy(true); try { const rev: Reveal = await json(`${base}/reveal`); setReveal(rev); const firstPt = rev.items.find(i => i.point)?.point; if (firstPt) void jumpToPoint(firstPt); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } }}>Reveal reference answers</Button>
-          {reveal && <div aria-label="Reference answers">{reveal.items.map(item => <article key={item.item} className="border-t border-subtle py-3"><div className="flex items-start justify-between gap-2"><h2 className="font-medium text-primary">{item.label}</h2>{item.point && <Button size="sm" variant="ghost" leadingIcon={<Crosshair className="h-3.5 w-3.5" aria-hidden="true" />} onClick={() => void jumpToPoint(item.point!)}>Show on scan</Button>}</div><p className="mt-1 text-sm text-secondary">{item.description}</p>{item.phrases.length > 0 && <><p className="mt-2 text-[11px] font-semibold uppercase tracking-wide text-muted">Reference phrases</p><ul className="mt-1 list-disc pl-4 text-sm text-secondary">{item.phrases.map((phrase, i) => <li key={i}>{phrase}</li>)}</ul></>}{item.teachingPoints.length > 0 && <ul className="mt-2 list-disc pl-4 text-xs text-muted">{item.teachingPoints.map((tp, i) => <li key={i}>{tp}</li>)}</ul>}{item.point && <p className="mt-1.5 text-sm text-muted">Reference image {item.point.sopUID}, frame {item.point.frame}; pixel ({item.point.imagePoint.x}, {item.point.imagePoint.y})</p>}</article>)}</div>}
+          {reveal && <div aria-label="Reference answers">{reveal.items.map(item => <article key={item.item} className="border-t border-subtle py-3"><div className="flex items-start justify-between gap-2"><h2 className="font-medium text-primary">{item.label}</h2>{item.point && <Button size="sm" variant="ghost" leadingIcon={<Crosshair className="h-3.5 w-3.5" aria-hidden="true" />} onClick={() => void jumpToPoint(item.point!)}>Show on scan</Button>}</div><p className="mt-1 text-sm text-secondary">{item.description}</p>{item.phrases.length > 0 && <><p className="mt-2 text-[11px] font-semibold uppercase tracking-wide text-muted">Reference phrases</p><ul className="mt-1 list-disc pl-4 text-sm text-secondary">{item.phrases.map((phrase, i) => <li key={i}>{phrase}</li>)}</ul></>}{item.teachingPoints.length > 0 && <ul className="mt-2 list-disc pl-4 text-xs text-muted">{item.teachingPoints.map((tp, i) => <li key={i}>{tp}</li>)}</ul>}{item.point && <p className="mt-1.5 text-sm text-muted">Reference frame {item.point.frame}; pixel ({item.point.imagePoint.x}, {item.point.imagePoint.y})</p>}</article>)}</div>}
         </> : <>
           <p className="text-sm text-secondary">{caseData.stem}</p>
           {!receipt ? <p role="status">Loading attempt…</p> : <>
@@ -164,11 +197,44 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
             <label className="flex min-h-8 items-center gap-2 text-sm text-secondary"><input type="checkbox" checked={assisted} onChange={e => setAssisted(e.target.checked)} />I used additional assistance.</label>
             <p className="text-xs text-muted">{receipt.answerCount} answers saved · {receipt.hintCount} hints · {receipt.retryCount} retries</p>
             {notice && <p role="status" className="text-sm text-secondary">{notice}</p>}
-            <div className="flex flex-wrap justify-end gap-2"><Button variant="ghost" disabled={busy || mic !== 'idle'} onClick={() => void operate('retry')}>Start another try</Button><Button variant="secondary" disabled={busy || !canSubmit || mic !== 'idle'} onClick={() => void submit()}>Save answer</Button><Button disabled={busy || mic !== 'idle' || (!canSubmit && !receipt.answers.some(a => a.round === receipt.round))} onClick={() => void (canSubmit ? submit(true) : operate('close'))}>{busy ? 'Saving answer…' : 'Submit and finish'}</Button></div>
+            <div className="flex flex-wrap justify-end gap-2"><Button variant="ghost" disabled={busy || mic !== 'idle'} onClick={() => void operate('retry')}>Start another try</Button><Button variant="secondary" disabled={busy || !canSubmit || mic !== 'idle'} onClick={() => void submit()}>Save answer</Button><Button disabled={busy || mic !== 'idle' || (!canSubmit && !hasRoundAnswer)} onClick={() => void (canSubmit ? submit(true) : operate('close'))}>{busy ? 'Saving answer…' : 'Submit and finish'}</Button></div>
           </>}
         </>}
       </div>
     </section>
     </div>
+    <Modal
+      open={exitOpen}
+      onClose={() => !busy && setExitOpen(false)}
+      title="Exit examination?"
+      description={
+        hasRoundAnswer
+          ? 'You have a saved answer in this try. Submit and finish now to score your attempt, or abandon to exit without scoring (reference answers remain locked).'
+          : 'No answer has been saved in this try yet. Abandoning closes this attempt without scoring and returns you to the library.'
+      }
+      size="sm"
+      footer={
+        <>
+          <Button variant="ghost" disabled={busy} onClick={() => setExitOpen(false)}>
+            Keep working
+          </Button>
+          <Button variant={hasRoundAnswer ? 'secondary' : 'danger'} disabled={busy} onClick={() => void handleAbandonExit()}>
+            {busy ? 'Exiting…' : 'Abandon & exit'}
+          </Button>
+          {hasRoundAnswer && (
+            <Button
+              variant="primary"
+              disabled={busy || mic !== 'idle'}
+              onClick={async () => {
+                await operate('close');
+                setExitOpen(false);
+              }}
+            >
+              Finish &amp; score
+            </Button>
+          )}
+        </>
+      }
+    />
   </div>;
 }
