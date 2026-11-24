@@ -387,38 +387,47 @@ test("JournalRecorder batches 40ms cursor stream into 1-2s chunks and prunes pri
   const chunksMap = new Map<string, import("./journal/localStore.ts").LocalChunk>();
   let prunedOld = 0;
 
-  const oldSyncedSessionId = "synced-old-session";
-  sessions.set(oldSyncedSessionId, {
-    orgId: "org",
-    closed: true,
-    synced: true,
-    manifest: {
-      version: 1,
-      caseId: "batch-case",
-      sessionId: oldSyncedSessionId,
-      createdAt: "2026-01-01T00:00:00.000Z",
-      status: "complete",
-      chunks: [],
-      durationMs: 1000,
-      offsets: {},
-      phiReview: { pixels: true, audio: true, screen: true },
-    },
-  });
-  chunksMap.set(`${oldSyncedSessionId}:0`, {
-    key: `${oldSyncedSessionId}:0`,
-    sessionId: oldSyncedSessionId,
-    acked: true,
-    blob: new Blob(["old video"]),
-    chunk: {
-      seq: 0,
-      stream: "video",
-      tStart: 0,
-      tEnd: 1000,
-      sha256: "a".repeat(64),
-      bytes: 9,
-      mime: "video/webm",
-    },
-  });
+  const oldSyncedSessionId = "synced-old-session-0";
+  const recentSyncedSessionId = "synced-recent-session";
+  const addSynced = (sessionId: string, createdAt: string) => {
+    sessions.set(sessionId, {
+      orgId: "org",
+      closed: true,
+      synced: true,
+      manifest: {
+        version: 1,
+        caseId: "batch-case",
+        sessionId,
+        createdAt,
+        status: "complete",
+        chunks: [],
+        durationMs: 1000,
+        offsets: {},
+        phiReview: { pixels: true, audio: true, screen: true },
+      },
+    });
+    chunksMap.set(`${sessionId}:0`, {
+      key: `${sessionId}:0`,
+      sessionId,
+      acked: true,
+      blob: new Blob(["old video"]),
+      chunk: {
+        seq: 0,
+        stream: "video",
+        tStart: 0,
+        tEnd: 1000,
+        sha256: "a".repeat(64),
+        bytes: 9,
+        mime: "video/webm",
+      },
+    });
+  };
+  // 4 old (>24h) synced takes + 1 recent (<24h) take + batched-take = 6 total -> keeps newest 5 & recent, prunes oldest 1
+  addSynced(oldSyncedSessionId, "2026-01-01T00:00:00.000Z");
+  for (let i = 1; i <= 3; i++) {
+    addSynced(`synced-old-session-${i}`, `2026-01-02T0${i}:00:00.000Z`);
+  }
+  addSynced(recentSyncedSessionId, new Date().toISOString());
   // Unsynced capture must NOT be pruned even if closed
   sessions.set("unsynced-session", {
     orgId: "org",
@@ -565,7 +574,20 @@ test("JournalRecorder batches 40ms cursor stream into 1-2s chunks and prunes pri
       journalBatchMs: 1500,
     });
     await recorder.start({ sliceIndex: 0 });
-    onRender?.({ at: clock, snapshot: { ...journalTestView, renderSeq: 1 } });
+    clock += 50;
+    recorder.handle.onEvent({ type: "slice", index: 1 });
+    clock += 50;
+    onRender?.({ at: clock, snapshot: { ...journalTestView, renderSeq: 2 } });
+    // Render confirmation must flush both the slice input and render to local chunks immediately (no 1.5s wait)
+    await new Promise((r) => setTimeout(r, 25));
+    const midChunks = (await store.chunks("batched-take")).filter(
+      (c) => c.chunk.stream === "journal"
+    );
+    const midEntries = (
+      await Promise.all(midChunks.map(async (c) => JSON.parse(await c.blob.text())))
+    ).flat() as import("./journal/types.ts").JournalEntry[];
+    assert.ok(midEntries.some((e) => e.kind === "input" && (e.payload?.event as { type?: string })?.type === "slice"));
+    assert.ok(midEntries.some((e) => e.kind === "render" && e.renderSeq === 2));
 
     // Emit 75 cursor events at 40ms intervals across 3,000ms
     for (let i = 1; i <= 75; i++) {
@@ -577,15 +599,16 @@ test("JournalRecorder batches 40ms cursor stream into 1-2s chunks and prunes pri
     const journalChunks = (await store.chunks("batched-take")).filter(
       (c) => c.chunk.stream === "journal"
     );
-    // ~77 total entries coalesced into <= 4 chunks instead of 77 individual chunks
-    assert.ok(journalChunks.length <= 4, `expected <= 4 journal chunks, got ${journalChunks.length}`);
+    // ~79 total entries coalesced into <= 5 chunks instead of ~79 individual chunks
+    assert.ok(journalChunks.length <= 5, `expected <= 5 journal chunks, got ${journalChunks.length}`);
     const totalEntries = (
       await Promise.all(journalChunks.map(async (c) => JSON.parse(await c.blob.text())))
     ).flat();
-    assert.ok(totalEntries.length >= 77);
+    assert.ok(totalEntries.length >= 79);
     assert.equal(prunedOld, 1);
     assert.equal(sessions.has(oldSyncedSessionId), false);
     assert.equal(chunksMap.has(`${oldSyncedSessionId}:0`), false);
+    assert.equal(sessions.has(recentSyncedSessionId), true);
     assert.equal(sessions.has("unsynced-session"), true);
     assert.equal(sessions.has("batched-take"), true);
   } finally {

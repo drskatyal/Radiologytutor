@@ -245,6 +245,8 @@ export function RecordingStudio({
 
   const [approvedCount, setApprovedCount] = useState(0);
   const [caseData, setCaseData] = useState<CaseData>(initialCase);
+  const latestCaseRef = useRef<CaseData>(caseData);
+  latestCaseRef.current = caseData;
   const resolved = useResolvedSeries(initialCase.caseId, initialSeries);
   const series = resolved.series;
   // The sample is only the fallback after the archive list settles with no
@@ -309,12 +311,22 @@ export function RecordingStudio({
   }, [rr.track?.captureSessionId]);
   const [captureTab, setCaptureTab] = useState<"sequence" | "speak" | "walk">("sequence");
   const captureApi = useRef<TeacherCaptureApi | null>(null);
+  const [captureKey, setCaptureKey] = useState(0);
+  const [captureNotice, setCaptureNotice] = useState<string | null>(null);
+  const [processedSessions, setProcessedSessions] = useState<Set<string>>(() => new Set());
   const [teacherPhase, setTeacherPhase] = useState<TeacherCapturePhase>("idle");
   const [compileProgress, setCompileProgress] = useState<TeacherCompileProgress | null>(null);
   const [review, setReview] = useState<TeacherReview | null>(null);
   const onCaptureApi = useCallback((api: TeacherCaptureApi | null) => {
     captureApi.current = api;
   }, []);
+  const continuousRr = useMemo(
+    () =>
+      rr.recoveredSessionId && processedSessions.has(rr.recoveredSessionId)
+        ? { ...rr, recoveredSessionId: undefined }
+        : rr,
+    [rr, processedSessions]
+  );
   const [focusedFindingId, setFocusedFindingId] = useState<string | null>(null);
   const [pinningId, setPinningId] = useState<string | null>(null);
 
@@ -823,6 +835,7 @@ export function RecordingStudio({
     closeAnnotate();
     setAnnotateMode(false);
     setNotice("");
+    setCaptureNotice(null);
     setCaptureTab("speak");
     if (!captureApi.current) {
       toast({
@@ -1456,6 +1469,11 @@ export function RecordingStudio({
                   Processing failed: {processError}
                 </span>
               )}
+              {!showSidePanel && captureNotice && teacherPhase === "ready" && (
+                <span role="status" className="max-w-md text-xs text-success">
+                  {captureNotice}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -1508,6 +1526,14 @@ export function RecordingStudio({
               </div>
             )}
             {review && teacherPhase !== "recording" && <TakeReview review={review} />}
+            {showSidePanel && captureNotice && teacherPhase === "ready" && (
+              <p
+                role="status"
+                className="mt-3 rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs text-primary"
+              >
+                {captureNotice}
+              </p>
+            )}
             {rr.phase === "idle" && !micBlocked && !processingTake && !reviewingTake && (
               <p className="mt-3 text-xs text-muted">
                 Scroll and window the study first. Start recording captures the
@@ -1597,8 +1623,9 @@ export function RecordingStudio({
 
           <div className={captureTab === "speak" ? undefined : "hidden"}>
           <ContinuousCapture
+            key={captureKey}
             caseId={caseData.caseId}
-            rr={rr}
+            rr={continuousRr}
             controls={controls}
             seriesInstanceUID={
               !usingSample ? activeSeries?.seriesInstanceUID : undefined
@@ -1617,12 +1644,45 @@ export function RecordingStudio({
               patientSex: caseData.patientSex,
             }}
             adoptExternalTakes={!editingFindingId}
-            onCaseUpdated={setCaseData}
+            onCaseUpdated={(updated) => {
+              latestCaseRef.current = updated;
+              setCaseData(updated);
+            }}
             onPhaseChange={(phase) => {
               setTeacherPhase(phase);
-              if (phase === "recording") setReview(null);
+              if (phase === "recording") {
+                setReview(null);
+                setCaptureNotice(null);
+              }
               if (phase !== "processing") setCompileProgress(null);
-              if (phase === "ready") setCaptureTab("sequence");
+              if (phase === "ready") {
+                const sessionId = rr.track?.captureSessionId;
+                const latest = latestCaseRef.current;
+                if (sessionId) {
+                  const count = latest.findings.filter(
+                    (f) => f.captureSessionId === sessionId
+                  ).length;
+                  setCaptureNotice(
+                    `Draft findings ready — ${count} candidate${count === 1 ? "" : "s"}. Review the evidence before approval.`
+                  );
+                  setProcessedSessions((prev) => {
+                    if (prev.has(sessionId)) return prev;
+                    const next = new Set(prev);
+                    next.add(sessionId);
+                    return next;
+                  });
+                } else {
+                  const count =
+                    latest.liveTeachingPack?.findings.length ?? latest.findings.length;
+                  setCaptureNotice(
+                    count > 0
+                      ? `Teaching pack ready — ${count} finding${count === 1 ? "" : "s"} ordered by clinical importance.`
+                      : null
+                  );
+                }
+                setCaptureTab("sequence");
+                setCaptureKey((k) => k + 1);
+              }
             }}
             onProgress={setCompileProgress}
             onProcessError={setProcessError}

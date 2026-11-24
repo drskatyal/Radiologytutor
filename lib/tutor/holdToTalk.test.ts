@@ -64,3 +64,22 @@ test('hold duration counts button-down timestamp even when recorder.start takes 
   await hold.settled();
   assert.deepEqual(sent, ['audio']);
 });
+
+test('long hold that yields empty audio surfaces a capture notice instead of the quarter-second warning', async () => {
+  let now = 0;
+  const sent: string[] = [], states: string[] = [];
+  const hold = new HoldToTalk<string>({
+    now: () => now,
+    recorder: { start: async () => {}, stop: async () => null },
+    submit: v => { sent.push(v); },
+    interrupt() {},
+    state: (s, m) => states.push(`${s}:${m ?? ''}`),
+  });
+  hold.press();
+  await flush();
+  now = 400;
+  hold.release();
+  await hold.settled();
+  assert.equal(sent.length, 0);
+  assert.match(states.at(-1)!, /No audio was captured/);
+});

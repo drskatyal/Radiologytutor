@@ -33,6 +33,9 @@ test("real routes expose approved IDs and metadata bounds, reject forged geometr
   const caseId = `case-tools-${Date.now()}`;
   const created = await api("/api/cases", { caseId, title: "Synthetic tool test", modality: "CT", pacsbinBaseUrl: "https://pacsbin.com/viewer/case/synthetic" });
   expect(created.status).toBe(200);
+  const draftCaseId = `${caseId}-draft`;
+  expect((await api("/api/cases", { caseId: draftCaseId, title: "Synthetic draft isolation test", modality: "CT", pacsbinBaseUrl: "https://pacsbin.com/viewer/case/synthetic" })).status).toBe(200);
+  expect((await api(`/api/cases/${draftCaseId}`, undefined, "GET")).status).toBe(200);
   await promisify(execFile)(process.execPath, ["--import", "tsx", "e2e/support/approvalFixture.ts", created.data.orgId, caseId], { cwd: process.cwd(), env: { ...process.env, MONGODB_URI: "", DATA_DIR: path.join(process.cwd(), ".radlearn-tmp", "radlearn-data") } });
   const fixture = JSON.parse(await readFile("fixtures/synthetic/case.json", "utf8"));
   const base = fixture.findings[0];
@@ -65,8 +68,10 @@ test("real routes expose approved IDs and metadata bounds, reject forged geometr
   expect((await api(url, undefined, "GET")).data.anchors).toEqual([]);
   expect((await api(url, { name: "point_to", args: { anchorId } })).status).toBe(422);
   expect((await api(url, { name: "draw_annotation", args: { annotationId } })).status).toBe(422);
-  // A new session has no access to another org's catalog.
+  // Published marketplace cases are readable across orgs; draft/private cases remain isolated (404).
   await context.clearCookies();
   expect((await api("/api/auth/sign-up/email", { name: "Synthetic Other Author", email: `synthetic-other-${Date.now()}@example.test`, password: "synthetic-local-test-password" })).status).toBe(200);
-  expect((await api(url, undefined, "GET")).status).toBe(404);
+  expect((await api(url, undefined, "GET")).status).toBe(200);
+  expect((await api(`/api/cases/${draftCaseId}`, undefined, "GET")).status).toBe(404);
+  expect((await api(`/api/cases/${draftCaseId}/approved-tools`, undefined, "GET")).status).toBe(404);
 });

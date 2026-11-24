@@ -28,8 +28,15 @@ export class HoldToTalk<T> {
         await released;
         const duration = this.started === null ? 0 : now() - this.started;
         const value = await this.options.recorder.stop();
-        const submit = ['release', 'maximum'].includes(this.reason) && duration >= (this.options.minMs ?? 250) && value !== null;
-        this.options.state?.('idle', !submit && this.reason === 'release' ? 'Hold the microphone for at least a quarter second, then release to send.' : undefined);
+        const longEnough = duration >= (this.options.minMs ?? 250);
+        const submit = ['release', 'maximum'].includes(this.reason) && longEnough && value !== null;
+        const idleMessage =
+          submit || this.reason !== 'release'
+            ? undefined
+            : longEnough
+              ? 'No audio was captured. Hold the microphone and try again.'
+              : 'Hold the microphone for at least a quarter second, then release to send.';
+        this.options.state?.('idle', idleMessage);
         if (submit) void Promise.resolve(this.options.submit(value!)).catch(() => this.options.state?.("idle", "Voice question could not be sent. Try again."));
       } catch { this.options.state?.('idle', 'Microphone unavailable. Allow microphone access and hold again.'); }
       finally { (this.options.clearTimer ?? clearTimeout)(this.timer); this.held = false; this.releaseCapture = null; this.pending = null; }

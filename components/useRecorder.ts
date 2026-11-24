@@ -23,12 +23,16 @@ export function useRecorder() {
   // render made `disabled` disagree and Next painted an error toast over the case.
   const [supported, setSupported] = useState(true);
   useEffect(() => {
+    mountedRef.current = true;
     setSupported(
       typeof navigator !== "undefined" &&
         !!navigator.mediaDevices &&
         typeof MediaRecorder !== "undefined"
     );
     return () => {
+      mountedRef.current = false;
+      firstChunkResolveRef.current?.();
+      trailingResolveRef.current?.();
       try {
         if (recorderRef.current && recorderRef.current.state !== "inactive") {
           recorderRef.current.stop();
@@ -42,15 +46,22 @@ export function useRecorder() {
     };
   }, []);
 
+  const mountedRef = useRef(true);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
   const mimeRef = useRef<string>("audio/webm");
+  const firstChunkResolveRef = useRef<(() => void) | null>(null);
+  const trailingResolveRef = useRef<(() => void) | null>(null);
   const [recording, setRecording] = useState(false);
 
   const start = useCallback(async () => {
     if (!supported) return;
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (!mountedRef.current) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
     streamRef.current = stream;
     const mimeType = pickMime();
     let rec: MediaRecorder;
@@ -72,30 +83,58 @@ export function useRecorder() {
     }
     chunksRef.current = [];
     mimeRef.current = rec.mimeType || mimeType || "audio/webm";
-    rec.ondataavailable = (e) => {
-      if (e.data.size > 0) {
-        if (e.data.type) mimeRef.current = e.data.type;
-        chunksRef.current.push(e.data);
-      }
-    };
+    let resolvedFirst = false;
+    const firstChunk = new Promise<void>((resolve) => {
+      const finish = () => {
+        if (resolvedFirst) return;
+        resolvedFirst = true;
+        clearTimeout(timer);
+        if (firstChunkResolveRef.current === finish) firstChunkResolveRef.current = null;
+        resolve();
+      };
+      const timer = setTimeout(finish, 1000);
+      firstChunkResolveRef.current = finish;
+      rec.ondataavailable = (e) => {
+        if (e.data.size > 0) {
+          if (e.data.type) mimeRef.current = e.data.type;
+          chunksRef.current.push(e.data);
+          finish();
+          trailingResolveRef.current?.();
+        }
+      };
+      rec.onerror = () => finish();
+      rec.onstop = () => finish();
+    });
     try {
       rec.start(100);
     } catch (error) {
+      firstChunkResolveRef.current?.();
       stream.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
       throw error;
     }
     recorderRef.current = rec;
     setRecording(true);
+    await firstChunk;
   }, [supported]);
 
   /** Stop and resolve with the recorded audio as base64 (no data: prefix). */
   const stop = useCallback((): Promise<Recording | null> => {
+    firstChunkResolveRef.current?.();
     return new Promise((resolve, reject) => {
       const rec = recorderRef.current;
       if (!rec) return resolve(null);
       recorderRef.current = null;
+      let settled = false;
+      let trailingTimer: ReturnType<typeof setTimeout> | null = null;
       const finalize = async () => {
+        if (settled) return;
+        settled = true;
+        if (trailingTimer) {
+          clearTimeout(trailingTimer);
+          trailingTimer = null;
+        }
+        trailingResolveRef.current = null;
         streamRef.current?.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
         setRecording(false);
@@ -113,11 +152,28 @@ export function useRecorder() {
         }
       };
       rec.onstop = () => {
-        void finalize();
+        if (chunksRef.current.length > 0) {
+          void finalize();
+          return;
+        }
+        // Wait briefly in case a trailing ondataavailable event lands right after onstop.
+        trailingResolveRef.current = () => {
+          void finalize();
+        };
+        trailingTimer = setTimeout(() => {
+          void finalize();
+        }, 120);
       };
       if (rec.state === "inactive") {
         void finalize();
         return;
+      }
+      if (chunksRef.current.length === 0 && rec.state === "recording") {
+        try {
+          rec.requestData();
+        } catch {
+          /* ignore requestData failures */
+        }
       }
       rec.stop();
     });

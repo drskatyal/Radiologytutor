@@ -109,12 +109,11 @@ export class JournalRecorder {
     this.journal.push(entry);
     if (kind === "marker") this.options.onMarkers?.(structuredClone(retainedMarkers(this.journal)));
     this.pendingEntries.push(entry);
-    // Coalesce high-frequency cursor/input/render streams into 1-2s chunks so a
-    // minute of recording produces ~40 chunks instead of 1,500+ CAS mutations.
+    // Flush render confirmations and discrete milestones immediately so render
+    // acknowledgements and discontinuities are durable in IndexedDB right away,
+    // while coalescing high-frequency 40ms cursor/input streams into 1-2s chunks.
     const immediate =
-      kind === "marker" ||
-      kind === "annotation" ||
-      kind === "measurement" ||
+      kind !== "input" ||
       this.pendingEntries.length >= JOURNAL_BATCH_MAX_ENTRIES ||
       t - this.pendingEntries[0].t >= this.journalBatchMs;
     if (immediate) {
