@@ -1,9 +1,9 @@
 import { notFound } from "next/navigation";
 import { Building2, GraduationCap, LayoutGrid } from "lucide-react";
 import {
-  getAuthor,
+  getMarketplaceAuthor,
   listCatalogCases,
-  listCourses,
+  listMarketplaceCourses,
 } from "@/lib/cases";
 import { activeOrgId } from "@/lib/auth";
 import { Badge, Breadcrumbs, EmptyState, PageContainer, SectionHeading, VerifiedBadge } from "@/components/ui";
@@ -16,14 +16,13 @@ export const dynamic = "force-dynamic";
 
 export default async function AuthorPage({ params }: { params: { id: string } }) {
   const orgId = await activeOrgId();
-  const author = await getAuthor(orgId, params.id);
+  const author = await getMarketplaceAuthor(orgId, params.id);
   if (!author || isPlaceholderAuthor(author)) notFound();
 
-  const [cases, allCourses] = await Promise.all([
+  const [cases, courses] = await Promise.all([
     listCatalogCases(orgId, { authorId: author.id, status: "published" }),
-    listCourses(orgId, { status: "published" }),
+    listMarketplaceCourses(orgId, { status: "published", authorId: author.id }),
   ]);
-  const courses = allCourses.filter((c) => c.authorId === author.id);
 
   const initials = author.name
     .split(/\s+/)

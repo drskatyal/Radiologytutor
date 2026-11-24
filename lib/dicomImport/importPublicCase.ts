@@ -3,19 +3,23 @@
 // a private object snapshot. Runtime credentials never reach the browser.
 
 import {
+  createAuthor,
   createCaseForOrg,
   createFinding,
   createPatient,
   createStudy,
+  DEFAULT_ORG_ID,
   deleteFindingScoped,
   getCaseForOrg,
   getDeidReport,
   getPatient,
   getStudyByUID,
+  listAuthors,
   updateCaseForOrg,
   updateFindingScoped,
   upsertDeidReport,
 } from "@/lib/cases";
+import { isPlaceholderAuthor } from "@/lib/catalogPlaceholders";
 import { downloadTciaSeriesDicom } from "@/lib/dicomImport/tcia";
 import { getPublicCaseTemplate } from "@/lib/publicCases/catalog";
 import { missingReportRubric, planPublicCaseFindings } from "@/lib/demoTeachingGuide";
@@ -29,7 +33,6 @@ import {
 } from "@/lib/orthanc";
 import { deidAllowsPublish, inspectDicomBytes } from "@/lib/deid";
 import type { Case, Finding } from "@/lib/types";
-import { DEFAULT_ORG_ID } from "@/lib/cases";
 import { assertDurableStorageConfigured } from "@/lib/envSchema";
 import { persistImportedCase } from "@/lib/importObjects";
 
@@ -46,9 +49,13 @@ export interface ImportPublicCaseResult {
 
 export interface ImportPublicCaseOptions {
   orgId?: string;
+  /** Real author profile ID to attribute the imported case to (never placeholder auth_demo). */
+  authorId?: string;
+  /** Display name used if a real non-placeholder author needs to be created in orgId. */
+  authorName?: string;
   /** Re-download and re-ingest even if study already in the archive. */
   force?: boolean;
-  /** Publish after import (requires passing de-id). */
+  /** Publish after import (requires passing de-id and approved findings). */
   publish?: boolean;
 }
 
@@ -76,7 +83,8 @@ async function ensureDeidReportForStudy(
 
 async function ensureStudyInArchive(
   template: NonNullable<ReturnType<typeof getPublicCaseTemplate>>,
-  force: boolean
+  force: boolean,
+  orgId: string
 ): Promise<{ instanceCount: number; orthancStudyId: string | null; ingested: number; skipped: number }> {
   const { source } = template;
   const studyUID = source.studyInstanceUID;
@@ -113,7 +121,7 @@ async function ensureStudyInArchive(
       });
       ingested++;
       if (res.deidReport?.studyInstanceUID) {
-        await upsertDeidReport(DEFAULT_ORG_ID, {
+        await upsertDeidReport(orgId, {
           ...res.deidReport,
           studyInstanceUID: res.deidReport.studyInstanceUID ?? studyUID,
         });
@@ -138,12 +146,28 @@ async function ensureStudyInArchive(
   return { instanceCount, orthancStudyId, ingested, skipped };
 }
 
+async function resolveImportAuthorId(
+  orgId: string,
+  requestedAuthorId?: string,
+  authorName?: string
+): Promise<string> {
+  const candidate = requestedAuthorId?.trim();
+  if (candidate && !isPlaceholderAuthor({ id: candidate })) return candidate;
+  const existing = (await listAuthors(orgId)).find((a) => !isPlaceholderAuthor(a));
+  if (existing) return existing.id;
+  const created = await createAuthor(orgId, {
+    name: authorName?.trim() || "RadLearn Editorial",
+  });
+  return created.id;
+}
+
 async function upsertCaseRecords(
   orgId: string,
   template: NonNullable<ReturnType<typeof getPublicCaseTemplate>>,
   orthancStudyId: string | null,
   instanceCount: number,
-  publish: boolean
+  publish: boolean,
+  authorId: string
 ): Promise<{ caseData: Case; created: boolean }> {
   const patientId = template.patientId ?? `pat_${template.caseId.replace(/^case-/, "")}`;
   const studyId = template.studyId ?? `stu_${template.caseId.replace(/^case-/, "")}`;
@@ -198,11 +222,17 @@ async function upsertCaseRecords(
         order: 0,
       },
     ],
-    status: (publish ? "published" : "draft") as Case["status"],
   };
 
   if (existing) {
-    await updateCaseForOrg(orgId, template.caseId, casePatch);
+    const resolvedAuthor =
+      existing.authorId && !isPlaceholderAuthor({ id: existing.authorId })
+        ? existing.authorId
+        : authorId;
+    await updateCaseForOrg(orgId, template.caseId, {
+      ...casePatch,
+      authorId: resolvedAuthor,
+    });
     for (const f of existing.findings) {
       if (keepIds.has(f.id)) continue;
       await deleteFindingScoped(orgId, template.caseId, f.id);
@@ -219,8 +249,9 @@ async function upsertCaseRecords(
     await createCaseForOrg(orgId, {
       caseId: template.caseId,
       ...casePatch,
+      status: "draft",
       patientId,
-      authorId: "auth_demo",
+      authorId,
     });
   }
 
@@ -230,6 +261,10 @@ async function upsertCaseRecords(
       id: genFindingId(template.caseId, f.order ?? 1),
     };
     await createFinding(orgId, template.caseId, finding);
+  }
+
+  if (publish) {
+    await updateCaseForOrg(orgId, template.caseId, { status: "published" });
   }
 
   const refreshed = await getCaseForOrg(orgId, template.caseId);
@@ -252,10 +287,16 @@ export async function importPublicCase(
     throw new Error(`Unknown public case template: ${caseId}`);
   }
 
-  const orgId = options.orgId ?? DEFAULT_ORG_ID;
+  const orgId = options.orgId?.trim() || DEFAULT_ORG_ID;
+  const authorId = await resolveImportAuthorId(
+    orgId,
+    options.authorId,
+    options.authorName
+  );
   const { instanceCount, orthancStudyId, ingested, skipped } = await ensureStudyInArchive(
     template,
-    options.force ?? false
+    options.force ?? false,
+    orgId
   );
 
   await ensureDeidReportForStudy(
@@ -269,7 +310,8 @@ export async function importPublicCase(
     template,
     orthancStudyId,
     instanceCount,
-    options.publish ?? true
+    options.publish ?? false,
+    authorId
   );
 
   await persistImportedCase(orgId, caseData);

@@ -17,7 +17,8 @@ export async function GET() {
     const denied = jsonAuthError(err);
     if (denied) return denied;
     const message = err instanceof Error ? err.message : "Unknown error";
-    return NextResponse.json({ error: message }, { status: 500 });
+    const status = message.toLowerCase().includes("not found") ? 404 : 500;
+    return NextResponse.json({ error: message }, { status });
   }
 }
 
@@ -49,6 +50,7 @@ export async function POST(req: NextRequest) {
     const denied = jsonAuthError(err);
     if (denied) return denied;
     const message = err instanceof Error ? err.message : "Unknown error";
-    return NextResponse.json({ error: message }, { status: 500 });
+    const status = message.toLowerCase().includes("not found") ? 404 : 500;
+    return NextResponse.json({ error: message }, { status });
   }
 }

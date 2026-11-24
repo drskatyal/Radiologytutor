@@ -11,7 +11,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { activeOrgId, getSession } from "@/lib/auth";
 import { canAccessOrgResource } from "@/lib/authRoles";
 import { SHARE_COOKIE } from "@/lib/caseShare";
-import { getCaseForOrg, resolveShareAccess } from "@/lib/cases";
+import { getCaseForOrg, getMarketplaceCase, resolveShareAccess } from "@/lib/cases";
 import { resolveCaseSeries } from "@/lib/prefetch";
 
 export const runtime = "nodejs";
@@ -25,7 +25,9 @@ export async function GET(req: NextRequest, { params }: { params: { caseId: stri
   const viaShare = shared?.caseId === params.caseId ? shared : null;
 
   const orgId = viaShare?.orgId ?? (await activeOrgId());
-  const c = await getCaseForOrg(orgId, params.caseId);
+  const c = viaShare
+    ? await getCaseForOrg(orgId, params.caseId)
+    : await getMarketplaceCase(orgId, params.caseId);
   if (!c) {
     return NextResponse.json({ error: "Case not found" }, { status: 404 });
   }
@@ -33,6 +35,7 @@ export async function GET(req: NextRequest, { params }: { params: { caseId: stri
   if (c.status !== "published" && !viaShare) {
     const session = await getSession();
     const canSeeDraft =
+      c.orgId === orgId &&
       session &&
       canAccessOrgResource({
         platformRole: session.user.platformRole,
@@ -44,7 +47,7 @@ export async function GET(req: NextRequest, { params }: { params: { caseId: stri
     }
   }
 
-  const series = await resolveCaseSeries(params.caseId, orgId, WADO_RS_ROOT);
+  const series = await resolveCaseSeries(params.caseId, c.orgId, WADO_RS_ROOT);
   return NextResponse.json({
     series: series ?? [],
     hasImaging: !!series && series.length > 0,

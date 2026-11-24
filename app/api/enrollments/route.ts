@@ -5,7 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { activeOrgId, jsonAuthError, requireSession } from "@/lib/auth";
 import {
   createEnrollment,
-  getCourse,
+  getMarketplaceCourse,
   listEnrollmentsForUser,
 } from "@/lib/cases";
 
@@ -35,7 +35,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "courseId is required." }, { status: 400 });
     }
 
-    const course = await getCourse(orgId, courseId);
+    const course = await getMarketplaceCourse(orgId, courseId);
     if (!course) {
       return NextResponse.json({ error: "Course not found." }, { status: 404 });
     }

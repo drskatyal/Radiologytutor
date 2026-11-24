@@ -17,9 +17,9 @@ import { activeOrgId } from "@/lib/auth";
 import {
   listCatalogCases,
   getCatalogFacets,
-  listAuthors,
-  listCourses,
-  listPlaylists,
+  listMarketplaceAuthors,
+  listMarketplaceCourses,
+  listMarketplacePlaylists,
   type CatalogFilter,
 } from "@/lib/cases";
 import { BODY_SYSTEMS, DIFFICULTIES, type BodySystem, type Difficulty } from "@/lib/types";
@@ -58,9 +58,9 @@ export async function GET(req: NextRequest) {
   const [cases, facets, authors, courses, playlists] = await Promise.all([
     listCatalogCases(ORG, filter),
     getCatalogFacets(ORG),
-    listAuthors(ORG),
-    listCourses(ORG, { status: "published" }),
-    listPlaylists(ORG),
+    listMarketplaceAuthors(ORG),
+    listMarketplaceCourses(ORG, { status: "published" }),
+    listMarketplacePlaylists(ORG),
   ]);
 
   return NextResponse.json(

@@ -5,18 +5,19 @@ import { hasActiveExam } from "@/lib/exam/access";
 import { NextRequest, NextResponse } from "next/server";
 import { activeOrgId, getSession } from "@/lib/auth";
 import { canAccessOrgResource } from "@/lib/authRoles";
-import { getCaseForOrg } from "@/lib/cases";
+import { getMarketplaceCase } from "@/lib/cases";
 
 export const runtime = "nodejs";
 
 export async function GET(_req: NextRequest, { params }: { params: { caseId: string } }) {
   const orgId = await activeOrgId();
-  const data = await getCaseForOrg(orgId, params.caseId);
+  const data = await getMarketplaceCase(orgId, params.caseId);
   if (!data) return NextResponse.json({ error: "Case not found" }, { status: 404 });
 
   if (data.status !== "published") {
     const session = await getSession();
     const canSeeDraft =
+      data.orgId === orgId &&
       session &&
       canAccessOrgResource({
         platformRole: session.user.platformRole,

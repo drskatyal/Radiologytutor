@@ -2,9 +2,9 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { GraduationCap, Layers, PlayCircle, Star } from "lucide-react";
 import {
-  getCourse,
-  getCasesByIds,
-  getAuthor,
+  getMarketplaceCourse,
+  getMarketplaceCasesByIds,
+  getMarketplaceAuthor,
   getEnrollmentForUserCourse,
   getProgressForUserCourse,
   isCourseWishlisted,
@@ -31,15 +31,15 @@ export const dynamic = "force-dynamic";
 
 export default async function CoursePage({ params }: { params: { id: string } }) {
   const orgId = await activeOrgId();
-  const course = await getCourse(orgId, params.id);
+  const course = await getMarketplaceCourse(orgId, params.id);
   if (!course || isPlaceholderCourse(course)) notFound();
 
   const session = await getSession();
   const assessment = await getPublicAssessmentForCourse(orgId, course.id);
   const [cases, author, enrollment, progress, reviews, wishlisted, certificate, bestAttempt] =
     await Promise.all([
-      getCasesByIds(orgId, course.caseIds),
-      course.authorId ? getAuthor(orgId, course.authorId) : Promise.resolve(null),
+      getMarketplaceCasesByIds(orgId, course.caseIds),
+      course.authorId ? getMarketplaceAuthor(orgId, course.authorId) : Promise.resolve(null),
       session
         ? getEnrollmentForUserCourse(session.user.id, course.id)
         : Promise.resolve(null),
@@ -84,7 +84,7 @@ export default async function CoursePage({ params }: { params: { id: string } })
               firstCaseId={firstCaseId}
             />
             {firstCaseId && (
-              <Link href={`/case/${firstCaseId}`}>
+              <Link href={`/case/${firstCaseId}?course=${encodeURIComponent(course.id)}`}>
                 <Button leadingIcon={<PlayCircle className="h-4 w-4" aria-hidden="true" />}>
                   Start course
                 </Button>

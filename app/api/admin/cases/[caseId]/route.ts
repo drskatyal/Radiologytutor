@@ -130,7 +130,8 @@ export async function PATCH(
     const denied = jsonAuthError(err);
     if (denied) return denied;
     const message = err instanceof Error ? err.message : "Unknown error";
-    return NextResponse.json({ error: message }, { status: 500 });
+    const status = Number((err as { status?: number })?.status) || 500;
+    return NextResponse.json({ error: message }, { status });
   }
 }
 

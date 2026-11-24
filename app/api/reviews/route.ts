@@ -3,7 +3,11 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { activeOrgId, jsonAuthError, requireSession } from "@/lib/auth";
-import { createReview, getCourse, listReviewsForCourse } from "@/lib/cases";
+import {
+  createReview,
+  getMarketplaceCourse,
+  listReviewsForCourse,
+} from "@/lib/cases";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -43,7 +47,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "rating is required." }, { status: 400 });
     }
 
-    const course = await getCourse(orgId, courseId);
+    const course = await getMarketplaceCourse(orgId, courseId);
     if (!course) {
       return NextResponse.json({ error: "Course not found." }, { status: 404 });
     }

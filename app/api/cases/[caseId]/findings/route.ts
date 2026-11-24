@@ -1,6 +1,6 @@
 import { hasActiveExam } from "@/lib/exam/access";
 import { activeOrgId, getSession } from "@/lib/auth";
-import { getCaseForOrg, approvedCurrent, groundedCase } from "@/lib/cases";
+import { approvedCurrent, getMarketplaceCase } from "@/lib/cases";
 import { canAccessOrgResource } from "@/lib/authRoles";
 // POST /api/cases/[caseId]/findings -> append a finding
 // Body: a full Finding (id optional — generated if missing)
@@ -56,6 +56,18 @@ export async function POST(req: NextRequest, { params }: { params: { caseId: str
       captureSessionId: body.captureSessionId,
       tStartMs: body.tStartMs,
       tEndMs: body.tEndMs,
+      resolvedAnchor: body.resolvedAnchor,
+      groupedAnchors: body.groupedAnchors,
+      markerReconciliation: body.markerReconciliation,
+      extraction: body.extraction,
+      provenance: body.provenance,
+      anchorStatus: body.anchorStatus,
+      evidence: body.evidence,
+      expertReview: body.expertReview,
+      markerId: body.markerId,
+      segmentId: body.segmentId,
+      reportGold: body.reportGold,
+      reportMustMention: body.reportMustMention,
     };
     const updated = await createFinding(orgId, params.caseId, finding, (await requireSession()).id);
     return NextResponse.json(updated);
@@ -63,15 +75,27 @@ export async function POST(req: NextRequest, { params }: { params: { caseId: str
     const denied = jsonAuthError(err);
     if (denied) return denied;
     const message = err instanceof Error ? err.message : "Unknown error";
-    return NextResponse.json({ error: message }, { status: 500 });
+    const status = Number((err as { status?: number })?.status) || 500;
+    return NextResponse.json({ error: message }, { status });
   }
 }
 
 export async function GET(_req: NextRequest, { params }: { params: { caseId: string } }) {
   if (await hasActiveExam(params.caseId)) return NextResponse.json({ error: "Unavailable during examination" }, { status: 403 });
   const orgId = await activeOrgId();
-  const data = await getCaseForOrg(orgId, params.caseId);
+  const data = await getMarketplaceCase(orgId, params.caseId);
   const session = await getSession();
-  if (!data || (data.status !== "published" && !canAccessOrgResource({ membershipRole: session?.user.membershipRole, platformRole: session?.user.platformRole, need: "author" }))) return NextResponse.json({ error: "Case not found" }, { status: 404 });
-  return NextResponse.json(await approvedCurrent(orgId, params.caseId));
+  if (
+    !data ||
+    (data.status !== "published" &&
+      (data.orgId !== orgId ||
+        !canAccessOrgResource({
+          membershipRole: session?.user.membershipRole,
+          platformRole: session?.user.platformRole,
+          need: "author",
+        })))
+  ) {
+    return NextResponse.json({ error: "Case not found" }, { status: 404 });
+  }
+  return NextResponse.json(await approvedCurrent(data.orgId, params.caseId));
 }

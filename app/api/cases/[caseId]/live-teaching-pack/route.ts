@@ -1,6 +1,6 @@
 import { hasActiveExam } from "@/lib/exam/access";
 import { activeOrgId, getSession } from "@/lib/auth";
-import { getCaseForOrg, approvedCurrent, groundedCase } from "@/lib/cases";
+import { getMarketplaceCase, groundedCase } from "@/lib/cases";
 import { canAccessOrgResource } from "@/lib/authRoles";
 // POST /api/cases/[caseId]/live-teaching-pack
 // Commit a compiled take. Prose and clinical importance come from the body.
@@ -84,8 +84,8 @@ export async function POST(req: NextRequest, { params }: { params: { caseId: str
 export async function GET(_req: NextRequest, { params }: { params: { caseId: string } }) {
   if (await hasActiveExam(params.caseId)) return NextResponse.json({ error: "Unavailable during examination" }, { status: 403 });
   const orgId = await activeOrgId();
-  const data = await getCaseForOrg(orgId, params.caseId);
+  const data = await getMarketplaceCase(orgId, params.caseId);
   const session = await getSession();
-  if (!data || (data.status !== "published" && !canAccessOrgResource({ membershipRole: session?.user.membershipRole, platformRole: session?.user.platformRole, need: "author" }))) return NextResponse.json({ error: "Case not found" }, { status: 404 });
+  if (!data || (data.status !== "published" && (data.orgId !== orgId || !canAccessOrgResource({ membershipRole: session?.user.membershipRole, platformRole: session?.user.platformRole, need: "author" })))) return NextResponse.json({ error: "Case not found" }, { status: 404 });
   return NextResponse.json((await groundedCase(data)).liveTeachingPack ?? null);
 }

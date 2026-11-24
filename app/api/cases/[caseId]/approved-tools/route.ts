@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { activeOrgId, jsonAuthError, requireSession } from "@/lib/auth";
 import { hasActiveExam } from "@/lib/exam/access";
-import { getCaseForOrg } from "@/lib/cases";
+import { getMarketplaceCase } from "@/lib/cases";
 import { loadApprovedToolContext } from "@/lib/harness/approvedToolContext";
 import { resolveApprovedTool } from "@/lib/harness/approvedTools";
 
@@ -11,11 +11,11 @@ export const dynamic = "force-dynamic";
 async function handle(req: NextRequest, caseId: string, validate: boolean) {
   try {
     await requireSession();
-    if (await hasActiveExam()) return NextResponse.json({ error: "Teaching tools unavailable during examination" }, { status: 403 });
+    if (await hasActiveExam(caseId)) return NextResponse.json({ error: "Teaching tools unavailable during examination" }, { status: 403 });
     const orgId = await activeOrgId();
-    const data = await getCaseForOrg(orgId, caseId);
+    const data = await getMarketplaceCase(orgId, caseId);
     if (!data || data.status !== "published") return NextResponse.json({ error: "Case not found" }, { status: 404 });
-    const context = await loadApprovedToolContext(data, undefined, () => getCaseForOrg(orgId, caseId));
+    const context = await loadApprovedToolContext(data, undefined, () => getMarketplaceCase(orgId, caseId));
     if (!validate) return NextResponse.json(context, { headers: { "Cache-Control": "no-store" } });
     const body = await req.json();
     // Client context/counts/geometry are never used, even if supplied alongside the call.

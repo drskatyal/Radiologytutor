@@ -45,6 +45,7 @@ import {
 } from "./liveTeachingPack";
 import { promises as fs } from "fs";
 import path from "path";
+import { createHash } from "crypto";
 import type { Collection as MongoNativeCollection } from "mongodb";
 import type {
   CaseData,
@@ -90,8 +91,10 @@ import {
 } from "./caseShare";
 import { sortRelatedCourses } from "./relatedCourses";
 import {
+  isPlaceholderAuthor,
   isPlaceholderCatalogCase,
   isPlaceholderCourse,
+  isPlaceholderPlaylist,
   isPlaceholderSeedFile,
 } from "./catalogPlaceholders";
 
@@ -176,6 +179,21 @@ function ensureDataDir(): Promise<void> {
   return dataDirReady;
 }
 
+/** Mirror lib/auth.ts `demoAuthEnabled()` without introducing a circular import. */
+function demoAuthFlagEnabled(): boolean {
+  const flag = process.env.DEMO_AUTH_ENABLED?.trim().toLowerCase();
+  if (flag === "1" || flag === "true") return true;
+  if (flag === "0" || flag === "false") return false;
+  return process.env.NODE_ENV !== "production";
+}
+
+function shouldSeedCollection(name: CollectionName): boolean {
+  if ((name === "users" || name === "memberships") && !demoAuthFlagEnabled()) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Copy committed seed data into the store the first time it's empty. Mirrors
  * the store layout: case JSON at the SEED_DIR root, plus `patients/` and
@@ -201,6 +219,7 @@ async function seedIfEmpty(): Promise<void> {
       "deidReports",
       "assessments",
     ] as const) {
+      if (!shouldSeedCollection(sub)) continue;
       const dst = path.join(DATA_DIR, sub);
       await fs.mkdir(dst, { recursive: true });
       const existing = (await fs.readdir(dst)).filter((f) => f.endsWith(".json"));
@@ -438,6 +457,7 @@ async function seedMongoIfEmpty(): Promise<void> {
     "deidReports",
     "assessments",
   ] as const) {
+    if (!shouldSeedCollection(name)) continue;
     const count = await db.collection(name).estimatedDocumentCount();
     if (count > 0) continue;
     const records = await readSeedRecords<{ id: string }>(name);
@@ -857,15 +877,23 @@ export async function updateCaseForOrg(
       }
     : patch;
   const updated: Case = { ...current, ...nextPatch, caseId, orgId, updatedAt: nowIso() };
-  if (updated.status === "published" && current.status !== "published") {
+  if (updated.status === "published") {
     await assertCasePublishable(updated);
   }
   return mutateCase(orgId, caseId, latest => ({ ...latest, ...nextPatch, caseId, orgId, updatedAt: nowIso() }));
 }
 
+export class CasePublishError extends Error {
+  readonly status = 422;
+  constructor(message: string) {
+    super(message);
+    this.name = "CasePublishError";
+  }
+}
+
 /**
  * Throw unless every study this case teaches from has a passing DeidReport
- * in the case's own org.
+ * in the case's own org, and at least one approved finding passes PHI checks.
  *
  * "No declared studies" is a FAILURE, not a pass: a case with no `studyRefs`
  * is one we cannot verify, and an unverifiable case is exactly what the gate
@@ -879,7 +907,7 @@ export async function assertCasePublishable(c: Case): Promise<void> {
   }
   const refs = c.studyRefs ?? [];
   if (refs.length === 0) {
-    throw new Error(
+    throw new CasePublishError(
       "Cannot publish: this case declares no studyRefs, so its imaging cannot be " +
         "checked for residual PHI. Attach the study it teaches from, then publish."
     );
@@ -895,15 +923,39 @@ export async function assertCasePublishable(c: Case): Promise<void> {
     if (!deidAllowsPublish(report)) missing.push(uid);
   }
   if (missing.length > 0) {
-    throw new Error(
+    throw new CasePublishError(
       `Cannot publish: ${missing.length} study(ies) lack a passing de-id report. ` +
         `Re-upload through /api/upload (header gate) or resolve de-id first. ` +
         `UIDs: ${missing.slice(0, 3).join(", ")}${missing.length > 3 ? "…" : ""}`
     );
   }
+  if (c.findings.length === 0) {
+    throw new CasePublishError(
+      "Cannot publish: add and approve at least one finding before publishing."
+    );
+  }
+  const unapproved = c.findings.filter(
+    (f) =>
+      f.currentVersion == null ||
+      f.approvedVersion !== f.currentVersion ||
+      f.status === "needs_review"
+  );
+  if (unapproved.length > 0) {
+    throw new CasePublishError(
+      `Cannot publish: ${unapproved.length} finding(s) still require expert review and approval.`
+    );
+  }
 }
 
-/** Upsert a de-id report keyed by StudyInstanceUID. */
+function deidReportId(orgId: string, studyInstanceUID: string): string {
+  const hash = createHash("sha256")
+    .update(`${orgId}\u0000${studyInstanceUID.trim()}`)
+    .digest("hex")
+    .slice(0, 32);
+  return `deid_${hash}`;
+}
+
+/** Upsert a de-id report keyed by (orgId, studyInstanceUID). */
 export async function upsertDeidReport(
   orgId: string,
   report: DeidReport & { studyInstanceUID: string }
@@ -911,7 +963,7 @@ export async function upsertDeidReport(
   const studyInstanceUID = report.studyInstanceUID.trim();
   const stored: StoredDeidReport = {
     ...report,
-    id: studyInstanceUID,
+    id: deidReportId(orgId, studyInstanceUID),
     orgId,
     studyInstanceUID,
     inspectedAt: report.inspectedAt || nowIso(),
@@ -921,9 +973,9 @@ export async function upsertDeidReport(
 }
 
 /**
- * Fetch a study's de-id report **within an org**. Reports are keyed by study
- * UID, so without the org check one tenant's passing report would satisfy
- * another tenant's publish gate.
+ * Fetch a study's de-id report **within an org**. Keyed by (orgId, studyUID)
+ * with fallback to legacy bare-UID records inside the same org so two tenants
+ * uploading the same study never overwrite each other's reports.
  */
 export async function getDeidReport(
   orgId: string,
@@ -931,9 +983,12 @@ export async function getDeidReport(
 ): Promise<StoredDeidReport | null> {
   const uid = studyInstanceUID.trim();
   if (!uid) return null;
-  const report = await deidReportsStore.get(uid);
-  if (!report) return null;
-  return report.orgId === orgId ? report : null;
+  const scoped = await deidReportsStore.get(deidReportId(orgId, uid));
+  if (scoped && scoped.orgId === orgId) return scoped;
+  const legacy = await deidReportsStore.get(uid);
+  if (legacy && legacy.orgId === orgId) return legacy;
+  const matched = await deidReportsStore.find({ orgId, studyInstanceUID: uid });
+  return matched[0] ?? null;
 }
 
 /** Delete a case (tenant-checked). Returns true if a case was removed. */
@@ -1394,30 +1449,80 @@ const DIFFICULTY_RANK: Record<Difficulty, number> = {
   advanced: 2,
 };
 
+type MarketplaceVisibility = "marketplace" | "org" | "private";
+
+function visibilityOf(record: unknown): MarketplaceVisibility | undefined {
+  const vis = (record as { visibility?: string } | null | undefined)?.visibility;
+  if (vis === "marketplace" || vis === "org" || vis === "private") return vis;
+  return undefined;
+}
+
+export function isPublicMarketplaceCase(c: Case): boolean {
+  const vis = visibilityOf(c);
+  return (
+    c.status === "published" &&
+    vis !== "org" &&
+    vis !== "private" &&
+    !isPlaceholderCatalogCase(c)
+  );
+}
+
+export function isPublicMarketplaceCourse(c: Course): boolean {
+  const vis = visibilityOf(c);
+  return (
+    c.status === "published" &&
+    vis !== "org" &&
+    vis !== "private" &&
+    !isPlaceholderCourse(c)
+  );
+}
+
+export function isPublicMarketplacePlaylist(p: Playlist): boolean {
+  const vis = visibilityOf(p);
+  return vis !== "org" && vis !== "private" && !isPlaceholderPlaylist(p);
+}
+
 /**
- * List an org's cases matching a set of catalog filters. All filters are AND-ed;
- * omitted filters don't constrain. Back-compatible: cases without the new
- * taxonomy fields simply don't match `system`/`difficulty`/`author` filters but
- * always appear in the unfiltered catalog.
+ * List catalog cases visible to `orgId`: the org's own matching cases plus
+ * published public marketplace cases from any verified/teacher org.
+ * Drafts and org-private cases never cross org boundaries.
  */
 export async function listCatalogCases(
   orgId: string,
   filter: CatalogFilter = {}
 ): Promise<Case[]> {
-  // Narrow on the indexed fields server-side; free-text `q` is applied after.
-  const all = (
-    await casesStore.find({
-      orgId,
-      status: filter.status,
-      system: filter.system,
-      difficulty: filter.difficulty,
-      authorId: filter.authorId,
-    })
-  ).map(normalizeCase);
+  const baseFilter = {
+    system: filter.system,
+    difficulty: filter.difficulty,
+    authorId: filter.authorId,
+  };
+  let candidates: Case[];
+  if (filter.status === "draft") {
+    candidates = (await casesStore.find({ orgId, status: "draft", ...baseFilter })).map(normalizeCase);
+  } else if (filter.status === "published") {
+    candidates = (await casesStore.find({ status: "published", ...baseFilter })).map(normalizeCase);
+  } else {
+    const [own, pub] = await Promise.all([
+      casesStore.find({ orgId, ...baseFilter }),
+      casesStore.find({ status: "published", ...baseFilter }),
+    ]);
+    const byId = new Map<string, Case>();
+    for (const raw of own) {
+      const c = normalizeCase(raw);
+      byId.set(c.caseId, c);
+    }
+    for (const raw of pub) {
+      const c = normalizeCase(raw);
+      if (!byId.has(c.caseId)) byId.set(c.caseId, c);
+    }
+    candidates = [...byId.values()];
+  }
+
   const q = filter.q?.trim().toLowerCase();
 
-  const matched = all.filter((c) => {
+  const matched = candidates.filter((c) => {
     if (isPlaceholderCatalogCase(c)) return false;
+    if (c.orgId !== orgId && !isPublicMarketplaceCase(c)) return false;
     if (filter.status && c.status !== filter.status) return false;
     if (filter.system && c.system !== filter.system) return false;
     if (filter.difficulty && c.difficulty !== filter.difficulty) return false;
@@ -1452,7 +1557,29 @@ export async function listCatalogCases(
   });
 }
 
-/** Distinct facet values present in an org's cases — to populate filter UIs. */
+/** Read a single case for learner/catalog viewing (own org OR published public marketplace). */
+export async function getMarketplaceCase(orgId: string, caseId: string): Promise<Case | null> {
+  const raw = await casesStore.get(caseId);
+  if (!raw) return null;
+  const c = normalizeCase(raw);
+  if (c.orgId === orgId || isPublicMarketplaceCase(c)) return c;
+  return null;
+}
+
+/** Resolve owning org for a StudyInstanceUID referenced by any published marketplace case. */
+export async function resolveMarketplaceStudyOrg(studyUid: string): Promise<string | null> {
+  const want = studyUid.trim();
+  if (!want) return null;
+  const published = await casesStore.find({ status: "published" });
+  for (const raw of published) {
+    const c = normalizeCase(raw);
+    if (!isPublicMarketplaceCase(c)) continue;
+    if (studyUidsForCase(c).includes(want)) return c.orgId;
+  }
+  return null;
+}
+
+/** Distinct facet values present in cases visible to this org's catalog. */
 export interface CatalogFacets {
   systems: BodySystem[];
   difficulties: Difficulty[];
@@ -1461,13 +1588,14 @@ export interface CatalogFacets {
 }
 
 export async function getCatalogFacets(orgId: string): Promise<CatalogFacets> {
-  const all = (await casesStore.find({ orgId })).map(normalizeCase);
+  const all = (await casesStore.find({ status: "published" })).map(normalizeCase);
   const systems = new Set<BodySystem>();
   const difficulties = new Set<Difficulty>();
   const modalities = new Set<string>();
   const specialties = new Set<string>();
   for (const c of all) {
     if (isPlaceholderCatalogCase(c)) continue;
+    if (c.orgId !== orgId && !isPublicMarketplaceCase(c)) continue;
     if (c.system) systems.add(c.system);
     if (c.difficulty) difficulties.add(c.difficulty);
     if (c.modality) modalities.add(c.modality);
@@ -1493,6 +1621,53 @@ export async function listAuthors(orgId: string): Promise<Author[]> {
 export async function getAuthor(orgId: string, authorId: string): Promise<Author | null> {
   const a = await authorsStore.get(authorId);
   return a && a.orgId === orgId ? a : null;
+}
+
+/** Authors visible in the public marketplace catalog (own org + verified/published creators). */
+export async function listMarketplaceAuthors(orgId: string): Promise<Author[]> {
+  const [allAuthors, pubCases, pubCourses] = await Promise.all([
+    authorsStore.all(),
+    casesStore.find({ status: "published" }),
+    coursesStore.find({ status: "published" }),
+  ]);
+  const activeAuthorIds = new Set<string>();
+  for (const raw of pubCases) {
+    const c = normalizeCase(raw);
+    if (isPublicMarketplaceCase(c) && c.authorId) activeAuthorIds.add(c.authorId);
+  }
+  for (const course of pubCourses) {
+    if (isPublicMarketplaceCourse(course) && course.authorId) {
+      activeAuthorIds.add(course.authorId);
+    }
+  }
+  return allAuthors
+    .filter((a) => {
+      if (isPlaceholderAuthor(a)) return false;
+      if (a.orgId === orgId) return true;
+      const vis = visibilityOf(a);
+      if (vis === "org" || vis === "private") return false;
+      if (a.name.trim().toLowerCase() === "your teaching profile") return false;
+      return a.verification === "verified" || activeAuthorIds.has(a.id);
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Read an author profile across orgs when publicly active/verified (or owned by orgId). */
+export async function getMarketplaceAuthor(orgId: string, authorId: string): Promise<Author | null> {
+  const a = await authorsStore.get(authorId);
+  if (!a || isPlaceholderAuthor(a)) return null;
+  if (a.orgId === orgId) return a;
+  const vis = visibilityOf(a);
+  if (vis === "org" || vis === "private") return null;
+  if (a.verification === "verified") return a;
+  const [authorCases, authorCourses] = await Promise.all([
+    casesStore.find({ authorId: a.id, status: "published" }),
+    coursesStore.find({ authorId: a.id, status: "published" }),
+  ]);
+  const hasPublicCase = authorCases.some((raw) => isPublicMarketplaceCase(normalizeCase(raw)));
+  const hasPublicCourse = authorCourses.some((course) => isPublicMarketplaceCourse(course));
+  if (hasPublicCase || hasPublicCourse) return a;
+  return null;
 }
 
 export interface CreateAuthorInput {
@@ -1592,12 +1767,33 @@ export async function listCourses(orgId: string, opts: ListCoursesOpts = {}): Pr
     .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
 }
 
+/** List published public marketplace courses (plus own org courses matching opts). */
+export async function listMarketplaceCourses(
+  orgId: string,
+  opts: ListCoursesOpts = {}
+): Promise<Course[]> {
+  if (opts.status === "draft") return listCourses(orgId, opts);
+  const all =
+    opts.status === "published"
+      ? await coursesStore.find({ status: "published" })
+      : await coursesStore.all();
+  return all
+    .filter((c) => c.orgId === orgId || isPublicMarketplaceCourse(c))
+    .filter((c) => !isPlaceholderCourse(c))
+    .filter((c) => (opts.status ? c.status === opts.status : true))
+    .filter((c) => (opts.system ? c.system === opts.system : true))
+    .filter((c) => (opts.difficulty ? c.difficulty === opts.difficulty : true))
+    .filter((c) => (opts.authorId ? c.authorId === opts.authorId : true))
+    .filter((c) => (opts.excludeId ? c.id !== opts.excludeId : true))
+    .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+}
+
 export async function listRelatedCourses(
   orgId: string,
   course: Course,
   limit = 6
 ): Promise<Course[]> {
-  const candidates = await listCourses(orgId, {
+  const candidates = await listMarketplaceCourses(orgId, {
     status: "published",
     excludeId: course.id,
   });
@@ -1609,6 +1805,17 @@ export async function listRelatedCourses(
 export async function getCourse(orgId: string, courseId: string): Promise<Course | null> {
   const c = await coursesStore.get(courseId);
   return c && c.orgId === orgId ? c : null;
+}
+
+/** Read a course for learner/catalog pages (own org OR published public marketplace). */
+export async function getMarketplaceCourse(
+  orgId: string,
+  courseId: string
+): Promise<Course | null> {
+  const c = await coursesStore.get(courseId);
+  if (!c) return null;
+  if (c.orgId === orgId || isPublicMarketplaceCourse(c)) return c;
+  return null;
 }
 
 export interface CreateCourseInput {
@@ -1675,6 +1882,34 @@ export async function getPlaylist(orgId: string, playlistId: string): Promise<Pl
   return p && p.orgId === orgId ? p : null;
 }
 
+/** List playlists visible in the marketplace (own org + public playlists with visible published cases). */
+export async function listMarketplacePlaylists(orgId: string): Promise<Playlist[]> {
+  const [allPlaylists, publicCases] = await Promise.all([
+    playlistsStore.all(),
+    listCatalogCases(orgId, { status: "published" }),
+  ]);
+  const visibleCaseIds = new Set(publicCases.map((c) => c.caseId));
+  return allPlaylists
+    .filter((p) => {
+      if (isPlaceholderPlaylist(p)) return false;
+      if (p.orgId === orgId) return true;
+      if (!isPublicMarketplacePlaylist(p)) return false;
+      return p.caseIds.some((id) => visibleCaseIds.has(id));
+    })
+    .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+}
+
+/** Read a playlist for learner/catalog viewing (own org OR public non-private marketplace). */
+export async function getMarketplacePlaylist(
+  orgId: string,
+  playlistId: string
+): Promise<Playlist | null> {
+  const p = await playlistsStore.get(playlistId);
+  if (!p || isPlaceholderPlaylist(p)) return null;
+  if (p.orgId === orgId || isPublicMarketplacePlaylist(p)) return p;
+  return null;
+}
+
 export interface CreatePlaylistInput {
   id?: string;
   title: string;
@@ -1722,6 +1957,12 @@ export async function deletePlaylist(orgId: string, playlistId: string): Promise
  */
 export async function getCasesByIds(orgId: string, caseIds: string[]): Promise<Case[]> {
   const resolved = await Promise.all(caseIds.map((id) => getCaseForOrg(orgId, id)));
+  return resolved.filter((c): c is Case => c != null);
+}
+
+/** Resolve ordered marketplace case IDs across orgs (published public or own org). */
+export async function getMarketplaceCasesByIds(orgId: string, caseIds: string[]): Promise<Case[]> {
+  const resolved = await Promise.all(caseIds.map((id) => getMarketplaceCase(orgId, id)));
   return resolved.filter((c): c is Case => c != null);
 }
 
@@ -1891,18 +2132,35 @@ export async function provisionAuthUser(input: {
   name?: string;
   image?: string;
   intent?: AuthSignupIntent;
+  emailVerified?: boolean;
 }): Promise<User> {
   await ensureDemoIdentity();
   const email = normalizeEmail(input.email);
   const intent: AuthSignupIntent = input.intent === "student" ? "student" : "teacher";
-  const existing =
-    (await getUserByAuthProviderId(input.authProviderId)) ?? (await getUserByEmail(email));
-  if (existing) {
+  const byProvider = await getUserByAuthProviderId(input.authProviderId);
+  if (byProvider) {
     const updated: User = {
-      ...existing,
+      ...byProvider,
+      name: input.name ?? byProvider.name,
+      image: input.image ?? byProvider.image,
+    };
+    await usersStore.put(updated);
+    await ensureSignupMembership(updated, intent);
+    return (await getUser(updated.id)) ?? updated;
+  }
+
+  const byEmail = await getUserByEmail(email);
+  if (byEmail) {
+    if (input.emailVerified !== true) {
+      throw new Error(
+        "Verified email is required before linking a new sign-in provider to an existing account."
+      );
+    }
+    const updated: User = {
+      ...byEmail,
       authProviderId: input.authProviderId,
-      name: input.name ?? existing.name,
-      image: input.image ?? existing.image,
+      name: input.name ?? byEmail.name,
+      image: input.image ?? byEmail.image,
     };
     await usersStore.put(updated);
     await ensureSignupMembership(updated, intent);
@@ -2300,7 +2558,7 @@ export interface UpsertProgressInput {
 }
 
 export async function upsertProgress(input: UpsertProgressInput): Promise<Progress> {
-  const course = await getCourse(input.orgId, input.courseId);
+  const course = await getMarketplaceCourse(input.orgId, input.courseId);
   if (!course) throw new Error("Course not found.");
 
   const now = nowIso();
@@ -2380,7 +2638,12 @@ export async function listReviewsForCourse(
   if (isPlaceholderCourse({ id: courseId })) {
     return { reviews: [], average: 0, count: 0 };
   }
-  const reviews = (await reviewsStore.find({ orgId, courseId })).sort((a, b) =>
+  const course = await coursesStore.get(courseId);
+  const crossOrg = Boolean(course && isPublicMarketplaceCourse(course));
+  const raw = crossOrg
+    ? await reviewsStore.find({ courseId })
+    : await reviewsStore.find({ orgId, courseId });
+  const reviews = raw.sort((a, b) =>
     b.createdAt.localeCompare(a.createdAt)
   );
   const count = reviews.length;
@@ -2462,7 +2725,7 @@ export async function issueCertificate(
     }
   }
 
-  const course = await getCourse(orgId, courseId);
+  const course = await getMarketplaceCourse(orgId, courseId);
   if (!course) throw new Error("Course not found.");
 
   const certificate: Certificate = {
@@ -2491,8 +2754,12 @@ export async function getAssessmentForCourse(
   orgId: string,
   courseId: string
 ): Promise<Assessment | null> {
-  const all = await assessmentsStore.find({ orgId, courseId });
-  return all[0] ?? null;
+  const local = await assessmentsStore.find({ orgId, courseId });
+  if (local[0]) return local[0];
+  const course = await getMarketplaceCourse(orgId, courseId);
+  if (!course || course.orgId === orgId) return null;
+  const pub = await assessmentsStore.find({ orgId: course.orgId, courseId });
+  return pub[0] ?? null;
 }
 
 /** Client-safe assessment: questions without answer keys / target markers. */
@@ -2555,8 +2822,14 @@ export type SubmitAttemptInput = {
 
 export async function submitAttempt(input: SubmitAttemptInput): Promise<Attempt> {
   const assessment = await getAssessment(input.assessmentId);
-  if (!assessment || assessment.orgId !== input.orgId) {
+  if (!assessment) {
     throw new Error("Assessment not found.");
+  }
+  if (assessment.orgId !== input.orgId) {
+    const course = await getMarketplaceCourse(input.orgId, assessment.courseId);
+    if (!course || course.orgId !== assessment.orgId) {
+      throw new Error("Assessment not found.");
+    }
   }
 
   const { responses, score } = gradeAttempt(assessment.questions, input.answers);
@@ -2624,23 +2897,25 @@ async function ensureDemoPersona(spec: {
 }
 
 async function runEnsureDemoIdentity(): Promise<void> {
-  await ensureDemoPersona({
-    userId: DEMO_USER_ID,
-    email: DEMO_USER_EMAIL,
-    defaultName: "Demo Teacher",
-    role: "admin",
-    platformRole: "super_admin",
-    membershipId: "mem_demo_owner",
-    membershipRole: "owner",
-  });
-  await ensureDemoPersona({
-    userId: DEMO_TEACHER_USER_ID,
-    email: DEMO_TEACHER_EMAIL,
-    defaultName: "Dr. Priya Katyal",
-    role: "author",
-    membershipId: "mem_demo_teacher",
-    membershipRole: "author",
-  });
+  if (process.env.NODE_ENV !== "production") {
+    await ensureDemoPersona({
+      userId: DEMO_USER_ID,
+      email: DEMO_USER_EMAIL,
+      defaultName: "Demo Teacher",
+      role: "admin",
+      platformRole: "super_admin",
+      membershipId: "mem_demo_owner",
+      membershipRole: "owner",
+    });
+    await ensureDemoPersona({
+      userId: DEMO_TEACHER_USER_ID,
+      email: DEMO_TEACHER_EMAIL,
+      defaultName: "Dr. Priya Katyal",
+      role: "author",
+      membershipId: "mem_demo_teacher",
+      membershipRole: "author",
+    });
+  }
   await ensureDemoPersona({
     userId: DEMO_STUDENT_USER_ID,
     email: DEMO_STUDENT_EMAIL,
@@ -2650,17 +2925,21 @@ async function runEnsureDemoIdentity(): Promise<void> {
     membershipRole: "student",
   });
 
-  const author = await getAuthor(DEFAULT_ORG_ID, "auth_demo");
-  if (author && !author.userId) {
-    await updateAuthor(DEFAULT_ORG_ID, author.id, { userId: DEMO_TEACHER_USER_ID });
+  if (process.env.NODE_ENV !== "production") {
+    const author = await getAuthor(DEFAULT_ORG_ID, "auth_demo");
+    if (author && !author.userId) {
+      await updateAuthor(DEFAULT_ORG_ID, author.id, { userId: DEMO_TEACHER_USER_ID });
+    }
   }
 }
 
 /**
- * Idempotent demo identity: org_demo has a platform super_admin (owner) and a
- * teacher (author) membership. Safe and lock-free to call concurrently on boot / demo sign-in.
+ * Idempotent demo identity: org_demo has demo persona memberships when demo auth
+ * is enabled (student-only in production even if DEMO_AUTH_ENABLED=1). Safe and
+ * lock-free to call concurrently on boot / demo sign-in.
  */
 export async function ensureDemoIdentity(): Promise<void> {
+  if (!demoAuthFlagEnabled()) return;
   if (!demoIdentityInFlight) {
     demoIdentityInFlight = runEnsureDemoIdentity().finally(() => {
       demoIdentityInFlight = null;
@@ -2847,13 +3126,29 @@ export async function approvedCurrent(orgId: string, caseId: string): Promise<Fi
   });
   return eligible;
 }
-/** Tutor projection contains only per-version approved content, never old case-level prose. */
+/** Tutor projection contains non-answer presentation context plus per-version approved findings only. */
 export async function groundedCase(data: Case): Promise<Case> {
   const findings = await approvedCurrent(data.orgId, data.caseId);
   return {
-    caseId: data.caseId, orgId: data.orgId, status: data.status, title: "Imaging case", modality: data.modality,
-    pacsbinBaseUrl: data.pacsbinBaseUrl, studyRefs: data.studyRefs, findings,
-    createdAt: data.createdAt, updatedAt: data.updatedAt,
-    liveTeachingPack: materializeLiveTeachingPack({ caseId: data.caseId, modality: data.modality, findings, studySeriesUIDs: (data.studyRefs ?? []).flatMap(r => r.seriesInstanceUIDs ?? []) }),
+    caseId: data.caseId,
+    orgId: data.orgId,
+    status: data.status,
+    title: data.title || "Imaging case",
+    modality: data.modality,
+    authorId: data.authorId,
+    clinicalHistory: data.clinicalHistory,
+    technique: data.technique,
+    pacsbinBaseUrl: data.pacsbinBaseUrl,
+    studyRefs: data.studyRefs,
+    findings,
+    createdAt: data.createdAt,
+    updatedAt: data.updatedAt,
+    liveTeachingPack: materializeLiveTeachingPack({
+      caseId: data.caseId,
+      modality: data.modality,
+      clinicalQuestion: data.clinicalHistory,
+      findings,
+      studySeriesUIDs: (data.studyRefs ?? []).flatMap((r) => r.seriesInstanceUIDs ?? []),
+    }),
   };
 }

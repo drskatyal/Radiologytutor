@@ -1,0 +1,12 @@
+{
+  "id": "auth_radlearn",
+  "orgId": "org_demo",
+  "name": "RadLearn Thoracic Faculty",
+  "bio": "Board-certified thoracic radiologists curating systematic open teaching cases from public TCIA collections.",
+  "institution": "RadLearn Open Curriculum",
+  "credentials": "MD, FRCR",
+  "subspecialties": ["Chest"],
+  "verification": "verified",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "updatedAt": "2026-01-01T00:00:00.000Z"
+}

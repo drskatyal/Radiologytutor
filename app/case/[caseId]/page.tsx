@@ -1,11 +1,12 @@
 import { ExamSession } from "@/components/exam/ExamSession";
+import { ExamError } from "@/lib/exam/types";
 import { isExamMode, learnerCaseProjection } from "@/lib/exam/projection";
 import { hasActiveExam } from "@/lib/exam/access";
 import { startExam, ownedExam } from "@/lib/exam/service";
 import { redirect, notFound } from "next/navigation";
 import { activeOrgId, getSession } from "@/lib/auth";
 import { canAccessOrgResource } from "@/lib/authRoles";
-import { getAuthor, getCaseForOrg, groundedCase, listCaseShares } from "@/lib/cases";
+import { getMarketplaceAuthor, getMarketplaceCase, groundedCase, listCaseShares } from "@/lib/cases";
 import { firstTeacherSlice, seriesHintFromCase } from "@/lib/viewerLoad";
 import {
   BUNDLED_CASE,
@@ -39,7 +40,7 @@ export default async function CasePage({
   searchParams?: { course?: string; mode?: string; attempt?: string };
 }) {
   const orgId = await activeOrgId();
-  let caseData = await getCaseForOrg(orgId, params.caseId);
+  let caseData = await getMarketplaceCase(orgId, params.caseId);
   if (!caseData) notFound();
 
   const openMode = caseOpenMode(searchParams?.mode);
@@ -52,14 +53,26 @@ export default async function CasePage({
       })
     : false;
 
-  // Drafts: authors/admins only. Published cases are open for learning.
-  if (caseData.status !== "published" && !canAuthor) notFound();
+  // Drafts: same-org authors/admins only. Published marketplace cases are open for learning.
+  if (caseData.status !== "published" && (!canAuthor || caseData.orgId !== orgId)) notFound();
 
   if (isExamMode(searchParams?.mode) || await hasActiveExam(params.caseId)) {
     if (!session) redirect(`/sign-in?next=${encodeURIComponent(`/case/${params.caseId}?mode=exam`)}`);
-    const attempt = searchParams?.attempt ? await ownedExam(orgId, session.user.id, searchParams.attempt) : await startExam(orgId, session.user.id, params.caseId);
+    let attempt;
+    try {
+      attempt = searchParams?.attempt
+        ? await ownedExam(orgId, session.user.id, searchParams.attempt)
+        : await startExam(orgId, session.user.id, params.caseId);
+    } catch (err) {
+      if (err instanceof ExamError && (err.status === 404 || err.status === 403)) notFound();
+      throw err;
+    }
     if (attempt.caseId !== params.caseId) notFound();
-    return <ExamSession caseData={learnerCaseProjection(caseData)} attemptId={attempt.id} />;
+    return (
+      <div className="min-h-dvh bg-[#0e0d0c] text-[#f4f1ea]">
+        <ExamSession caseData={learnerCaseProjection(caseData)} attemptId={attempt.id} />
+      </div>
+    );
   }
 
   // Viewer-only. The tutor mounts only for teach / exam. Series hints are the
@@ -73,12 +86,13 @@ export default async function CasePage({
       },
       WADO_RS_ROOT
     );
+    const canManageShare = canAuthor && caseData.orgId === orgId;
     const chrome = viewerChrome({
       hasPack: caseHasTeachingPack(caseData),
-      canManageShare: canAuthor,
+      canManageShare,
       sharedLink: false,
     });
-    const share = canAuthor ? activeShare(await listCaseShares(orgId, params.caseId)) : null;
+    const share = canManageShare ? activeShare(await listCaseShares(orgId, params.caseId)) : null;
     return (
       <>
       {/* Engine chunks + the opening frame start now, in parallel with the
@@ -111,7 +125,20 @@ export default async function CasePage({
     );
   }
 
+  if (!session) {
+    const nextParams = new URLSearchParams();
+    if (searchParams?.course) nextParams.set("course", searchParams.course);
+    if (searchParams?.mode) nextParams.set("mode", searchParams.mode);
+    const qs = nextParams.toString();
+    redirect(`/sign-in?next=${encodeURIComponent(`/case/${params.caseId}${qs ? `?${qs}` : ""}`)}`);
+  }
+
+  const rawAuthorId = caseData.authorId;
   caseData = await groundedCase(caseData);
+  const resolvedAuthorId = caseData.authorId ?? rawAuthorId;
+  if (resolvedAuthorId && !caseData.authorId) {
+    caseData = { ...caseData, authorId: resolvedAuthorId };
+  }
 
   // Series UIDs already on the case. Descriptions and counts arrive in the
   // client from /api/cases/:id/series so HTML does not wait on every series.
@@ -123,7 +150,7 @@ export default async function CasePage({
     },
     WADO_RS_ROOT
   );
-  const author = caseData.authorId ? await getAuthor(orgId, caseData.authorId) : null;
+  const author = resolvedAuthorId ? await getMarketplaceAuthor(orgId, resolvedAuthorId) : null;
 
   const source: ViewerSource = series[0] ? caseSeriesToSource(series[0]) : BUNDLED_CASE;
   const imagingResolved = series.length > 0;
@@ -136,7 +163,7 @@ export default async function CasePage({
         : null;
 
   return (
-    <>
+    <div className="min-h-dvh bg-[#0e0d0c] text-[#f4f1ea]">
       {session && <ViewerPrewarm
         series={series[0] ?? null}
         openSlice={firstTeacherSlice(caseData.findings, series[0]?.seriesInstanceUID) ?? null}
@@ -152,6 +179,6 @@ export default async function CasePage({
         courseId={courseId}
         initialIntent="teach"
       />
-    </>
+    </div>
   );
 }

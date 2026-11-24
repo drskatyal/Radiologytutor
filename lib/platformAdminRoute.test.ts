@@ -42,6 +42,15 @@ test("platform directory and admin grant reject a signed-out caller", async () =
   assert.equal(grant.status, 401);
   const body = (await grant.json()) as { error?: string };
   assert.equal(body.error, "Unauthorized");
+
+  const verify = await platform.PATCH(
+    new NextRequest("http://127.0.0.1:3000/api/admin/platform", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ orgId: "org_x", authorId: "auth_x", verification: "verified" }),
+    })
+  );
+  assert.equal(verify.status, 401);
 });
 
 test("platform membership changes reject a signed-out caller", async () => {

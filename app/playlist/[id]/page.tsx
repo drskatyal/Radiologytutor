@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Layers, ListMusic, PlayCircle } from "lucide-react";
-import { getPlaylist, getCasesByIds } from "@/lib/cases";
+import { getMarketplacePlaylist, getMarketplaceCasesByIds } from "@/lib/cases";
 import { activeOrgId } from "@/lib/auth";
 import { Badge, Breadcrumbs, Button, EmptyState, PageContainer } from "@/components/ui";
 import { PageHeader } from "@/components/AppShell";
@@ -12,10 +12,10 @@ export const dynamic = "force-dynamic";
 
 export default async function PlaylistPage({ params }: { params: { id: string } }) {
   const orgId = await activeOrgId();
-  const playlist = await getPlaylist(orgId, params.id);
+  const playlist = await getMarketplacePlaylist(orgId, params.id);
   if (!playlist || isPlaceholderPlaylist(playlist)) notFound();
 
-  const cases = await getCasesByIds(orgId, playlist.caseIds);
+  const cases = await getMarketplaceCasesByIds(orgId, playlist.caseIds);
   const firstCaseId = cases[0]?.caseId;
 
   return (

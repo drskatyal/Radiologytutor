@@ -8,7 +8,7 @@ import { hasActiveExam } from "@/lib/exam/access";
 import { NextRequest, NextResponse } from "next/server";
 import { activeOrgId, getSession } from "@/lib/auth";
 import { canAccessOrgResource } from "@/lib/authRoles";
-import { getCaseForOrg } from "@/lib/cases";
+import { getMarketplaceCase } from "@/lib/cases";
 import { buildPrefetchManifest } from "@/lib/prefetch";
 
 export const runtime = "nodejs";
@@ -16,7 +16,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(_req: NextRequest, { params }: { params: { caseId: string } }) {
   const orgId = await activeOrgId();
-  const c = await getCaseForOrg(orgId, params.caseId);
+  const c = await getMarketplaceCase(orgId, params.caseId);
   if (!c) {
     return NextResponse.json({ error: "Case not found" }, { status: 404 });
   }
@@ -24,6 +24,7 @@ export async function GET(_req: NextRequest, { params }: { params: { caseId: str
   if (c.status !== "published") {
     const session = await getSession();
     const canSeeDraft =
+      c.orgId === orgId &&
       session &&
       canAccessOrgResource({
         platformRole: session.user.platformRole,
@@ -36,7 +37,7 @@ export async function GET(_req: NextRequest, { params }: { params: { caseId: str
   }
 
   if (await hasActiveExam(params.caseId)) return NextResponse.json({ error: "Unavailable during examination" }, { status: 403 });
-  const manifest = await buildPrefetchManifest(params.caseId, orgId);
+  const manifest = await buildPrefetchManifest(params.caseId, c.orgId);
   if (!manifest) {
     return NextResponse.json({ error: "Case not found" }, { status: 404 });
   }

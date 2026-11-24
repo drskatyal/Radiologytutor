@@ -16,7 +16,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { activeOrgId, jsonAuthError, requireSession } from "@/lib/auth";
-import { getAssessmentForCourse, getCaseForOrg } from "@/lib/cases";
+import { getAssessmentForCourse, getMarketplaceCase } from "@/lib/cases";
 import { resolveCaseSeries } from "@/lib/prefetch";
 import { caseSeriesToSource } from "@/lib/viewerSource";
 
@@ -47,14 +47,14 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Question not found." }, { status: 404 });
     }
 
-    const caseData = await getCaseForOrg(orgId, question.caseId);
-    if (!caseData) {
+    const caseData = await getMarketplaceCase(orgId, question.caseId);
+    if (!caseData || (caseData.status !== "published" && caseData.orgId !== orgId)) {
       return NextResponse.json({ error: "Case not found." }, { status: 404 });
     }
 
     const finding = caseData.findings.find((f) => f.id === question.findingId);
 
-    const series = await resolveCaseSeries(question.caseId, orgId, WADO_RS_ROOT);
+    const series = await resolveCaseSeries(question.caseId, caseData.orgId, WADO_RS_ROOT);
     if (!series || series.length === 0) {
       // No imaging resolved (Orthanc off, study missing). Say so plainly so the
       // UI can refuse to grade rather than invent a surface to click on.

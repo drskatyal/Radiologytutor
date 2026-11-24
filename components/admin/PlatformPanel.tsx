@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { BadgeCheck, ScanSearch, ShieldCheck, UserPlus, Users, Wallet } from "lucide-react";
-import { Badge, Button, EmptyState, Field, Input, Panel, Select, Spinner, useToast } from "@/components/ui";
-import type { MembershipRole } from "@/lib/types";
+import { Badge, Button, EmptyState, Field, Input, Panel, Select, Spinner, VerifiedBadge, useToast } from "@/components/ui";
+import type { Author, AuthorProfile, MembershipRole } from "@/lib/types";
 
 type TeacherRow = {
   userId: string;
@@ -37,10 +37,15 @@ type CaseRow = {
   updatedAt?: string;
 };
 
+type AuthorRow = Author & {
+  orgName?: string;
+};
+
 type Directory = {
   teachers: TeacherRow[];
   members: MemberRow[];
   cases: CaseRow[];
+  authors?: AuthorRow[];
   activity: {
     teacherCount: number;
     studentCount: number;
@@ -52,6 +57,13 @@ type Directory = {
     progressCount: number;
   };
 };
+
+const VERIFICATION_OPTIONS: { value: AuthorProfile["verification"]; label: string }[] = [
+  { value: "pending", label: "Pending" },
+  { value: "unverified", label: "Unverified" },
+  { value: "verified", label: "Verified" },
+  { value: "rejected", label: "Rejected" },
+];
 
 const ROLE_OPTIONS: { value: MembershipRole; label: string }[] = [
   { value: "student", label: "Student" },
@@ -152,6 +164,40 @@ export function PlatformPanel() {
     }
   }
 
+  async function onVerifyAuthor(
+    author: AuthorRow,
+    verification: AuthorProfile["verification"]
+  ) {
+    setSavingId(`author:${author.id}`);
+    try {
+      const res = await fetch("/api/admin/platform", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgId: author.orgId,
+          authorId: author.id,
+          verification,
+        }),
+      });
+      const body = (await res.json().catch(() => null)) as { error?: string } | null;
+      if (!res.ok) throw new Error(body?.error || `Failed (${res.status})`);
+      toast({
+        title: verification === "verified" ? "Author verified" : "Verification status updated",
+        description: `${author.name} (${verification})`,
+        variant: "success",
+      });
+      await load();
+    } catch (err) {
+      toast({
+        title: "Couldn't update author verification",
+        description: err instanceof Error ? err.message : undefined,
+        variant: "danger",
+      });
+    } finally {
+      setSavingId(null);
+    }
+  }
+
   if (loading) {
     return (
       <div className="flex justify-center py-16">
@@ -217,6 +263,85 @@ export function PlatformPanel() {
           Grant access
         </Button>
       </form>
+
+      <section className="flex flex-col gap-3">
+        <h2 className="text-sm font-semibold text-primary">Author verification</h2>
+        <p className="text-xs text-muted">
+          Review creator profiles across all personal and institutional orgs before granting verified badges.
+        </p>
+        {!directory.authors || directory.authors.length === 0 ? (
+          <EmptyState
+            icon={<BadgeCheck aria-hidden="true" />}
+            title="No creator profiles yet"
+            description="Teacher profiles appear here once created in Studio."
+          />
+        ) : (
+          <ul className="divide-y divide-subtle overflow-hidden rounded-xl border border-subtle bg-elevated">
+            {directory.authors.map((author) => {
+              const status = author.verification ?? "unverified";
+              const busy = savingId === `author:${author.id}`;
+              return (
+                <li
+                  key={`${author.orgId}:${author.id}`}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="truncate text-sm font-medium text-primary">{author.name}</p>
+                      <VerifiedBadge status={author.verification} />
+                    </div>
+                    <p className="truncate text-xs text-muted">
+                      {[author.credentials, author.institution, author.orgName ?? author.orgId]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {status !== "verified" && (
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => void onVerifyAuthor(author, "verified")}
+                      >
+                        Approve
+                      </Button>
+                    )}
+                    {status === "pending" && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() => void onVerifyAuthor(author, "rejected")}
+                      >
+                        Reject
+                      </Button>
+                    )}
+                    <div className="w-36">
+                      <Select
+                        aria-label={`Verification for ${author.name}`}
+                        value={status}
+                        disabled={busy}
+                        onChange={(ev) =>
+                          void onVerifyAuthor(
+                            author,
+                            ev.target.value as AuthorProfile["verification"]
+                          )
+                        }
+                      >
+                        {VERIFICATION_OPTIONS.map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
 
       <section className="flex flex-col gap-3">
         <h2 className="text-sm font-semibold text-primary">Teachers and their orgs</h2>
