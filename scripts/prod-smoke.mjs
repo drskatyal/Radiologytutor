@@ -40,9 +40,23 @@ if (!base || !studyDir) {
 const root = base.replace(/\/$/, "");
 const expectCommit = arg("--expect-commit", null);
 const waitDeployS = Number(arg("--wait-deploy-s", 900));
-const deployBranch = arg("--deploy-branch", "claude/epic-noether-3nvcbf");
+const deployBranch = arg("--deploy-branch", "feat/radlearn-goal-excellence");
 const lines = [];
 const out = (s = "") => lines.push(s);
+
+async function checkHealthz() {
+  try {
+    const res = await fetch(`${root}/api/healthz`, {
+      headers: { "cache-control": "no-cache" },
+      signal: AbortSignal.timeout(10_000),
+    });
+    const body = res.ok ? await res.json().catch(() => null) : null;
+    const ok = res.status === 200 && body?.status === "ok";
+    return { ok, detail: ok ? "200 ok" : `status=${res.status}` };
+  } catch (error) {
+    return { ok: false, detail: String(error) };
+  }
+}
 
 async function version() {
   try {
@@ -87,6 +101,7 @@ function containsExpected(commit) {
   }
 }
 
+const health = await checkHealthz();
 let deployed = await version();
 if (expectCommit) {
   const deadline = Date.now() + waitDeployS * 1000;
@@ -97,6 +112,7 @@ if (expectCommit) {
 }
 out(`### Free viewer production smoke (${process.env.PROD_SMOKE_BROWSER || "chromium"}): ${root}/viewer`);
 out("");
+out(`Healthz (${root}/api/healthz): ${health.detail}`);
 const deployOk = containsExpected(deployed.commit);
 out(`Deployed: \`${JSON.stringify(deployed)}\`${expectCommit ? ` (expected ${expectCommit.slice(0, 7)}, a later commit containing it, or an earlier one with no served change since: ${deployOk ? "yes" : "no"})` : ""}`);
 
@@ -240,4 +256,4 @@ for (const f of failed.slice(0, 40)) out(`- \`${f}\``);
 const report = lines.join("\n");
 console.log(report);
 if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, report + "\n");
-process.exit(painted && broken.length === 0 && deployOk ? 0 : 1);
+process.exit(health.ok && painted && broken.length === 0 && deployOk ? 0 : 1);

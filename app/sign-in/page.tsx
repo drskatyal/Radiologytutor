@@ -2,6 +2,7 @@ import Link from "next/link";
 import { AuthForm } from "@/components/auth/AuthForm";
 import { BrandMark, Wordmark } from "@/components/brand/BrandMark";
 import { demoAuthEnabled, googleAuthEnabled } from "@/lib/auth";
+import { identityConfig } from "@/lib/identitySession";
 import { parseSignupIntent } from "@/lib/signupIntent";
 
 export const dynamic = "force-dynamic";
@@ -30,8 +31,9 @@ export default function SignInPage({
         <div className="rounded-2xl border border-subtle bg-surface p-6 shadow-sm">
           <AuthForm
             mode="sign-in"
-            googleEnabled={googleAuthEnabled()}
+            googleEnabled={googleAuthEnabled() || Boolean(identityConfig())}
             demoEnabled={demoAuthEnabled()}
+            identity={identityConfig()}
             next={next}
             initialRole={role}
           />

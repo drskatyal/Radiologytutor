@@ -23,6 +23,7 @@ import {
 } from "@/lib/dicomExport/sketchDicom";
 import { buildSketchSidecar } from "@/lib/dicomExport/sketchSidecar";
 import { cleanSketchItem, isSketchEvent, sketchItemsOf, sketchTimeline } from "@/lib/teacherSketch";
+import { assertNoPhi } from "@/lib/phiGuard";
 import type { NarrationSpan, RecordedEvent, RecordedTrack, TeacherSketchItem } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -81,7 +82,7 @@ function str(v: unknown): string | undefined {
   return undefined;
 }
 
-/** Patient / study module from one referenced instance. Never throws. */
+/** Non-identifying technical geometry from one referenced instance. Never throws or copies PHI tags. */
 async function archiveContext(studyUID: string, seriesUID: string | undefined): Promise<Partial<SketchExportContext>> {
   if (!seriesUID || !orthancConfigured()) return {};
   try {
@@ -90,15 +91,6 @@ async function archiveContext(studyUID: string, seriesUID: string | undefined): 
     const file = dcmjs.data.DicomMessage.readFile(bytes, { untilTag: "7FE00010" });
     const ds = dcmjs.data.DicomMetaDictionary.naturalizeDataset(file.dict);
     return {
-      patientName: str(ds.PatientName),
-      patientID: str(ds.PatientID),
-      patientBirthDate: str(ds.PatientBirthDate),
-      patientSex: str(ds.PatientSex),
-      studyDate: str(ds.StudyDate),
-      studyTime: str(ds.StudyTime),
-      studyID: str(ds.StudyID),
-      accessionNumber: str(ds.AccessionNumber),
-      referringPhysicianName: str(ds.ReferringPhysicianName),
       sopClassUID: str(ds.SOPClassUID),
       frameOfReferenceUID: str(ds.FrameOfReferenceUID),
       columns: Number(ds.Columns) || undefined,
@@ -155,6 +147,7 @@ export async function POST(req: NextRequest, { params }: { params: { caseId: str
     if (!items.length) {
       return NextResponse.json({ error: "No sketches or markers to export yet." }, { status: 422 });
     }
+    assertNoPhi({ items, events, narration });
 
     const study = pickStudy(
       items,
@@ -165,6 +158,7 @@ export async function POST(req: NextRequest, { params }: { params: { caseId: str
 
     if (format === "json") {
       const sidecar = buildSketchSidecar({ caseId: caseData.caseId, items, events, narration, durationMs });
+      assertNoPhi(sidecar);
       return new NextResponse(JSON.stringify(sidecar, null, 2), {
         headers: {
           "Content-Type": "application/json",
@@ -203,6 +197,7 @@ export async function POST(req: NextRequest, { params }: { params: { caseId: str
     const denied = jsonAuthError(err);
     if (denied) return denied;
     const message = err instanceof Error ? err.message : "Unknown error";
-    return NextResponse.json({ error: message }, { status: 500 });
+    const status = Number((err as { status?: number })?.status) || 500;
+    return NextResponse.json({ error: message }, { status });
   }
 }

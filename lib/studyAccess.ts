@@ -31,6 +31,7 @@ import {
   DEFAULT_ORG_ID,
   getStudyByUID,
   listCasesForOrg,
+  resolveMarketplaceStudyOrg,
   resolveShareAccess,
 } from "@/lib/cases";
 import {
@@ -55,6 +56,8 @@ const shareMemo = createTtlMemo<{ studyUids: string[] | null; orgId: string }>({
 const ownershipMemo = createTtlMemo<boolean>({ ttlMs: 60_000, maxEntries: 5_000 });
 /** Study UIDs named by an org's published cases (60 s; unpublish lags ≤ 60 s). */
 const publishedMemo = createTtlMemo<Set<string>>({ ttlMs: 60_000, maxEntries: 500 });
+/** Owning orgId for a StudyUID referenced by any public published marketplace case (positive-only). */
+const marketplaceMemo = createTtlMemo<string>({ ttlMs: 60_000, maxEntries: 5_000 });
 
 /** Live share → org + study allowlist. Null study list means the token is dead. */
 async function shareAllows(token: string, studyUid: string): Promise<string | null> {
@@ -98,9 +101,11 @@ async function caller(cookieHeader: string): Promise<Caller | null> {
   return value;
 }
 
-/** Demo or Better Auth session cookie present (names only — never parsed here). */
+/** Unified SSO, demo, or Better Auth session cookie present (names only — never parsed here). */
 export function hasAuthCookie(cookieHeader: string): boolean {
-  return /(?:^|;\s*)(?:flowrad_demo|(?:__Secure-)?better-auth\.[a-z_]+)=/i.test(cookieHeader);
+  return /(?:^|;\s*)(?:fv_session|flowrad_demo|(?:__Secure-)?better-auth\.[a-z_]+)=/i.test(
+    cookieHeader
+  );
 }
 
 async function publishedStudyUids(orgId: string): Promise<Set<string>> {
@@ -130,11 +135,62 @@ export async function memoisedOwnership(
   return owned;
 }
 
+async function marketplaceAllows(studyUid: string): Promise<string | null> {
+  const cached = marketplaceMemo.get(studyUid);
+  if (cached) {
+    if (await orgOwnsStudy(cached, studyUid)) return cached;
+    return null;
+  }
+  const ownerOrg = await resolveMarketplaceStudyOrg(studyUid);
+  if (!ownerOrg) return null;
+  if (!(await orgOwnsStudy(ownerOrg, studyUid))) return null;
+  marketplaceMemo.set(studyUid, ownerOrg);
+  return ownerOrg;
+}
+
 export type StudyAccess =
   | { ok: true; orgId: string }
   | { ok: false; status: 401 | 404 };
 
-/** Gate one study read. 401 without a session; 404 when the org does not own it. */
+export interface StudyCaller {
+  orgId: string;
+  canAuthor: boolean;
+}
+
+/**
+ * Evaluate study read authorization for a resolved authenticated caller,
+ * falling back to published public marketplace studies when the caller's own
+ * org does not own `studyUid`.
+ */
+export async function resolveStudyReadForCaller(opts: {
+  caller: StudyCaller;
+  studyUid: string;
+  orgOwnsStudy?: (orgId: string, studyUid: string) => Promise<boolean>;
+  publishedStudyUids?: (orgId: string) => Promise<Set<string>>;
+  marketplaceStudyOrg?: (studyUid: string) => Promise<string | null>;
+}): Promise<StudyAccess> {
+  const { caller: who, studyUid } = opts;
+  const checkOwns = opts.orgOwnsStudy ?? orgOwnsStudy;
+  const getPublished = opts.publishedStudyUids ?? publishedStudyUids;
+  const checkMarketplace = opts.marketplaceStudyOrg ?? marketplaceAllows;
+
+  const owns = await checkOwns(who.orgId, studyUid);
+  const allowed = studyReadAllowed({
+    canAuthor: who.canAuthor,
+    orgOwnsStudy: owns,
+    publishedStudyUids: owns && !who.canAuthor ? await getPublished(who.orgId) : new Set(),
+    studyUid,
+  });
+  if (allowed) return { ok: true, orgId: who.orgId };
+  if (!owns) {
+    const marketplaceOrg = await checkMarketplace(studyUid);
+    if (marketplaceOrg) return { ok: true, orgId: marketplaceOrg };
+  }
+  // 404, not 403: do not confirm a draft's or private study's existence to a learner.
+  return { ok: false, status: 404 };
+}
+
+/** Gate one study read. 401 without a session; 404 when neither org nor public marketplace grants it. */
 export async function authorizeStudyRead(req: NextRequest, studyUid: string): Promise<StudyAccess> {
   // Share cookie first, and only for the studies that case names. A leftover
   // cookie must not block a signed-in reader of a different study.
@@ -146,14 +202,5 @@ export async function authorizeStudyRead(req: NextRequest, studyUid: string): Pr
   }
   const who = await caller(req.headers.get("cookie") ?? "");
   if (!who) return { ok: false, status: 401 };
-  const owns = await orgOwnsStudy(who.orgId, studyUid);
-  const allowed = studyReadAllowed({
-    canAuthor: who.canAuthor,
-    orgOwnsStudy: owns,
-    publishedStudyUids: owns && !who.canAuthor ? await publishedStudyUids(who.orgId) : new Set(),
-    studyUid,
-  });
-  // 404, not 403: do not confirm a draft's study exists to a learner.
-  if (!allowed) return { ok: false, status: 404 };
-  return { ok: true, orgId: who.orgId };
+  return resolveStudyReadForCaller({ caller: who, studyUid });
 }

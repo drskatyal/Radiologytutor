@@ -11,7 +11,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { activeOrgId, jsonAuthError, requireSession } from "@/lib/auth";
-import { getAuthor } from "@/lib/cases";
+import { getMarketplaceAuthor } from "@/lib/cases";
 import {
   synthesizeTutorSpeech,
   voiceStackStatus,
@@ -49,7 +49,7 @@ export async function POST(req: NextRequest) {
     const requestedAuthorId = body.authorId?.trim();
     if (requestedAuthorId) {
       const orgId = await activeOrgId();
-      const author = await getAuthor(orgId, requestedAuthorId);
+      const author = await getMarketplaceAuthor(orgId, requestedAuthorId);
       if (author?.voice?.status === "ready" && author.voice.voiceId) {
         voiceId = author.voice.voiceId;
       }

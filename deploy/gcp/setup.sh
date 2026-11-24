@@ -16,6 +16,7 @@ STORE=${STORE:-radlearn-dicom}
 REPO=${REPO:-radlearn}
 SA_NAME=${SA_NAME:-radlearn-app}
 FRAME_BUCKET=${FRAME_BUCKET:-}
+CASE_MEDIA_BUCKET=${GCS_OBJECT_BUCKET:-radlearn-app-case-media}
 NETWORK=${NETWORK:-radlearn}
 SUBNET=${SUBNET:-radlearn-run}
 SUBNET_RANGE=${SUBNET_RANGE:-10.8.0.0/24}
@@ -86,6 +87,19 @@ if [[ -n "${FRAME_BUCKET}" ]]; then
     >/dev/null
 fi
 
+if [[ -n "${CASE_MEDIA_BUCKET}" ]]; then
+  if ! gcloud storage buckets describe "gs://${CASE_MEDIA_BUCKET}" >/dev/null 2>&1; then
+    gcloud storage buckets create "gs://${CASE_MEDIA_BUCKET}" \
+      --location="${REGION}" \
+      --uniform-bucket-level-access \
+      --public-access-prevention
+  fi
+  gcloud storage buckets add-iam-policy-binding "gs://${CASE_MEDIA_BUCKET}" \
+    --member="serviceAccount:${SA_EMAIL}" \
+    --role="roles/storage.objectAdmin" \
+    >/dev/null
+fi
+
 # Direct VPC egress so Cloud Run has a stable address for Atlas.
 # Private Google Access keeps *.googleapis.com (Healthcare, Gemini) on Google's network.
 if ! gcloud compute networks describe "${NETWORK}" >/dev/null 2>&1; then
@@ -137,8 +151,9 @@ EGRESS_IP=$(gcloud compute addresses describe "${EGRESS_IP_NAME}" --region="${RE
 # id is radlearn-trusted-proxy-secret; do not create a second secret.
 REQUIRED_SECRETS=(GEMINI_API_KEY BETTER_AUTH_SECRET MONGODB_URI)
 PROXY_SECRET_ID=radlearn-trusted-proxy-secret
+SESSION_SECRET_ID=flowrad-viewer-session-secret
 OPTIONAL_SECRETS=(GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET ELEVENLABS_API_KEY)
-for name in "${REQUIRED_SECRETS[@]}" "${PROXY_SECRET_ID}" "${OPTIONAL_SECRETS[@]}"; do
+for name in "${REQUIRED_SECRETS[@]}" "${PROXY_SECRET_ID}" "${SESSION_SECRET_ID}" "${OPTIONAL_SECRETS[@]}"; do
   if ! gcloud secrets describe "${name}" >/dev/null 2>&1; then
     gcloud secrets create "${name}" --replication-policy=automatic
   fi

@@ -12,6 +12,7 @@
 // URL is durable across stores. Do not return R2 public URLs to the client.
 // ============================================================================
 
+import { randomUUID } from "node:crypto";
 import { promises as fs } from "fs";
 import path from "path";
 import { assertDurableStorageConfigured, requiresCloudStorage } from "./envSchema";
@@ -19,14 +20,16 @@ import { getObject, putObject, objectStorageConfigured } from "./objectStorage";
 
 const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), "data");
 const AUDIO_DIR = path.join(DATA_DIR, "audio");
+const VALID_ID = /^aud_[a-zA-Z0-9_-]{8,64}$/;
 
 /** Public URL the client uses to fetch a stored clip. Store-independent. */
 export function audioUrl(id: string): string {
   return `/api/audio/${id}`;
 }
 
-function safeId(id: string): string {
-  return id.replace(/[^a-zA-Z0-9_-]/g, "");
+function safeId(id: string): string | null {
+  const trimmed = id.trim();
+  return VALID_ID.test(trimmed) ? trimmed : null;
 }
 
 function extFor(mime: string): string {
@@ -38,7 +41,7 @@ function extFor(mime: string): string {
 }
 
 function genId(): string {
-  return `aud_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  return `aud_${randomUUID().replace(/-/g, "")}`;
 }
 
 function objectKeys(id: string, ext: string): { bytes: string; meta: string } {
@@ -52,19 +55,36 @@ export interface StoredAudio {
   bytes: number;
 }
 
-interface AudioMeta {
+export interface AudioOwnership {
+  orgId?: string;
+  caseId?: string;
+  createdBy?: string;
+}
+
+export interface AudioMeta extends AudioOwnership {
   mimeType: string;
   ext: string;
   bytes: number;
 }
 
 /** Persist a base64 clip; returns its id + same-origin URL. */
-export async function putAudio(base64: string, mimeType: string): Promise<StoredAudio> {
+export async function putAudio(
+  base64: string,
+  mimeType: string,
+  ownership?: AudioOwnership
+): Promise<StoredAudio> {
   assertDurableStorageConfigured();
   const id = genId();
   const ext = extFor(mimeType);
   const buf = Buffer.from(base64, "base64");
-  const meta: AudioMeta = { mimeType, ext, bytes: buf.length };
+  const meta: AudioMeta = {
+    mimeType,
+    ext,
+    bytes: buf.length,
+    ...(ownership?.orgId ? { orgId: ownership.orgId } : {}),
+    ...(ownership?.caseId ? { caseId: ownership.caseId } : {}),
+    ...(ownership?.createdBy ? { createdBy: ownership.createdBy } : {}),
+  };
   const stored: StoredAudio = { id, url: audioUrl(id), mimeType, bytes: buf.length };
 
   if (objectStorageConfigured()) {
@@ -87,8 +107,12 @@ export interface AudioBytes {
   mimeType: string;
 }
 
-/** Read a stored clip back (for GET /api/audio/[id]). Null when missing. */
-export async function getAudio(id: string): Promise<AudioBytes | null> {
+export interface AudioClip extends AudioBytes {
+  meta: AudioMeta;
+}
+
+/** Read a stored clip and its ownership metadata back. Null when missing. */
+export async function getAudioWithMeta(id: string): Promise<AudioClip | null> {
   assertDurableStorageConfigured();
   const clean = safeId(id);
   if (!clean) return null;
@@ -103,13 +127,19 @@ export async function getAudio(id: string): Promise<AudioBytes | null> {
       await fs.readFile(path.join(AUDIO_DIR, `${clean}.json`), "utf-8")
     ) as AudioMeta;
     const bytes = await fs.readFile(path.join(AUDIO_DIR, `${clean}.${meta.ext}`));
-    return { bytes, mimeType: meta.mimeType };
+    return { bytes, mimeType: meta.mimeType, meta };
   } catch {
     return null;
   }
 }
 
-async function getAudioFromObjectStore(id: string): Promise<AudioBytes | null> {
+/** Read a stored clip back (for GET /api/audio/[id]). Null when missing. */
+export async function getAudio(id: string): Promise<AudioBytes | null> {
+  const clip = await getAudioWithMeta(id);
+  return clip ? { bytes: clip.bytes, mimeType: clip.mimeType } : null;
+}
+
+async function getAudioFromObjectStore(id: string): Promise<AudioClip | null> {
   const metaObj = await getObject(`audio/${id}.json`);
   if (!metaObj) return null;
   let meta: AudioMeta;
@@ -120,5 +150,5 @@ async function getAudioFromObjectStore(id: string): Promise<AudioBytes | null> {
   }
   const clip = await getObject(`audio/${id}.${meta.ext}`);
   if (!clip) return null;
-  return { bytes: clip.bytes, mimeType: meta.mimeType };
+  return { bytes: clip.bytes, mimeType: meta.mimeType, meta };
 }

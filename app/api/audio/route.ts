@@ -10,7 +10,8 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { putAudio } from "@/lib/audioStore";
-import { jsonAuthError, requireSession } from "@/lib/auth";
+import { jsonAuthError, requireRole } from "@/lib/auth";
+import { getCaseForOrg } from "@/lib/cases";
 
 export const runtime = "nodejs";
 
@@ -19,12 +20,30 @@ export const maxDuration = 30;
 
 export async function POST(req: NextRequest) {
   try {
-    await requireSession();
-    const { base64, mimeType } = await req.json();
-    if (typeof base64 !== "string" || !base64) {
+    const user = await requireRole("author");
+    let body: { base64?: unknown; mimeType?: unknown; caseId?: unknown };
+    try {
+      body = (await req.json()) as { base64?: unknown; mimeType?: unknown; caseId?: unknown };
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
+    if (typeof body.base64 !== "string" || !body.base64) {
       return NextResponse.json({ error: "base64 is required" }, { status: 400 });
     }
-    const stored = await putAudio(base64, typeof mimeType === "string" ? mimeType : "audio/webm");
+    let caseId: string | undefined;
+    if (typeof body.caseId === "string" && body.caseId.trim()) {
+      const candidate = body.caseId.trim();
+      const existing = await getCaseForOrg(user.activeOrgId, candidate);
+      if (!existing) {
+        return NextResponse.json({ error: "Case not found in active org" }, { status: 404 });
+      }
+      caseId = existing.caseId;
+    }
+    const stored = await putAudio(
+      body.base64,
+      typeof body.mimeType === "string" ? body.mimeType : "audio/webm",
+      { orgId: user.activeOrgId, caseId, createdBy: user.id }
+    );
     return NextResponse.json(stored);
   } catch (err) {
     const authErr = jsonAuthError(err);

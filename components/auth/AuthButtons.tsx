@@ -13,6 +13,9 @@ import {
   type DemoPick,
   type DemoSessionUser,
 } from "@/lib/demoEntry";
+import { dashboardPath } from "@/lib/dashboardPath";
+import type { IdentityConfig } from "@/lib/identitySession";
+import type { MembershipRole, PlatformRole } from "@/lib/types";
 import {
   SIGNUP_INTENT_HEADER,
   rememberSignupIntent,
@@ -72,10 +75,12 @@ export function useDemoSignIn(defaultNext?: string) {
 export function GoogleSignInButton({
   callbackURL = "/",
   intent = "teacher",
+  identity = null,
 }: {
   callbackURL?: string;
   /** Applied when this Google login creates the account. */
   intent?: PublicSignupRole;
+  identity?: IdentityConfig | null;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,6 +91,20 @@ export function GoogleSignInButton({
     setError(null);
     rememberSignupIntent(intent);
     try {
+      if (identity) {
+        const mod = await import("./identityClient");
+        const user = await mod.signInWithGoogleIdentity(identity, intent);
+        const dest =
+          safeNext(callbackURL) ||
+          dashboardPath({
+            signedIn: true,
+            platformRole: user?.platformRole as PlatformRole | null | undefined,
+            membershipRole: user?.membershipRole as MembershipRole | null | undefined,
+          }) ||
+          "/";
+        window.location.assign(dest);
+        return;
+      }
       const res = await fetch("/api/auth/sign-in/social", {
         method: "POST",
         headers: {
@@ -337,6 +356,7 @@ export function SignOutButton({ className }: { className?: string }) {
     if (busy) return;
     setBusy(true);
     try {
+      await fetch("/api/auth/session", { method: "DELETE", credentials: "include" });
       await fetch("/api/auth/sign-out", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -344,6 +364,9 @@ export function SignOutButton({ className }: { className?: string }) {
         credentials: "include",
       });
       await fetch("/api/auth/demo", { method: "DELETE", credentials: "include" });
+      await import("./identityClient")
+        .then((m) => m.signOutIdentity())
+        .catch(() => undefined);
       // Converted DICOM chunks cached on this device belong to the session
       // that fetched them (lib/dicomCdn/deviceCache.ts).
       await clearDicomDeviceCache();

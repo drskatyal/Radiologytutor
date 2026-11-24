@@ -19,9 +19,15 @@ export const ENV_SCHEMA = {
   FRAME_CACHE_WAIT_MS: { kind: "plain", requiredInProduction: false },
   DEMO_AUTH_ENABLED: { kind: "plain", requiredInProduction: false },
   DEMO_AUTH_MAX_ROLE: { kind: "plain", requiredInProduction: false },
+  DICOM_CDN_BUILD: { kind: "plain", requiredInProduction: false },
+  IDENTITY_API_KEY: { kind: "plain", requiredInProduction: false },
+  IDENTITY_PROJECT_ID: { kind: "plain", requiredInProduction: false },
+  IDENTITY_AUTH_DOMAIN: { kind: "plain", requiredInProduction: false },
+  SESSION_COOKIE_DOMAIN: { kind: "plain", requiredInProduction: false },
   BETTER_AUTH_URL: { kind: "plain", requiredInProduction: true },
   GEMINI_API_KEY: { kind: "secret", requiredInProduction: false },
   BETTER_AUTH_SECRET: { kind: "secret", requiredInProduction: true },
+  SESSION_SECRET: { kind: "secret", requiredInProduction: false },
   MONGODB_URI: { kind: "secret", requiredInProduction: true },
   GOOGLE_CLIENT_ID: { kind: "secret", requiredInProduction: false },
   GOOGLE_CLIENT_SECRET: { kind: "secret", requiredInProduction: false },
@@ -92,6 +98,22 @@ export function validateProductionEnv(env: Readonly<Record<string, string | unde
   }
   if (present("DEMO_AUTH_ENABLED") && !["0", "1"].includes(env.DEMO_AUTH_ENABLED!)) invalid.add("DEMO_AUTH_ENABLED");
   if (present("DEMO_AUTH_MAX_ROLE") && !["student", "author"].includes(env.DEMO_AUTH_MAX_ROLE!)) invalid.add("DEMO_AUTH_MAX_ROLE");
+  if (present("DICOM_CDN_BUILD") && !["auto", "off"].includes(env.DICOM_CDN_BUILD!.trim())) invalid.add("DICOM_CDN_BUILD");
+  if (present("IDENTITY_API_KEY") !== present("IDENTITY_PROJECT_ID")) {
+    missing.push(present("IDENTITY_API_KEY") ? "IDENTITY_PROJECT_ID" : "IDENTITY_API_KEY");
+  }
+  if ((present("IDENTITY_API_KEY") || present("IDENTITY_PROJECT_ID")) && !present("SESSION_SECRET")) {
+    missing.push("SESSION_SECRET");
+  }
+  if (present("IDENTITY_PROJECT_ID") && !/^[A-Za-z0-9][A-Za-z0-9-]{2,62}$/.test(env.IDENTITY_PROJECT_ID!.trim())) {
+    invalid.add("IDENTITY_PROJECT_ID");
+  }
+  if (present("IDENTITY_AUTH_DOMAIN") && !/^[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]$/.test(env.IDENTITY_AUTH_DOMAIN!.trim())) {
+    invalid.add("IDENTITY_AUTH_DOMAIN");
+  }
+  if (present("SESSION_COOKIE_DOMAIN") && !/^\.?[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]$/.test(env.SESSION_COOKIE_DOMAIN!.trim())) {
+    invalid.add("SESSION_COOKIE_DOMAIN");
+  }
   if (present("GOOGLE_CLIENT_ID") !== present("GOOGLE_CLIENT_SECRET")) missing.push(present("GOOGLE_CLIENT_ID") ? "GOOGLE_CLIENT_SECRET" : "GOOGLE_CLIENT_ID");
   if (missing.length || invalid.size) throw new ProductionEnvError(missing, [...invalid]);
 }

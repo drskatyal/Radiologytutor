@@ -7,6 +7,7 @@ import { Button, Field, Input, useToast } from "@/components/ui";
 import { DemoSignInButton, GoogleSignInButton } from "./AuthButtons";
 import { dashboardPath } from "@/lib/dashboardPath";
 import { safeNext } from "@/lib/demoEntry";
+import type { IdentityConfig } from "@/lib/identitySession";
 import {
   SIGNUP_INTENT_HEADER,
   rememberSignupIntent,
@@ -31,6 +32,7 @@ export function AuthForm({
   mode,
   googleEnabled,
   demoEnabled,
+  identity = null,
   next,
   initialRole = "teacher",
 }: {
@@ -38,6 +40,7 @@ export function AuthForm({
   googleEnabled: boolean;
   /** Keyless demo sign-in — off in production unless DEMO_AUTH_ENABLED is set. */
   demoEnabled: boolean;
+  identity?: IdentityConfig | null;
   next?: string;
   /** Teacher or student. Ignored for an account that already has a membership. */
   initialRole?: PublicSignupRole;
@@ -75,6 +78,26 @@ export function AuthForm({
     setBusy(true);
     rememberSignupIntent(role);
     try {
+      if (identity) {
+        const mod = await import("./identityClient");
+        const user = await mod.signInWithEmailIdentity(identity, {
+          email,
+          password,
+          name: mode === "sign-up" ? name || email.split("@")[0] : undefined,
+          create: mode === "sign-up",
+          intent: role,
+        });
+        const target =
+          dest ||
+          dashboardPath({
+            signedIn: true,
+            platformRole: user?.platformRole as PlatformRole | null | undefined,
+            membershipRole: user?.membershipRole as MembershipRole | null | undefined,
+          }) ||
+          "/";
+        window.location.assign(target);
+        return;
+      }
       const path =
         mode === "sign-up" ? "/api/auth/sign-up/email" : "/api/auth/sign-in/email";
       const body =
@@ -144,7 +167,7 @@ export function AuthForm({
 
       {googleEnabled && (
         <div className="mt-6">
-          <GoogleSignInButton callbackURL={dest} intent={role} />
+          <GoogleSignInButton callbackURL={dest} intent={role} identity={identity} />
         </div>
       )}
 

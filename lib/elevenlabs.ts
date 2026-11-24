@@ -14,6 +14,8 @@ export function elevenLabsConfigured(): boolean {
 }
 
 const API_BASE = "https://api.elevenlabs.io/v1";
+/** Abort ElevenLabs TTS before the serverless caller stalls so Gemini TTS fallback runs in time. */
+export const ELEVENLABS_TTS_TIMEOUT_MS = 10_000;
 
 function requireKey(): string {
   const key = process.env.ELEVENLABS_API_KEY?.trim();
@@ -32,14 +34,20 @@ function ttsModel(): string {
  */
 export async function elevenLabsSynthesize(
   text: string,
-  voiceId: string
+  voiceId: string,
+  timeoutMs = ELEVENLABS_TTS_TIMEOUT_MS
 ): Promise<ElevenLabsSpeech> {
   const key = requireKey();
   const vid = voiceId.trim();
   if (!vid) throw new Error("voiceId is required for ElevenLabs TTS.");
+  const boundedTimeoutMs =
+    typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : ELEVENLABS_TTS_TIMEOUT_MS;
 
   const res = await fetch(`${API_BASE}/text-to-speech/${encodeURIComponent(vid)}`, {
     method: "POST",
+    signal: AbortSignal.timeout(boundedTimeoutMs),
     headers: {
       "xi-api-key": key,
       "Content-Type": "application/json",

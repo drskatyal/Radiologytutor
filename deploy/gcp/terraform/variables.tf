@@ -126,3 +126,39 @@ variable "dicom_cdn_signing_key" {
   default     = ""
   sensitive   = true
 }
+
+variable "gcs_object_bucket" {
+  description = "Private GCS bucket for durable case media, narration audio, and study imports."
+  type        = string
+  default     = "radlearn-app-case-media"
+}
+
+variable "session_cookie_domain" {
+  description = "Shared cookie domain for unified *.flowrad.ai Identity Platform SSO."
+  type        = string
+  default     = ".flowrad.ai"
+}
+
+variable "identity_api_key" {
+  description = "Google Cloud Identity Platform web API key for unified *.flowrad.ai SSO."
+  type        = string
+  default     = ""
+}
+
+variable "identity_project_id" {
+  description = "Google Cloud Identity Platform project id for unified *.flowrad.ai SSO."
+  type        = string
+  default     = ""
+}
+
+variable "identity_auth_domain" {
+  description = "Optional custom Identity Platform authDomain (defaults to <project_id>.firebaseapp.com)."
+  type        = string
+  default     = ""
+}
+
+variable "attach_session_secret" {
+  description = "Attach flowrad-viewer-session-secret as SESSION_SECRET on Cloud Run (also attached automatically when identity_project_id is set)."
+  type        = bool
+  default     = false
+}

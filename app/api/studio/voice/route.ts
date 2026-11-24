@@ -3,15 +3,23 @@
 // GET  /api/studio/voice — current Author.voice for the signed-in teacher
 
 import { NextRequest, NextResponse } from "next/server";
-import { jsonAuthError, requireAuthorOrg, requireSession } from "@/lib/auth";
+import { evaluateAudioReadAccess } from "@/lib/audioAccess";
+import { getAudioWithMeta } from "@/lib/audioStore";
+import { getSession, jsonAuthError, requireAuthorOrg, requireSession } from "@/lib/auth";
 import {
   getAuthor,
+  getCaseForOrg,
   listAuthors,
   updateAuthor,
 } from "@/lib/cases";
 import { elevenLabsCloneVoice, elevenLabsConfigured } from "@/lib/elevenlabs";
 import type { AuthorVoice } from "@/lib/types";
 import { trustedPublicOrigin } from "@/lib/trustedHost";
+import {
+  InvalidVoiceSampleUrlError,
+  MAX_VOICE_SAMPLE_BYTES,
+  resolveVoiceSampleUrl,
+} from "@/lib/voiceSampleUrl";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -95,25 +103,85 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    const activeSession = await getSession();
     const publicOrigin = await trustedPublicOrigin(req.headers);
-    // Fetch remote sample URLs when provided (same-origin /audio or R2 public).
-    for (const url of body.sampleAudioUrls ?? []) {
+    const normalizedSampleUrls: string[] = [];
+
+    const sampleAudioUrls = Array.isArray(body.sampleAudioUrls) ? body.sampleAudioUrls : [];
+    for (const url of sampleAudioUrls) {
+      let resolved;
       try {
-        const abs = url.startsWith("http")
-          ? url
-          : new URL(url, publicOrigin)
-              .toString();
-        const res = await fetch(abs);
-        if (!res.ok) continue;
+        resolved = resolveVoiceSampleUrl(url, publicOrigin);
+      } catch (err) {
+        if (err instanceof InvalidVoiceSampleUrlError) {
+          return NextResponse.json({ error: err.message }, { status: 400 });
+        }
+        throw err;
+      }
+
+      if (resolved.kind === "audio_id") {
+        const clip = await getAudioWithMeta(resolved.id);
+        if (!clip) {
+          return NextResponse.json({ error: "Sample audio clip not found." }, { status: 404 });
+        }
+        const decision = await evaluateAudioReadAccess({
+          meta: clip.meta,
+          session: activeSession,
+          share: null,
+          getCase: (oId, cId) => getCaseForOrg(oId, cId),
+        });
+        if (!decision.allowed) {
+          return NextResponse.json({ error: "Forbidden sample audio clip." }, { status: 403 });
+        }
+        if (clip.meta.orgId && clip.meta.orgId !== orgId) {
+          return NextResponse.json({ error: "Sample audio belongs to another org." }, { status: 403 });
+        }
+        if (clip.bytes.length > MAX_VOICE_SAMPLE_BYTES) {
+          return NextResponse.json({ error: "Sample audio clip is too large." }, { status: 413 });
+        }
+        samples.push({
+          bytes: clip.bytes,
+          filename: `sample_${samples.length + 1}.bin`,
+          mimeType: clip.mimeType || "audio/mpeg",
+        });
+        normalizedSampleUrls.push(`/api/audio/${resolved.id}`);
+      } else {
+        let res: Response;
+        try {
+          res = await fetch(resolved.url.toString(), {
+            redirect: "error",
+            signal: AbortSignal.timeout(10_000),
+          });
+        } catch {
+          return NextResponse.json({ error: "Failed to fetch sample audio URL." }, { status: 400 });
+        }
+        if (!res.ok) {
+          return NextResponse.json(
+            { error: `Sample audio URL returned HTTP ${res.status}.` },
+            { status: 400 }
+          );
+        }
+        const lenHeader = Number(res.headers.get("content-length") ?? "");
+        if (Number.isFinite(lenHeader) && lenHeader > MAX_VOICE_SAMPLE_BYTES) {
+          return NextResponse.json({ error: "Sample audio clip is too large." }, { status: 413 });
+        }
+        const mime = (res.headers.get("content-type") || "").split(";")[0]?.trim().toLowerCase();
+        if (mime && !mime.startsWith("audio/") && mime !== "application/octet-stream") {
+          return NextResponse.json(
+            { error: "Sample audio URL did not return an audio MIME type." },
+            { status: 400 }
+          );
+        }
         const buf = Buffer.from(await res.arrayBuffer());
-        const mime = res.headers.get("content-type") || "audio/mpeg";
+        if (buf.length > MAX_VOICE_SAMPLE_BYTES) {
+          return NextResponse.json({ error: "Sample audio clip is too large." }, { status: 413 });
+        }
         samples.push({
           bytes: buf,
           filename: `sample_${samples.length + 1}.bin`,
-          mimeType: mime,
+          mimeType: mime || "audio/mpeg",
         });
-      } catch {
-        /* skip bad URL */
+        normalizedSampleUrls.push(resolved.url.toString());
       }
     }
 
@@ -127,7 +195,7 @@ export async function POST(req: NextRequest) {
     const pending: AuthorVoice = {
       provider: "elevenlabs",
       status: "pending",
-      sampleAudioUrls: body.sampleAudioUrls,
+      sampleAudioUrls: normalizedSampleUrls.length > 0 ? normalizedSampleUrls : undefined,
       consentAt: new Date().toISOString(),
     };
     await updateAuthor(orgId, author.id, { voice: pending });

@@ -48,3 +48,21 @@ unrelated upgrade was requested. This is the only new direct dependency.
 GCS HTTP, using synthetic Part-10 files generated from M0 fixtures. No credential
 file was read. Gemini: **live contract not verified**. The single provisional
 bucket env name and the required GCP Admin confirmation are in ENV_SCHEMA.md.
+
+## Phase 0 completion (`feat/radlearn-goal-excellence`)
+
+Following Phase 0 hardening across auth/SSO, Cloud Run deployment defaults,
+storage/SSRF sealing, cross-org marketplace visibility, publish-gate enforcement,
+recording/upload fixes, student tutor/exam wiring, and UI/UX polish:
+
+| Check | Result after Phase 0 |
+| --- | --- |
+| `npx tsc --noEmit` | Exit `0` (0 diagnostics; legacy 279 baseline resolved) |
+| `npx tsc --noEmit -p tsconfig.test.json` | Exit `0` (0 diagnostics) |
+| `npm test` | `1,425 passed`, `0 failed`, `2 skipped` |
+| `npm run build` | Exit `0` (`NEXT_FONT_GOOGLE_MOCKED_RESPONSES` offline font hook / production bundle) |
+
+Live Cloud Run, MongoDB Atlas, Cloud Healthcare DICOMweb, Cloud Storage, Gemini
+`3.8-*`, ElevenLabs, and `.flowrad.ai` Identity Platform contracts remain unverified
+until pre-cutover smoke checks run against the live staging/production services, and
+Railway disconnect must still be confirmed before routing production DNS traffic.

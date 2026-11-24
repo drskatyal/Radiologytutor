@@ -37,6 +37,11 @@ import {
 } from "@/lib/cases";
 import { SIGNUP_INTENT_COOKIE, parseSignupIntent, type PublicSignupRole } from "@/lib/signupIntent";
 import {
+  SESSION_COOKIE as IDENTITY_SESSION_COOKIE,
+  identityCookieOptions,
+  verifyIdentitySession,
+} from "@/lib/identitySession";
+import {
   canAccessOrgResource,
   isPlatformSuperAdmin,
   membershipRank,
@@ -118,7 +123,10 @@ export const auth = betterAuth({
   database: buildDatabase(),
   secret: resolveAuthSecret(),
   baseURL: APP_URL,
-  trustedOrigins: [APP_URL, "http://localhost:3000", "http://127.0.0.1:3000"],
+  trustedOrigins:
+    process.env.NODE_ENV === "production"
+      ? [APP_URL]
+      : [APP_URL, "http://localhost:3000", "http://127.0.0.1:3000"],
   telemetry: { enabled: false },
   emailAndPassword: { enabled: true },
   socialProviders:
@@ -202,6 +210,7 @@ async function domainUserFromAuth(authUser: {
   email: string;
   name?: string | null;
   image?: string | null;
+  emailVerified?: boolean | null;
 }): Promise<User> {
   const existing =
     (await getUserByAuthProviderId(authUser.id)) ?? (await getUserByEmail(authUser.email));
@@ -213,6 +222,7 @@ async function domainUserFromAuth(authUser: {
         name: authUser.name ?? undefined,
         image: authUser.image ?? undefined,
         intent: signupIntentFromRequest(),
+        emailVerified: authUser.emailVerified === true,
       });
     }
     return existing;
@@ -223,6 +233,7 @@ async function domainUserFromAuth(authUser: {
     name: authUser.name ?? undefined,
     image: authUser.image ?? undefined,
     intent: signupIntentFromRequest(),
+    emailVerified: authUser.emailVerified === true,
   });
 }
 
@@ -316,8 +327,100 @@ async function readDemoSession(): Promise<AppSession | null> {
   }
 }
 
+function clearIdentityCookie(res: NextResponse) {
+  const opts = identityCookieOptions();
+  res.cookies.set(IDENTITY_SESSION_COOKIE, "", { ...opts, maxAge: 0 });
+  if (opts.domain) {
+    // Also clear any legacy host-only fv_session cookie.
+    res.cookies.set(IDENTITY_SESSION_COOKIE, "", {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: opts.secure,
+      path: "/",
+      maxAge: 0,
+    });
+  }
+}
+
+export function clearNonIdentityCookies(res: NextResponse) {
+  clearBetterAuthCookies(res);
+  res.cookies.set(DEMO_COOKIE, "", { ...demoCookieOptions(), maxAge: 0 });
+}
+
+export function clearUnifiedSessionCookies(res: NextResponse) {
+  clearIdentityCookie(res);
+  clearNonIdentityCookies(res);
+}
+
+export async function establishIdentitySession(input: {
+  id: string;
+  email: string;
+  name?: string;
+  intent: PublicSignupRole;
+  emailVerified?: boolean;
+}): Promise<SessionUser> {
+  const existing =
+    (await getUserByAuthProviderId(input.id)) ?? (await getUserByEmail(input.email));
+  const domain = existing
+    ? existing.authProviderId !== input.id
+      ? await provisionAuthUser({
+          authProviderId: input.id,
+          email: input.email,
+          name: input.name,
+          intent: input.intent,
+          emailVerified: input.emailVerified,
+        })
+      : existing
+    : await provisionAuthUser({
+        authProviderId: input.id,
+        email: input.email,
+        name: input.name,
+        intent: input.intent,
+        emailVerified: input.emailVerified,
+      });
+  const session = await sessionFromDomainUser(domain);
+  return session.user;
+}
+
+export async function resolvePassiveIdentityDomainUser(identityUser: {
+  id: string;
+  email: string;
+  name?: string;
+}): Promise<User | null> {
+  const existing =
+    (await getUserByAuthProviderId(identityUser.id)) ??
+    (await getUserByEmail(identityUser.email));
+  // Passive cookie verification across *.flowrad.ai must never read request
+  // signup-intent headers/cookies (preventing cross-subdomain role elevation)
+  // and never silently rebind an existing account from another provider or super_admin.
+  if (existing) {
+    if (existing.authProviderId === identityUser.id) return existing;
+    return null;
+  }
+  return provisionAuthUser({
+    authProviderId: identityUser.id,
+    email: identityUser.email,
+    name: identityUser.name,
+    intent: "student",
+  });
+}
+
+async function readIdentitySession(): Promise<AppSession | null> {
+  try {
+    const raw = cookies().get(IDENTITY_SESSION_COOKIE)?.value;
+    const identityUser = verifyIdentitySession(raw);
+    if (!identityUser) return null;
+    const domain = await resolvePassiveIdentityDomainUser(identityUser);
+    return domain ? sessionFromDomainUser(domain) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Current session or null. Safe on RSC / route handlers. */
 export async function getSession(): Promise<AppSession | null> {
+  const unified = await readIdentitySession();
+  if (unified) return unified;
   try {
     const ba = await auth.api.getSession({ headers: headers() });
     if (ba?.user?.email) {
@@ -326,6 +429,7 @@ export async function getSession(): Promise<AppSession | null> {
         email: ba.user.email,
         name: ba.user.name,
         image: ba.user.image,
+        emailVerified: ba.user.emailVerified,
       });
       return sessionFromDomainUser(domain);
     }
@@ -537,14 +641,14 @@ export async function createDemoSessionResponse(
   const session = await sessionFromDomainUser(user);
   const res = NextResponse.json({ user: toClientUser(session.user) });
   res.cookies.set(DEMO_COOKIE, signDemoToken(user.id), demoCookieOptions());
+  clearIdentityCookie(res);
   clearBetterAuthCookies(res);
   return res;
 }
 
 export function clearDemoSessionResponse(): NextResponse {
   const res = NextResponse.json({ ok: true });
-  res.cookies.set(DEMO_COOKIE, "", { ...demoCookieOptions(), maxAge: 0 });
-  clearBetterAuthCookies(res);
+  clearUnifiedSessionCookies(res);
   return res;
 }
 

@@ -26,7 +26,7 @@ const arrayBuffer = (b: Buffer): ArrayBuffer => b.buffer.slice(b.byteOffset, b.b
 
 test("C2 schema uses the agreed names and one provisional bucket; errors expose names only", () => {
   const secrets = Object.entries(ENV_SCHEMA).filter(([,v]) => v.kind === "secret").map(([k]) => k).sort();
-  assert.deepEqual(secrets, ["GEMINI_API_KEY", "BETTER_AUTH_SECRET", "MONGODB_URI", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "ELEVENLABS_API_KEY", "TRUSTED_PROXY_SECRET"].sort());
+  assert.deepEqual(secrets, ["GEMINI_API_KEY", "BETTER_AUTH_SECRET", "SESSION_SECRET", "MONGODB_URI", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "ELEVENLABS_API_KEY", "TRUSTED_PROXY_SECRET"].sort());
   assert.deepEqual(Object.entries(ENV_SCHEMA).filter(([, v]) => "provisional" in v).map(([k]) => k), [PROVISIONAL_GCS_BUCKET_ENV]);
   assert.ok(missingProductionEnv({ BETTER_AUTH_SECRET: "synthetic-private-value" }).includes(PROVISIONAL_GCS_BUCKET_ENV));
   assert.doesNotMatch(JSON.stringify(missingProductionEnv({ BETTER_AUTH_SECRET: "synthetic-private-value" })), /synthetic-private-value/);

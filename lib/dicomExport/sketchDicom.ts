@@ -13,14 +13,15 @@
  * GSPS PIXEL units put 0\0 at the top-left corner of the first pixel, so the
  * exporter adds 0.5 (`indexToScoord`) and the reader subtracts it.
  *
- * Patient / study attributes are copied from a referenced instance (the
- * caller reads one from the archive) so the SR files under the same study.
- * Studies are de-identified at ingest; nothing here invents identifiers.
+ * Patient / study identity tags are always stripped/blanked on export so no PHI
+ * ever rides along in SR or GSPS artifacts; only StudyInstanceUID links the
+ * presentation back to the de-identified study.
  *
  * Pure apart from dcmjs serialisation. No network.
  */
 
 import dcmjs from "dcmjs";
+import { assertNoPhi } from "../phiGuard";
 import {
   fractionToIndex,
   indexToPatient,
@@ -235,16 +236,17 @@ function imageRef(placed: Placed): Dataset {
 
 function patientStudyModules(ctx: SketchExportContext): Dataset {
   return {
-    PatientName: ctx.patientName ?? "",
-    PatientID: ctx.patientID ?? "",
-    PatientBirthDate: ctx.patientBirthDate ?? "",
-    PatientSex: ctx.patientSex ?? "",
+    PatientName: "",
+    PatientID: "",
+    PatientBirthDate: "",
+    PatientSex: "",
     StudyInstanceUID: ctx.studyInstanceUID,
-    StudyDate: ctx.studyDate ?? "",
-    StudyTime: ctx.studyTime ?? "",
-    ReferringPhysicianName: ctx.referringPhysicianName ?? "",
-    StudyID: ctx.studyID ?? "",
-    AccessionNumber: ctx.accessionNumber ?? "",
+    StudyDate: "",
+    StudyTime: "",
+    ReferringPhysicianName: "",
+    StudyID: "",
+    AccessionNumber: "",
+    PatientIdentityRemoved: "YES",
   };
 }
 
@@ -447,7 +449,7 @@ export function buildSketchSrDataset(
         RelationshipType: "HAS OBS CONTEXT",
         ValueType: "PNAME",
         ConceptNameCodeSequence: [CODES.personName],
-        PersonName: ctx.observerName ?? "FlowRad^Teacher",
+        PersonName: ctx.observerName ?? "FlowRad Teacher",
       },
       {
         RelationshipType: "HAS CONCEPT MOD",
@@ -483,6 +485,7 @@ export function buildSketchSrDataset(
       },
     ],
   };
+  assertNoPhi(dataset);
   return { dataset, written: placed.map((p) => p.item.id), skipped, trackingUids };
 }
 
@@ -602,7 +605,7 @@ export function buildSketchGspsDataset(
     InstanceNumber: 1,
     ContentLabel: GSPS_LAYER,
     ContentDescription: "Teacher sketch and finding markers",
-    ContentCreatorName: ctx.observerName ?? "FlowRad^Teacher",
+    ContentCreatorName: ctx.observerName ?? "FlowRad Teacher",
     PresentationCreationDate: dicomDate(now),
     PresentationCreationTime: dicomTime(now),
     ReferencedSeriesSequence: [...bySeries.entries()]
@@ -631,6 +634,7 @@ export function buildSketchGspsDataset(
     GraphicAnnotationSequence: annotations,
     PresentationLUTShape: "IDENTITY",
   };
+  assertNoPhi(dataset);
   return { dataset, written: placed.map((p) => p.item.id), skipped };
 }
 

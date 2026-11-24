@@ -1,9 +1,8 @@
-# Free viewer against the LIVE deployment: opens /viewer on production,
-# drops a synthetic CT (no patient data) and checks the first image is drawn
-# and every JS chunk production serves is complete. Runs after a push to the
-# integration branch (Railway auto-deploys it: waits for /api/version to
-# report the pushed commit, or a later one containing it), on demand, and from
-# the chunk-recovery branch.
+# Free viewer against the LIVE deployment: checks /api/healthz, opens /viewer
+# on production, drops a synthetic CT (no patient data) and checks the first
+# image is drawn and every JS chunk production serves is complete. Runs after
+# Cloud Run deployments (waiting for /api/version to report the expected commit
+# when requested), or on demand via workflow_dispatch.
 name: prod-smoke
 
 # Runs only when started by hand (Actions → this workflow → Run workflow):
@@ -29,17 +28,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      PROD_URL: https://radiologytutor-production.up.railway.app
+      PROD_URL: https://learn.flowrad.ai
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: npm ci
+      - name: Check Cloud Run liveness (/api/healthz)
+        run: |
+          curl -fsS --max-time 15 "${PROD_URL}/api/healthz" | grep -q '"status":"ok"'
       - name: Synthetic CT and JPEG 2000 MR (no patient data)
         run: |
           pip install pydicom numpy pylibjpeg pylibjpeg-openjpeg
@@ -52,7 +54,7 @@ jobs:
           PROD_SMOKE_BROWSER: ${{ matrix.browser }}
         run: |
           EXPECT=""
-          if [ "${{ github.ref_name }}" = "claude/epic-noether-3nvcbf" ]; then EXPECT="--expect-commit ${GITHUB_SHA::7} --wait-deploy-s 1200"; fi
+          if [ "${{ github.ref_name }}" = "feat/radlearn-goal-excellence" ] || [ "${{ github.ref_name }}" = "claude/epic-noether-3nvcbf" ]; then EXPECT="--expect-commit ${GITHUB_SHA::7} --wait-deploy-s 1200"; fi
           if [ -n "${{ inputs.expect_commit }}" ]; then EXPECT="--expect-commit ${{ inputs.expect_commit }} --wait-deploy-s 1200"; fi
           node scripts/prod-smoke.mjs "$PROD_URL" "$RUNNER_TEMP/test-ct" $EXPECT
           # Compressed: the codec loads in the decode workers.

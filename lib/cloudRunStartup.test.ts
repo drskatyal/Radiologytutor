@@ -67,6 +67,49 @@ test("B OAuth fields are required together; localhost origins remain usable for 
   assert.doesNotThrow(() => validateProductionEnv({ ...validEnv(), BETTER_AUTH_URL: "http://127.0.0.1:3102" }));
 });
 
+test("B unified Identity Platform SSO fields validate together and require SESSION_SECRET", () => {
+  for (const name of ["IDENTITY_API_KEY", "IDENTITY_PROJECT_ID"]) {
+    assert.throws(
+      () => validateProductionEnv({ ...validEnv(), [name]: "synthetic-id", SESSION_SECRET: "synthetic-session-secret" }),
+      error =>
+        error instanceof ProductionEnvError &&
+        error.missing.includes(name === "IDENTITY_API_KEY" ? "IDENTITY_PROJECT_ID" : "IDENTITY_API_KEY")
+    );
+  }
+  assert.throws(
+    () =>
+      validateProductionEnv({
+        ...validEnv(),
+        IDENTITY_API_KEY: "AIzaSyntheticKey",
+        IDENTITY_PROJECT_ID: "radlearn-app",
+      }),
+    error => error instanceof ProductionEnvError && error.missing.includes("SESSION_SECRET")
+  );
+  assert.doesNotThrow(() =>
+    validateProductionEnv({
+      ...validEnv(),
+      IDENTITY_API_KEY: "AIzaSyntheticKey",
+      IDENTITY_PROJECT_ID: "radlearn-app",
+      IDENTITY_AUTH_DOMAIN: "radlearn-app.firebaseapp.com",
+      SESSION_COOKIE_DOMAIN: ".flowrad.ai",
+      SESSION_SECRET: "synthetic-session-secret",
+      DICOM_CDN_BUILD: "off",
+    })
+  );
+  for (const [name, bad] of [
+    ["IDENTITY_PROJECT_ID", "bad/project"],
+    ["IDENTITY_AUTH_DOMAIN", "https://bad.example"],
+    ["SESSION_COOKIE_DOMAIN", "https://.flowrad.ai"],
+    ["DICOM_CDN_BUILD", "always"],
+  ] as const) {
+    assert.throws(
+      () => validateProductionEnv({ ...validEnv(), [name]: bad }),
+      error => error instanceof ProductionEnvError && error.invalid.includes(name),
+      `${name} should fail validation for ${bad}`
+    );
+  }
+});
+
 test("B compiled production preload exits before server code, hides values and honors PORT", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "radlearn-runtime-"));
   try {

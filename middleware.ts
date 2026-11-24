@@ -25,6 +25,7 @@
 
 import { NextResponse, type NextRequest } from "next/server";
 import { shareCookieOptions, tokenFromSharePath, SHARE_COOKIE } from "@/lib/caseShare";
+import { callerKey, normalizeBudgetPath } from "@/lib/edgeRateLimit";
 import { learnViewerRedirect, viewerHostRedirect } from "@/lib/viewerHostRedirect";
 import { trustedPublicOrigin } from "@/lib/trustedHost";
 
@@ -47,7 +48,12 @@ export const config = {
     "/api/audio",
     "/api/voice/realtime",
     "/api/voice/search",
+    "/api/studio/voice",
+    "/api/exam/sessions/:id/speech",
+    "/api/exam/sessions/:id/transcribe",
+    "/api/cases/:caseId/capture-sessions/:sessionId/extract",
     "/api/auth/demo",
+    "/api/auth/session",
     "/api/upload",
   ],
 };
@@ -87,8 +93,18 @@ const BUDGETS: Record<string, Budget> = {
   "/api/voice/realtime": { limit: 10, windowMs: MINUTE, maxBodyBytes: 4 * 1024 },
   // Live web_search tool. Short text in, a grounded answer out.
   "/api/voice/search": { limit: 20, windowMs: MINUTE, maxBodyBytes: 8 * 1024 },
+  // Voice cloning (ElevenLabs) + exam voice & capture extraction AI routes.
+  "/api/studio/voice": { limit: 20, windowMs: MINUTE, maxBodyBytes: 24 * MB },
+  "/api/exam/sessions/:id/speech": { limit: 20, windowMs: MINUTE, maxBodyBytes: 12 * MB },
+  "/api/exam/sessions/:id/transcribe": { limit: 20, windowMs: MINUTE, maxBodyBytes: 12 * MB },
+  "/api/cases/:caseId/capture-sessions/:sessionId/extract": {
+    limit: 10,
+    windowMs: MINUTE,
+    maxBodyBytes: 48 * MB,
+  },
   // Credential-adjacent: keep the attempt rate low.
   "/api/auth/demo": { limit: 10, windowMs: 5 * MINUTE, maxBodyBytes: 4 * 1024 },
+  "/api/auth/session": { limit: 20, windowMs: 5 * MINUTE, maxBodyBytes: 16 * 1024 },
   // Teaching-study upload: hundreds of files, quickly. Body size is a sanity
   // cap only — this route is not rate limited.
   "/api/upload": { windowMs: 5 * MINUTE, maxBodyBytes: 512 * MB },
@@ -111,23 +127,8 @@ function sweep(now: number): void {
   }
 }
 
-/**
- * Best-effort caller identity. The session cookie is stable per signed-in user;
- * otherwise fall back to the forwarded client IP. Neither is spoof-proof, which
- * is why this is a cost guardrail and not an authorization boundary.
- */
-function callerKey(req: NextRequest): string {
-  const cookie =
-    req.cookies.get("flowrad_demo")?.value ??
-    req.cookies.get("better-auth.session_token")?.value ??
-    req.cookies.get("__Secure-better-auth.session_token")?.value;
-  if (cookie) return `s:${cookie.slice(0, 48)}`;
-  const fwd = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return `ip:${fwd || req.headers.get("x-real-ip") || "unknown"}`;
-}
-
-function budgetFor(pathname: string): Budget {
-  return BUDGETS[pathname] ?? DEFAULT_BUDGET;
+function budgetFor(normalizedPath: string): Budget {
+  return BUDGETS[normalizedPath] ?? DEFAULT_BUDGET;
 }
 
 export async function middleware(req: NextRequest) {
@@ -164,7 +165,8 @@ export async function middleware(req: NextRequest) {
   }
   if (pathname.startsWith("/s/")) return NextResponse.next();
 
-  const budget = budgetFor(pathname);
+  const normalizedPath = normalizeBudgetPath(pathname);
+  const budget = budgetFor(normalizedPath);
 
   // 1. Body-size cap — reject before the handler reads (and before we pay to
   //    forward it upstream). A missing Content-Length is let through; the
@@ -185,7 +187,7 @@ export async function middleware(req: NextRequest) {
 
   const now = Date.now();
   sweep(now);
-  const key = `${pathname} ${callerKey(req)}`;
+  const key = `${normalizedPath} ${await callerKey(req)}`;
   const existing = windows.get(key);
   const win =
     existing && existing.resetAt > now

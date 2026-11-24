@@ -18,8 +18,12 @@ locals {
     GEMINI_TIMEOUT_MS      = "45000"
     VOICE_LATENCY_BUDGET_MS = "1200"
     ELEVENLABS_TTS_MODEL   = "eleven_multilingual_v2"
-    FRAME_CACHE_WAIT_MS    = "25"
-    DEMO_AUTH_ENABLED      = "0"
+    FRAME_CACHE_WAIT_MS     = "25"
+    DEMO_AUTH_ENABLED       = "0"
+    DEMO_AUTH_MAX_ROLE      = "student"
+    GCS_OBJECT_BUCKET       = var.gcs_object_bucket
+    DICOM_CDN_BUILD         = "off"
+    SESSION_COOKIE_DOMAIN   = var.session_cookie_domain
   }
 }
 
@@ -91,6 +95,18 @@ resource "google_cloud_run_v2_service" "app" {
         }
       }
 
+      dynamic "env" {
+        for_each = merge(
+          var.identity_api_key == "" ? {} : { IDENTITY_API_KEY = var.identity_api_key },
+          var.identity_project_id == "" ? {} : { IDENTITY_PROJECT_ID = var.identity_project_id },
+          var.identity_auth_domain == "" ? {} : { IDENTITY_AUTH_DOMAIN = var.identity_auth_domain },
+        )
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
       # Shared private object bucket env is administered separately pending
       # GCP Admin confirmation of the provisional name in ENV_SCHEMA.md.
       # No R2 endpoint, bucket alias or HMAC credentials are required.
@@ -117,12 +133,17 @@ resource "google_cloud_run_v2_service" "app" {
       # Env name → existing Secret Manager id. TRUSTED_PROXY_SECRET is already
       # stored as radlearn-trusted-proxy-secret; do not provision a second secret.
       dynamic "env" {
-        for_each = {
-          GEMINI_API_KEY       = "GEMINI_API_KEY"
-          BETTER_AUTH_SECRET   = "BETTER_AUTH_SECRET"
-          MONGODB_URI          = "MONGODB_URI"
-          TRUSTED_PROXY_SECRET = "radlearn-trusted-proxy-secret"
-        }
+        for_each = merge(
+          {
+            GEMINI_API_KEY       = "GEMINI_API_KEY"
+            BETTER_AUTH_SECRET   = "BETTER_AUTH_SECRET"
+            MONGODB_URI          = "MONGODB_URI"
+            TRUSTED_PROXY_SECRET = "radlearn-trusted-proxy-secret"
+          },
+          var.attach_session_secret || var.identity_project_id != "" ? {
+            SESSION_SECRET = "flowrad-viewer-session-secret"
+          } : {}
+        )
         content {
           name = env.key
           value_source {

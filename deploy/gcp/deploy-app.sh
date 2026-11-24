@@ -91,21 +91,30 @@ ENV_VARS+=",GEMINI_TIMEOUT_MS=$(env_get GEMINI_TIMEOUT_MS 45000)"
 ENV_VARS+=",VOICE_LATENCY_BUDGET_MS=$(env_get VOICE_LATENCY_BUDGET_MS 1200)"
 ENV_VARS+=",ELEVENLABS_TTS_MODEL=$(env_get ELEVENLABS_TTS_MODEL eleven_multilingual_v2)"
 ENV_VARS+=",FRAME_CACHE_WAIT_MS=$(env_get FRAME_CACHE_WAIT_MS 25)"
-ENV_VARS+=",DEMO_AUTH_ENABLED=$(env_get DEMO_AUTH_ENABLED 1)"
-ENV_VARS+=",DEMO_AUTH_MAX_ROLE=$(env_get DEMO_AUTH_MAX_ROLE author)"
+ENV_VARS+=",DEMO_AUTH_ENABLED=$(env_get DEMO_AUTH_ENABLED 0)"
+ENV_VARS+=",DEMO_AUTH_MAX_ROLE=$(env_get DEMO_AUTH_MAX_ROLE student)"
+ENV_VARS+=",GCS_OBJECT_BUCKET=$(env_get GCS_OBJECT_BUCKET radlearn-app-case-media)"
+ENV_VARS+=",DICOM_CDN_BUILD=$(env_get DICOM_CDN_BUILD off)"
+ENV_VARS+=",SESSION_COOKIE_DOMAIN=$(env_get SESSION_COOKIE_DOMAIN .flowrad.ai)"
 PUBLIC_URL=$(env_get BETTER_AUTH_URL "")
 if [[ -z "${PUBLIC_URL}" ]]; then
   echo "Missing required variable: BETTER_AUTH_URL. Configure the public origin before first boot (docs/radlearn/ENV_SCHEMA.md)." >&2
   exit 1
 fi
 ENV_VARS+=",BETTER_AUTH_URL=${PUBLIC_URL}"
+
+IDENTITY_API_KEY_VAL=$(env_get IDENTITY_API_KEY "")
+IDENTITY_PROJECT_ID_VAL=$(env_get IDENTITY_PROJECT_ID "")
+IDENTITY_AUTH_DOMAIN_VAL=$(env_get IDENTITY_AUTH_DOMAIN "")
+[[ -n "${IDENTITY_API_KEY_VAL}" ]] && ENV_VARS+=",IDENTITY_API_KEY=${IDENTITY_API_KEY_VAL}"
+[[ -n "${IDENTITY_PROJECT_ID_VAL}" ]] && ENV_VARS+=",IDENTITY_PROJECT_ID=${IDENTITY_PROJECT_ID_VAL}"
+[[ -n "${IDENTITY_AUTH_DOMAIN_VAL}" ]] && ENV_VARS+=",IDENTITY_AUTH_DOMAIN=${IDENTITY_AUTH_DOMAIN_VAL}"
 # Private object bucket configuration is administered separately; see ENV_SCHEMA.md.
 # No R2/HMAC variables are needed by Cloud Run. Unmentioned env is preserved.
 
 # Converted-DICOM delivery (docs/DICOM_CDN_REPORT.md). Off unless the bucket is set.
 if [[ -n "${DICOM_CDN_BUCKET:-}" ]]; then
   ENV_VARS+=",DICOM_CDN_BUCKET=${DICOM_CDN_BUCKET}"
-  ENV_VARS+=",DICOM_CDN_BUILD=$(env_get DICOM_CDN_BUILD auto)"
   if [[ -n "${DICOM_CDN_URL:-}" ]]; then
     ENV_VARS+=",DICOM_CDN_URL=${DICOM_CDN_URL}"
     ENV_VARS+=",DICOM_CDN_KEY_NAME=$(env_get DICOM_CDN_KEY_NAME radlearn-dicom-1)"
@@ -116,6 +125,13 @@ SECRETS="GEMINI_API_KEY=GEMINI_API_KEY:latest"
 SECRETS+=",BETTER_AUTH_SECRET=BETTER_AUTH_SECRET:latest"
 SECRETS+=",MONGODB_URI=MONGODB_URI:latest"
 SECRETS+=",TRUSTED_PROXY_SECRET=${PROXY_SECRET_ID}:latest"
+SESSION_SECRET_ID=flowrad-viewer-session-secret
+if gcloud secrets versions describe latest --secret="${SESSION_SECRET_ID}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
+  SECRETS+=",SESSION_SECRET=${SESSION_SECRET_ID}:latest"
+elif [[ -n "${IDENTITY_API_KEY_VAL}" || -n "${IDENTITY_PROJECT_ID_VAL}" ]]; then
+  echo "Missing secret version: ${SESSION_SECRET_ID}. Required for SESSION_SECRET when IDENTITY_* SSO is enabled." >&2
+  exit 1
+fi
 for name in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET ELEVENLABS_API_KEY DICOM_CDN_KEY; do
   if gcloud secrets versions describe latest --secret="${name}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
     SECRETS+=",${name}=${name}:latest"
