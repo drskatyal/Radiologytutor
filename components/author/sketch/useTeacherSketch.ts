@@ -36,6 +36,11 @@ export interface ReplayedItem {
   bornAt: number;
 }
 
+export interface SketchMarkerBridge {
+  onMarker?: (x: number, y: number) => void;
+  captureImagePoint?: (x: number, y: number) => unknown | null;
+}
+
 export interface UseTeacherSketch {
   tool: TeacherSketchTool;
   setTool: (tool: TeacherSketchTool) => void;
@@ -53,7 +58,12 @@ export interface UseTeacherSketch {
   redo: () => void;
   clearAll: () => void;
   /** Drop a numbered marker at an image fraction on the frame's image. */
-  dropMarker: (frame: SketchFrame, xPct: number, yPct: number) => TeacherSketchItem | null;
+  dropMarker: (
+    frame: SketchFrame,
+    xPct: number,
+    yPct: number,
+    bridge?: SketchMarkerBridge
+  ) => TeacherSketchItem | null;
   setLabel: (id: string, text: string) => void;
   closeLabel: () => void;
   /** Replay sink: fold one op from the recorded timeline. */
@@ -90,8 +100,10 @@ function writeStore(key: string, items: TeacherSketchItem[]) {
 export function useTeacherSketch(opts: {
   caseId: string;
   onEvent: (e: ViewerEvent) => void;
+  onMarker?: (x: number, y: number) => void;
+  captureImagePoint?: (x: number, y: number) => unknown | null;
 }): UseTeacherSketch {
-  const { caseId, onEvent } = opts;
+  const { caseId, onEvent, onMarker, captureImagePoint } = opts;
   const storeKey = `${STORE_PREFIX}${caseId}`;
   const [history, setHistory] = useState<SketchHistory>(EMPTY_HISTORY);
   const historyRef = useRef(history);
@@ -101,6 +113,10 @@ export function useTeacherSketch(opts: {
   const [replayed, setReplayed] = useState<ReplayedItem[] | null>(null);
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
+  const onMarkerRef = useRef(onMarker);
+  onMarkerRef.current = onMarker;
+  const captureImagePointRef = useRef(captureImagePoint);
+  captureImagePointRef.current = captureImagePoint;
   const seq = useRef(0);
 
   // Restore after a reload.
@@ -143,7 +159,7 @@ export function useTeacherSketch(opts: {
   }, [commit]);
 
   const dropMarker = useCallback(
-    (frame: SketchFrame, xPct: number, yPct: number) => {
+    (frame: SketchFrame, xPct: number, yPct: number, bridge?: SketchMarkerBridge) => {
       if (replayed) return null;
       if (xPct < 0 || xPct > 1 || yPct < 0 || yPct > 1) return null;
       const number = nextMarkerNumber(historyRef.current.items);
@@ -157,6 +173,19 @@ export function useTeacherSketch(opts: {
       };
       commit({ op: "add", item });
       setLabellingId(item.id);
+      const emitMarker = bridge?.onMarker ?? onMarkerRef.current;
+      const capturePoint = bridge?.captureImagePoint ?? captureImagePointRef.current;
+      const pt = frame.project(xPct, yPct);
+      if (pt && frame.width >= 1 && frame.height >= 1) {
+        const rawX = pt.x / frame.width;
+        const rawY = pt.y / frame.height;
+        if (rawX >= -0.005 && rawX <= 1.005 && rawY >= -0.005 && rawY <= 1.005) {
+          const normX = Math.min(1, Math.max(0, rawX));
+          const normY = Math.min(1, Math.max(0, rawY));
+          capturePoint?.(normX, normY);
+          emitMarker?.(normX, normY);
+        }
+      }
       return item;
     },
     [commit, newId, replayed]

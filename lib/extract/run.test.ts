@@ -182,6 +182,30 @@ test("M6 re-extraction snapshots expected versions before model I/O and never ov
   } finally { if (oldModel === undefined) delete process.env.GEMINI_MODEL; else process.env.GEMINI_MODEL = oldModel; }
 });
 
+test("M6 startExtraction returns running immediately (202) and finishes extraction asynchronously", async () => {
+  const { run } = await setup("async-start");
+  let release!: () => void, entered!: () => void;
+  const gate = new Promise<void>(r => { release = r; }), started = new Promise<void>(r => { entered = r; });
+  const initial = await run.startExtraction(org, "async-start", sessionId, user, {}, {
+    generate: async o => { entered(); await gate; return model(proposals())(o); },
+  });
+  assert.equal(initial.status, "running");
+  await started;
+  const pollRunning = await run.getExtraction(org, "async-start", sessionId, initial.id);
+  assert.equal(pollRunning?.status, "running");
+  release();
+  for (let i = 0; i < 50; i++) {
+    const done = await run.getExtraction(org, "async-start", sessionId, initial.id);
+    if (done?.status !== "running") {
+      assert.equal(done?.status, "ready");
+      assert.equal(done?.drafts.length, 2);
+      return;
+    }
+    await new Promise(r => setTimeout(r, 10));
+  }
+  assert.fail("Timed out waiting for async startExtraction completion");
+});
+
 test("M6 large retained video uses the mocked Files API while preserving reviewed bytes and frozen model", async () => {
   const bytes = Buffer.alloc(13 * 1024 * 1024, 0x53);
   const { run } = await setup("large-media", 2, true, bytes); let uploads = 0;

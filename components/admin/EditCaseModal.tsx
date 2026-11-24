@@ -1,13 +1,12 @@
 "use client";
 
-// Edit a case's metadata (title/modality/specialty/status) and its study links.
+// Edit a case's clinical stem, diagnosis/pedagogy metadata, status, and study links.
 // Study links drive the patient chronology: each linked study has a role
 // (current/prior/comparison) and an order so a case can compare prior vs current.
 // Studies are shown chronologically (oldest first) from the patient's timeline.
 
 import { useEffect, useState } from "react";
 import {
-  Badge,
   Button,
   cn,
   Field,
@@ -17,25 +16,81 @@ import {
   Spinner,
   useToast,
 } from "@/components/ui";
-import { fetchCaseDetail, updateCase } from "./api";
-import { formatStudyDate } from "./format";
-import { difficultyLabel } from "@/lib/taxonomy";
 import {
-  BODY_SYSTEMS,
-  DIFFICULTIES,
-  MODALITIES,
-  SPECIALTIES,
+  CaseDetailsForm,
+  EMPTY_CASE_DETAILS,
+  validateCaseDetails,
+  type CaseDetailsValue,
+} from "@/components/cases/CaseDetailsForm";
+import { fetchCaseDetail, updateCase, type UpdateCaseInput } from "./api";
+import { formatStudyDate } from "./format";
+import {
   STUDY_ROLES,
   type Author,
-  type BodySystem,
   type Case,
   type CaseStatus,
   type CaseStudyRef,
-  type Difficulty,
   type Patient,
+  type PatientSex,
   type Study,
   type StudyRole,
+  type TargetLevel,
 } from "./types";
+
+/** Populate the shared CaseDetailsForm value from a loaded Case document. */
+export function caseToDetailsValue(c: Case): CaseDetailsValue {
+  return {
+    title: c.title,
+    modality: c.modality || "CT",
+    specialty: c.specialty ?? "",
+    difficulty: c.difficulty ?? "",
+    system: c.system ?? "",
+    tags: [...(c.tags ?? [])],
+    authorId: c.authorId ?? "",
+    clinicalHistory: c.clinicalHistory ?? "",
+    patientAge: c.patientAge ?? "",
+    patientSex: c.patientSex ?? "",
+    technique: c.technique ?? "",
+    primaryDiagnosis: c.primaryDiagnosis ?? "",
+    differentials: [...(c.differentials ?? [])],
+    targetLevel: c.targetLevel ?? "",
+    learningObjectives: [...(c.learningObjectives ?? [])],
+    discussion: c.discussion ?? "",
+    references: [...(c.references ?? [])],
+  };
+}
+
+/**
+ * Build the PATCH /api/admin/cases/[caseId] payload including clinical metadata
+ * fields so blanked strings/arrays clear stale values on save (`pickPresentDetails`).
+ */
+export function buildEditCasePatch(
+  details: CaseDetailsValue,
+  status: CaseStatus,
+  studyRefs: CaseStudyRef[]
+): UpdateCaseInput {
+  return {
+    title: details.title.trim(),
+    modality: details.modality,
+    specialty: details.specialty || null,
+    status,
+    studyRefs,
+    difficulty: details.difficulty || null,
+    system: details.system || null,
+    tags: details.tags.map((t) => t.trim()).filter(Boolean),
+    authorId: details.authorId || null,
+    clinicalHistory: details.clinicalHistory.trim(),
+    patientAge: details.patientAge.trim(),
+    patientSex: (details.patientSex || "") as unknown as PatientSex,
+    technique: details.technique.trim(),
+    primaryDiagnosis: details.primaryDiagnosis.trim(),
+    differentials: details.differentials.map((d) => d.trim()).filter(Boolean),
+    targetLevel: (details.targetLevel || "") as unknown as TargetLevel,
+    learningObjectives: details.learningObjectives.map((l) => l.trim()).filter(Boolean),
+    discussion: details.discussion.trim(),
+    references: details.references.map((r) => r.trim()).filter(Boolean),
+  };
+}
 
 /** A study from the patient timeline + whether/how the case links it. */
 interface LinkRow {
@@ -61,16 +116,11 @@ export function EditCaseModal({
   const { toast } = useToast();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [title, setTitle] = useState("");
-  const [modality, setModality] = useState("CT");
-  const [specialty, setSpecialty] = useState("");
+  const [details, setDetails] = useState<CaseDetailsValue>(EMPTY_CASE_DETAILS);
   const [status, setStatus] = useState<CaseStatus>("draft");
-  const [difficulty, setDifficulty] = useState<Difficulty | "">("");
-  const [system, setSystem] = useState<BodySystem | "">("");
-  const [tags, setTags] = useState("");
-  const [authorId, setAuthorId] = useState("");
   const [patient, setPatient] = useState<Patient | null>(null);
   const [links, setLinks] = useState<LinkRow[]>([]);
 
@@ -78,18 +128,13 @@ export function EditCaseModal({
     if (!caseId) return;
     let active = true;
     setLoading(true);
+    setSubmitAttempted(false);
     setError(null);
     fetchCaseDetail(caseId)
       .then(({ case: c, patient, studies }) => {
         if (!active) return;
-        setTitle(c.title);
-        setModality(c.modality || "CT");
-        setSpecialty(c.specialty ?? "");
+        setDetails(caseToDetailsValue(c));
         setStatus(c.status);
-        setDifficulty(c.difficulty ?? "");
-        setSystem(c.system ?? "");
-        setTags((c.tags ?? []).join(", "));
-        setAuthorId(c.authorId ?? "");
         setPatient(patient);
         const refByUid = new Map<string, CaseStudyRef>(
           (c.studyRefs ?? []).map((r) => [r.studyInstanceUID, r])
@@ -122,8 +167,10 @@ export function EditCaseModal({
 
   async function save() {
     if (!caseId || saving) return;
-    if (!title.trim()) {
-      toast({ title: "Title is required", variant: "danger" });
+    setSubmitAttempted(true);
+    const errors = validateCaseDetails(details);
+    if (errors.title) {
+      toast({ title: errors.title, variant: "danger" });
       return;
     }
     setSaving(true);
@@ -138,20 +185,7 @@ export function EditCaseModal({
           role: l.role,
           order: i,
         }));
-      const updated = await updateCase(caseId, {
-        title: title.trim(),
-        modality,
-        specialty: specialty || null,
-        status,
-        studyRefs,
-        difficulty: difficulty || null,
-        system: system || null,
-        tags: tags
-          .split(",")
-          .map((t) => t.trim())
-          .filter(Boolean),
-        authorId: authorId || null,
-      });
+      const updated = await updateCase(caseId, buildEditCasePatch(details, status, studyRefs));
       toast({ title: "Case updated", variant: "success" });
       onSaved(updated);
     } catch (e) {
@@ -160,6 +194,7 @@ export function EditCaseModal({
         description: (e as Error).message,
         variant: "danger",
       });
+    } finally {
       setSaving(false);
     }
   }
@@ -170,7 +205,7 @@ export function EditCaseModal({
       onClose={() => !saving && onClose()}
       size="xl"
       title="Edit case"
-      description="Update metadata and the studies this case teaches from."
+      description="Update clinical stem, diagnosis, pedagogy, status, and linked studies."
       footer={
         <>
           <Button variant="ghost" onClick={onClose} disabled={saving}>
@@ -192,37 +227,16 @@ export function EditCaseModal({
           {error}
         </div>
       ) : (
-        <div className="flex max-h-[65vh] flex-col gap-5 overflow-y-auto pr-1">
-          <Field label="Title" required>
-            {(p) => (
-              <Input {...p} value={title} onChange={(e) => setTitle(e.target.value)} />
-            )}
-          </Field>
-          <div className="grid gap-4 sm:grid-cols-3">
-            <Field label="Modality">
-              {(p) => (
-                <Select {...p} value={modality} onChange={(e) => setModality(e.target.value)}>
-                  {MODALITIES.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </Select>
-              )}
-            </Field>
-            <Field label="Specialty">
-              {(p) => (
-                <Select {...p} value={specialty} onChange={(e) => setSpecialty(e.target.value)}>
-                  <option value="">Unspecified</option>
-                  {SPECIALTIES.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </Select>
-              )}
-            </Field>
-            <Field label="Status">
+        <div className="flex max-h-[68vh] flex-col gap-6 overflow-y-auto pr-1">
+          <CaseDetailsForm
+            value={details}
+            onChange={(patch) => setDetails((d) => ({ ...d, ...patch }))}
+            authors={authors}
+            showTitleError={submitAttempted}
+          />
+
+          <div className="border-t border-subtle pt-4">
+            <Field label="Publish status">
               {(p) => (
                 <Select
                   {...p}
@@ -235,68 +249,6 @@ export function EditCaseModal({
               )}
             </Field>
           </div>
-
-          <div className="grid gap-4 sm:grid-cols-3">
-            <Field label="Difficulty">
-              {(p) => (
-                <Select
-                  {...p}
-                  value={difficulty}
-                  onChange={(e) => setDifficulty(e.target.value as Difficulty | "")}
-                >
-                  <option value="">Unspecified</option>
-                  {DIFFICULTIES.map((d) => (
-                    <option key={d} value={d}>
-                      {difficultyLabel(d)}
-                    </option>
-                  ))}
-                </Select>
-              )}
-            </Field>
-            <Field label="System">
-              {(p) => (
-                <Select
-                  {...p}
-                  value={system}
-                  onChange={(e) => setSystem(e.target.value as BodySystem | "")}
-                >
-                  <option value="">Unspecified</option>
-                  {BODY_SYSTEMS.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </Select>
-              )}
-            </Field>
-            <Field label="Author">
-              {(p) => (
-                <Select
-                  {...p}
-                  value={authorId}
-                  onChange={(e) => setAuthorId(e.target.value)}
-                >
-                  <option value="">Unattributed</option>
-                  {authors.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </Select>
-              )}
-            </Field>
-          </div>
-
-          <Field label="Tags" hint="Comma-separated, e.g. fracture, PE, incidentaloma.">
-            {(p) => (
-              <Input
-                {...p}
-                value={tags}
-                onChange={(e) => setTags(e.target.value)}
-                placeholder="fracture, comparison, follow-up"
-              />
-            )}
-          </Field>
 
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">

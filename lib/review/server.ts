@@ -5,7 +5,7 @@ import { assertNoPhi, assertReviewedMedia } from "../phiGuard";
 import { geometryFromDicom, pixelToPatient } from "../anchors/geometry";
 import { validSnapshot, type ImagePointEvidence } from "../journal/viewer";
 import { reviewSnapshot, type CaseReview, type FindingReviewState } from "./model";
-import type { Case, Finding, FindingAnchorSnapshot, SeriesInventory } from "../types";
+import type { Case, Finding, FindingAnchorSnapshot, FindingMeasurement, RecordedTrack, SeriesInventory } from "../types";
 const identity = (f: Finding): FindingAnchorSnapshot | undefined => f.anchor ?? (f.studyInstanceUID && f.seriesInstanceUID && f.sopInstanceUID && f.frameNumber ? { studyUID: f.studyInstanceUID, seriesUID: f.seriesInstanceUID, sopUID: f.sopInstanceUID, frame: f.frameNumber, view: {} } : undefined);
 const keyOf = (a: FindingAnchorSnapshot) => `${a.studyUID}/${a.seriesUID}`;
 export function findingReview(data: Case, f: Finding, inventory?: SeriesInventory): FindingReviewState {
@@ -59,6 +59,62 @@ export interface ReviewEdit {
   rebind?: ImagePointEvidence;
   resolveExtraction?: { reason: string };
 }
+function compatibleAnnotations(
+  annotations: unknown[] | undefined,
+  s: { studyUID: string; seriesUID: string; sopUID: string; frame: number }
+): unknown[] {
+  if (!Array.isArray(annotations)) return [];
+  return annotations.filter(raw => {
+    if (!raw || typeof raw !== "object") return false;
+    const row = raw as Record<string, unknown>;
+    const r = row.resolvedAnchor as Finding["resolvedAnchor"] | undefined;
+    if (r) {
+      return r.anchorStatus === "resolved" && !!r.snapshot && validSnapshot(r.snapshot) &&
+        r.snapshot.studyUID === s.studyUID && r.snapshot.seriesUID === s.seriesUID &&
+        r.snapshot.sopUID === s.sopUID && r.snapshot.frame === s.frame;
+    }
+    return row.studyUID === s.studyUID && row.seriesUID === s.seriesUID &&
+      row.sopUID === s.sopUID && (row.frame === undefined ? 1 : row.frame) === s.frame;
+  });
+}
+
+function compatibleMeasurements(
+  measurements: FindingMeasurement[] | undefined,
+  f: Finding,
+  s: { studyUID: string; seriesUID: string; sopUID: string; frame: number }
+): FindingMeasurement[] {
+  if (!Array.isArray(measurements)) return [];
+  return measurements.filter(m => {
+    if (!m || typeof m !== "object") return false;
+    if (m.resolvedAnchor) {
+      const r = m.resolvedAnchor;
+      return r.anchorStatus === "resolved" && !!r.snapshot && validSnapshot(r.snapshot) &&
+        r.snapshot.studyUID === s.studyUID && r.snapshot.seriesUID === s.seriesUID &&
+        r.snapshot.sopUID === s.sopUID && r.snapshot.frame === s.frame;
+    }
+    return (!f.studyInstanceUID || f.studyInstanceUID === s.studyUID) &&
+      (!f.seriesInstanceUID || f.seriesInstanceUID === s.seriesUID) &&
+      m.sopInstanceUID === s.sopUID && (m.frameNumber ?? 1) === s.frame;
+  });
+}
+
+function compatibleTrack(
+  track: RecordedTrack | undefined,
+  f: Finding,
+  s: { studyUID: string; seriesUID: string }
+): RecordedTrack | undefined {
+  if (!track) return undefined;
+  const snapshots = [track.start?.snapshot, ...(track.journal?.map(e => e.snapshot) ?? [])].filter((snap): snap is NonNullable<typeof snap> => !!snap);
+  if (snapshots.length > 0) {
+    return snapshots.some(snap => snap.studyUID === s.studyUID && snap.seriesUID === s.seriesUID) ? track : undefined;
+  }
+  const trackSeries = track.start?.seriesInstanceUID;
+  if (trackSeries && trackSeries !== s.seriesUID) return undefined;
+  if (f.studyInstanceUID && f.studyInstanceUID !== s.studyUID) return undefined;
+  if (f.seriesInstanceUID && f.seriesInstanceUID !== s.seriesUID) return undefined;
+  return track;
+}
+
 /** Author-selected geometry is validated against fresh image metadata, never accepted from a model. */
 export function rebindPatch(f: Finding, evidence: ImagePointEvidence, raw: unknown): Partial<Finding> {
   const s = evidence?.snapshot, p = evidence?.imagePoint;
@@ -71,10 +127,17 @@ export function rebindPatch(f: Finding, evidence: ImagePointEvidence, raw: unkno
   if (!dimensions.every(n => Number.isInteger(n) && n > 1) || !p || ![p.x, p.y].every(Number.isFinite) || p.x < 0 || p.y < 0 || p.x > dimensions[0] - 1 || p.y > dimensions[1] - 1) throw new FindingConflict("Choose a point inside the rendered image", 422);
   const geometry = geometryFromDicom(row, s.frame);
   const resolvedAnchor = { anchorId: `review-${f.id}`, anchorStatus: "resolved" as const, snapshot: structuredClone(s), imagePoint: { ...p }, dimensions, geometry, calibration: geometry.calibration, patientPoint: pixelToPatient(p, geometry), journalSeq: [] };
+  const sameImage = f.studyInstanceUID === s.studyUID && f.seriesInstanceUID === s.seriesUID && f.sopInstanceUID === s.sopUID && (f.frameNumber ?? 1) === s.frame;
   return { studyInstanceUID: s.studyUID, seriesInstanceUID: s.seriesUID, sopInstanceUID: s.sopUID, frameNumber: s.frame,
     anchor: { ...a, imagePoint: p, view: { ww: s.voi.ww, wc: s.voi.wc, ...s.camera, invert: s.invert } }, resolvedAnchor, imagePoint: p,
     marker: { shape: "circle", x_pct: p.x / (dimensions[0] - 1), y_pct: p.y / (dimensions[1] - 1) }, windowWidth: s.voi.ww, windowCenter: s.voi.wc,
-    sopInstanceUIDs: [s.sopUID], markerReconciliation: undefined, groupedAnchors: [], anchors: [], annotations: [], measurements: [], track: undefined, teachingGuide: undefined, keyframes: [], state: " ",
+    sopInstanceUIDs: [s.sopUID], markerReconciliation: undefined, groupedAnchors: [], anchors: [],
+    annotations: compatibleAnnotations(f.annotations, s),
+    measurements: compatibleMeasurements(f.measurements, f, s),
+    track: compatibleTrack(f.track, f, s),
+    teachingGuide: sameImage ? f.teachingGuide : undefined,
+    keyframes: sameImage ? (f.keyframes ?? []) : [],
+    state: " ",
   };
 }
 export async function saveReview(orgId: string, caseId: string, findingId: string, userId: string, input: ReviewEdit): Promise<Case> {
@@ -96,7 +159,7 @@ export async function saveReview(orgId: string, caseId: string, findingId: strin
   if (input.rebind) {
     const s = input.rebind.snapshot;
     if (!s || !validSnapshot(s)) throw new FindingConflict("A complete rendered image is required", 422);
-    if (!data.studyRefs?.some(ref => ref.studyInstanceUID === s.studyUID && ref.seriesInstanceUIDs?.includes(s.seriesUID))) throw new FindingConflict("Choose an image from this case", 422);
+    if (!data.studyRefs?.some(ref => ref.studyInstanceUID === s.studyUID && (!ref.seriesInstanceUIDs?.length || ref.seriesInstanceUIDs.includes(s.seriesUID)))) throw new FindingConflict("Choose an image from this case", 422);
     const raw = await readFindingMetadata({ studyUID: s.studyUID, seriesUID: s.seriesUID, sopUID: s.sopUID, frame: s.frame, view: {} });
     Object.assign(patch, rebindPatch(f, input.rebind, raw));
   }

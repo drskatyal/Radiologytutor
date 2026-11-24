@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -124,8 +124,8 @@ describe("studio upload ingest", { concurrency: false }, () => {
       assert.equal(stored.body.deidentified, 1);
       assert.equal(stored.body.duplicates, 0);
       assert.equal(stored.body.series.length, 1);
-      assert.equal(stored.body.series[0].studyInstanceUID, remapTeachingUid(rawUids.study));
-      assert.equal(stored.body.series[0].seriesInstanceUID, remapTeachingUid(rawUids.series));
+      assert.equal(stored.body.series[0].studyInstanceUID, remapTeachingUid(rawUids.study, "org_test"));
+      assert.equal(stored.body.series[0].seriesInstanceUID, remapTeachingUid(rawUids.series, "org_test"));
       assert.equal(stored.body.series[0].modality, "MR");
       assert.equal(stored.body.series[0].instances, 1);
       assert.equal(store.stowed, 1);
@@ -173,6 +173,25 @@ describe("studio upload ingest", { concurrency: false }, () => {
       assert.equal(rejected.body.failed.length, 1);
       assert.equal(rejected.body.failed[0].reason, TEACHING_DEID_FAILURE);
       assert.equal(store.stowed, 1);
+
+      // Cross-org upload of the same DICOM gets distinct org-scoped UIDs.
+      const otherOrg = await ingestUpload("org_other", formWith("emri_small.dcm", raw));
+      assert.equal(otherOrg.status, 200);
+      if (otherOrg.status !== 200) return;
+      assert.equal(otherOrg.body.series[0].studyInstanceUID, remapTeachingUid(rawUids.study, "org_other"));
+      assert.notEqual(otherOrg.body.series[0].studyInstanceUID, stored.body.series[0].studyInstanceUID);
+      assert.equal(store.stowed, 2);
+
+      // Persistence failure on upsertDeidReport surfaces instead of being swallowed.
+      const reportsDir = join(process.env.DATA_DIR!, "deidReports");
+      rmSync(reportsDir, { recursive: true, force: true });
+      writeFileSync(reportsDir, "blocker");
+      try {
+        await assert.rejects(ingestUpload("org_fail", formWith("emri_small.dcm", raw)));
+      } finally {
+        rmSync(reportsDir, { force: true });
+        mkdirSync(reportsDir, { recursive: true });
+      }
     } finally {
       await new Promise<void>((resolve, reject) => {
         store.server.close((err) => (err ? reject(err) : resolve()));

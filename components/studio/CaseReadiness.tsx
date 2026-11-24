@@ -18,10 +18,16 @@ export function caseReadiness(c: AdminCaseRow): CaseReadinessState {
     c.studyCount > 0 ||
     (c.studyRefs?.length ?? 0) > 0 ||
     Boolean(c.pacsbinBaseUrl?.trim());
+  const findings = c.findings ?? [];
   const captured = c.findingCount > 0 || (c.captureSessions?.length ?? 0) > 0;
   const approved =
-    (c.findings ?? []).some((f) => f.status === "approved" || f.approvedVersion != null) ||
-    (c.liveTeachingPack?.findings?.length ?? 0) > 0;
+    findings.length > 0 &&
+    findings.every(
+      (f) =>
+        f.status === "approved" &&
+        f.approvedVersion != null &&
+        (f.currentVersion === undefined || f.approvedVersion === f.currentVersion)
+    );
   const published = c.status === "published";
 
   let nextStepLabel = "Live in library";

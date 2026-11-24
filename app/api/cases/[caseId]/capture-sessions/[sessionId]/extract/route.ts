@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireRole } from "@/lib/auth";
 import { captureHttpError } from "@/lib/journal/http";
 import { CaptureError } from "@/lib/journal/manifest";
-import { commitExtraction, getExtraction, runExtraction } from "@/lib/extract/run";
+import { commitExtraction, getExtraction, startExtraction } from "@/lib/extract/run";
 import type { ExtractionJob } from "@/lib/extract/types";
 export const runtime = "nodejs";
+export const maxDuration = 60;
 type Context = { params: { caseId: string; sessionId: string } };
 function response(job: ExtractionJob) {
   const { leaseToken: _lease, leaseExpiresAt: _expiry, baseFindings: _base, ...view } = job;
@@ -29,6 +30,6 @@ export async function POST(req: NextRequest, { params }: Context) {
       return response(await commitExtraction(user.activeOrgId, params.caseId, params.sessionId, body.jobId, user.id));
     }
     if (body.action && body.action !== "extract") throw new CaptureError("Unknown extraction operation");
-    return response(await runExtraction(user.activeOrgId, params.caseId, params.sessionId, user.id, { retry: body.retry === true, markerDecisions: body.markerDecisions }));
+    return response(await startExtraction(user.activeOrgId, params.caseId, params.sessionId, user.id, { retry: body.retry === true, markerDecisions: body.markerDecisions }));
   } catch (error) { return captureHttpError(error); }
 }

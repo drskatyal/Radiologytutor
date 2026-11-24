@@ -272,6 +272,7 @@ function CourseModal({
 
   useEffect(() => {
     if (!value) return;
+    setSaving(false);
     setTitle(course?.title ?? "");
     setDescription(course?.description ?? "");
     setDifficulty(course?.difficulty ?? "");
@@ -302,6 +303,7 @@ function CourseModal({
       onSaved(saved, isNew);
     } catch (e) {
       toast({ title: "Could not save", description: (e as Error).message, variant: "danger" });
+    } finally {
       setSaving(false);
     }
   }
@@ -501,6 +503,7 @@ function PlaylistModal({
 
   useEffect(() => {
     if (!value) return;
+    setSaving(false);
     setTitle(playlist?.title ?? "");
     setDescription(playlist?.description ?? "");
     setCaseIds(playlist?.caseIds ?? []);
@@ -523,6 +526,7 @@ function PlaylistModal({
       onSaved(saved, isNew);
     } catch (e) {
       toast({ title: "Could not save", description: (e as Error).message, variant: "danger" });
+    } finally {
       setSaving(false);
     }
   }

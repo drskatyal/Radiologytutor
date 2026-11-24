@@ -15,7 +15,7 @@
 // Cursor capture: while recording we track normalized pointer position over the
 // imaging surface so replay can retrace the teacher's laser pointer.
 
-import { useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { AlertTriangle, RotateCcw } from "lucide-react";
 import { Badge, Button, Skeleton, Spinner } from "@/components/ui";
 import type { OpenSlice } from "@/lib/viewerLoad";
@@ -26,6 +26,23 @@ import { ViewerFrame, type FrameInitialView } from "@/components/viewer/ViewerFr
 import type { TeachingLayer } from "@/lib/teachingLayer";
 import type { ViewerEvent } from "@/lib/types";
 import type { RecordPhase } from "./useRecordReplay";
+
+const RecordStageMarkerContext = createContext<((x: number, y: number) => void) | null>(null);
+
+export function useRecordStageMarker(): ((x: number, y: number) => void) | null {
+  return useContext(RecordStageMarkerContext);
+}
+
+function isNonMarkerTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    Boolean(
+      target.closest(
+        "button, form, input, textarea, [data-testid='teacher-sketch-capture'], [data-testid='marker-label-popover'], [data-testid='teacher-marker']"
+      )
+    )
+  );
+}
 
 export function RecordStage({
   source,
@@ -167,72 +184,74 @@ export function RecordStage({
   live.current = { onReady, onEvent, onSeriesChange, rail };
 
   const imageOverlay = (
-    <div ref={imageRef} className="pointer-events-none absolute inset-0">
-      <ReplayOverlayMount overlay={overlay} active={phase === "replaying"} />
-      {sketchLayer}
-      {sketchPalette && (
-        // Portaled menus/tooltips still bubble through the React
-        // tree: keep the viewer from refocusing the image (which
-        // closes the export menu) or reading menu arrow keys.
-        <div
-          className="absolute left-3 top-1/2 z-30 -translate-y-1/2"
-          onPointerDown={(e) => e.stopPropagation()}
-          onKeyDown={(e) => e.stopPropagation()}
-        >
-          {sketchPalette}
-        </div>
-      )}
-
-      {clickToAnnotate && (
-        <button
-          type="button"
-          aria-label="Click on the finding to annotate"
-          className="pointer-events-auto absolute inset-0 z-20 cursor-crosshair bg-transparent"
-          onClick={handleAnnotateClick}
-        />
-      )}
-
-      {annotateSlot}
-
-      {clickToAnnotate && (
-        <div className="pointer-events-none absolute inset-x-3 bottom-3 z-10 flex justify-center">
-          <span className="rounded-md bg-black/80 px-3 py-2 text-xs font-medium text-white shadow-lg ring-1 ring-white/25">
-            Click the finding to place a marker and dictate
-          </span>
-        </div>
-      )}
-
-      {/* Below the fullscreen control, which sits on the stage corner. */}
-      {phase === "recording" && (
-        <div className="absolute right-3 top-14 z-30 flex animate-fade-up items-center gap-2 rounded-md bg-black/80 px-3 py-2 text-white shadow-lg ring-1 ring-white/20">
-          <span className="relative flex h-2.5 w-2.5">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
-            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-danger" />
-          </span>
-          <span className="text-sm font-semibold uppercase tracking-wide text-danger">Rec</span>
-          <span className="text-sm tabular-nums text-white">{formatMs(elapsedMs)}</span>
-        </div>
-      )}
-
-      {phase === "replaying" && (
-        <div className="absolute inset-x-3 bottom-3 z-30 flex animate-fade-up flex-col gap-1.5 rounded-md bg-black/80 px-3 py-2 shadow-lg ring-1 ring-white/20">
-          <div className="flex items-center gap-2">
-            <Badge variant="accent" dot>
-              Replaying
-            </Badge>
-            <span className="text-xs tabular-nums text-white">{Math.round(progress * 100)}%</span>
+    <RecordStageMarkerContext.Provider value={onMarker ?? null}>
+      <div ref={imageRef} className="pointer-events-none absolute inset-0">
+        <ReplayOverlayMount overlay={overlay} active={phase === "replaying"} />
+        {sketchLayer}
+        {sketchPalette && (
+          // Portaled menus/tooltips still bubble through the React
+          // tree: keep the viewer from refocusing the image (which
+          // closes the export menu) or reading menu arrow keys.
+          <div
+            className="absolute left-3 top-1/2 z-30 -translate-y-1/2"
+            onPointerDown={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            {sketchPalette}
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/25">
-            <div
-              className="h-full rounded-full bg-accent transition-[width] duration-100 ease-linear"
-              style={{ width: `${Math.round(progress * 100)}%` }}
-            />
-          </div>
-        </div>
-      )}
+        )}
 
-      {!ready && <StageStatus error={loadError} slow={slow} onRetry={retry} />}
-    </div>
+        {clickToAnnotate && (
+          <button
+            type="button"
+            aria-label="Click on the finding to annotate"
+            className="pointer-events-auto absolute inset-0 z-20 cursor-crosshair bg-transparent"
+            onClick={handleAnnotateClick}
+          />
+        )}
+
+        {annotateSlot}
+
+        {clickToAnnotate && (
+          <div className="pointer-events-none absolute inset-x-3 bottom-3 z-10 flex justify-center">
+            <span className="rounded-md bg-black/80 px-3 py-2 text-xs font-medium text-white shadow-lg ring-1 ring-white/25">
+              Click the finding to place a marker and dictate
+            </span>
+          </div>
+        )}
+
+        {/* Below the fullscreen control, which sits on the stage corner. */}
+        {phase === "recording" && (
+          <div className="absolute right-3 top-14 z-30 flex animate-fade-up items-center gap-2 rounded-md bg-black/80 px-3 py-2 text-white shadow-lg ring-1 ring-white/20">
+            <span className="relative flex h-2.5 w-2.5">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
+              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-danger" />
+            </span>
+            <span className="text-sm font-semibold uppercase tracking-wide text-danger">Rec</span>
+            <span className="text-sm tabular-nums text-white">{formatMs(elapsedMs)}</span>
+          </div>
+        )}
+
+        {phase === "replaying" && (
+          <div className="absolute inset-x-3 bottom-3 z-30 flex animate-fade-up flex-col gap-1.5 rounded-md bg-black/80 px-3 py-2 shadow-lg ring-1 ring-white/20">
+            <div className="flex items-center gap-2">
+              <Badge variant="accent" dot>
+                Replaying
+              </Badge>
+              <span className="text-xs tabular-nums text-white">{Math.round(progress * 100)}%</span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/25">
+              <div
+                className="h-full rounded-full bg-accent transition-[width] duration-100 ease-linear"
+                style={{ width: `${Math.round(progress * 100)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {!ready && <StageStatus error={loadError} slow={slow} onRetry={retry} />}
+      </div>
+    </RecordStageMarkerContext.Provider>
   );
 
   const teaching = useMemo<TeachingLayer>(
@@ -265,12 +284,17 @@ export function RecordStage({
 
   return (
     <div className={fill ? "viewer-shell relative h-full min-w-0" : "viewer-shell relative min-w-0"} onPointerMove={handleMove}
-      onPointerDownCapture={e => { markerPress.current = e.button === 0 ? { x: e.clientX, y: e.clientY, moved: false } : null; }}
+      onPointerDownCapture={e => {
+        markerPress.current =
+          e.button === 0 && !sketchTools?.active && !isNonMarkerTarget(e.target)
+            ? { x: e.clientX, y: e.clientY, moved: false }
+            : null;
+      }}
       onPointerCancel={() => { markerPress.current = null; }}
       onClick={e => {
       const press = markerPress.current; markerPress.current = null;
       if (!press || press.moved || Math.hypot(e.clientX - press.x, e.clientY - press.y) > 5) return;
-      if ((phase !== "recording" && phase !== "starting") || (e.target as HTMLElement).closest("button")) return;
+      if ((phase !== "recording" && phase !== "starting") || sketchTools?.active || isNonMarkerTarget(e.target)) return;
       const point = normFromEvent(e); if (point) onMarker?.(point.x, point.y);
     }}>
       <ViewerFrame key={attempt} tone="page" fill={fill} source={frameSource} teaching={teaching} initial={initial} />

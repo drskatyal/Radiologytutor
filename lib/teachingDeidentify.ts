@@ -139,11 +139,11 @@ export interface TeachingDeidResult {
  * Same input always yields the same UID, so batches of one study stay together.
  * The result is a 2.25 UUID-derived UID (digits and dots, ≤ 64 chars).
  */
-export function remapTeachingUid(original: string): string {
-  const digest = createHash("sha256")
-    .update("radlearn-teaching-uid-v1\0")
-    .update(original)
-    .digest();
+export function remapTeachingUid(original: string, orgId?: string): string {
+  const hash = createHash("sha256").update("radlearn-teaching-uid-v1\0");
+  const scope = orgId?.trim();
+  if (scope) hash.update(scope).update("\0");
+  const digest = hash.update(original).digest();
   let n = 0n;
   for (let i = 0; i < 16; i++) n = (n << 8n) | BigInt(digest[i]!);
   const uid = `2.25.${n.toString(10)}`;
@@ -158,6 +158,7 @@ interface Ctx {
   removed: string[];
   remapped: string[];
   replaceUid: Map<string, string>;
+  orgId?: string;
 }
 
 interface Rewritten {
@@ -165,16 +166,16 @@ interface Rewritten {
   endOffset: number;
 }
 
-export function deidentifyTeachingInstance(input: Uint8Array): TeachingDeidResult {
+export function deidentifyTeachingInstance(input: Uint8Array, orgId?: string): TeachingDeidResult {
   try {
-    return rewritePart10(input);
+    return rewritePart10(input, orgId);
   } catch (e) {
     if (e instanceof TeachingDeidError) throw e;
     throw new TeachingDeidError(e instanceof Error ? e.message : "Could not rewrite DICOM");
   }
 }
 
-function rewritePart10(input: Uint8Array): TeachingDeidResult {
+function rewritePart10(input: Uint8Array, orgId?: string): TeachingDeidResult {
   if (input.length < 132) throw new TeachingDeidError("Not a Part-10 DICOM file");
   const magic = String.fromCharCode(input[128]!, input[129]!, input[130]!, input[131]!);
   if (magic !== "DICM") throw new TeachingDeidError("Not a Part-10 DICOM file");
@@ -207,9 +208,9 @@ function rewritePart10(input: Uint8Array): TeachingDeidResult {
   }
 
   const metaSrc = input.subarray(132, metaEnd);
-  const metaCtx: Ctx = { explicit: true, removed, remapped, replaceUid };
+  const metaCtx: Ctx = { explicit: true, removed, remapped, replaceUid, orgId };
   const meta = rewriteStream(metaSrc, 0, metaSrc.length, metaCtx, false);
-  const dataCtx: Ctx = { explicit, removed, remapped, replaceUid: new Map() };
+  const dataCtx: Ctx = { explicit, removed, remapped, replaceUid: new Map(), orgId };
   const body = rewriteStream(dataset, 0, dataset.length, dataCtx, false);
 
   return {
@@ -365,18 +366,18 @@ function rewriteUid(
   const isUid = el.vr === "UI" || (!el.vr && IMPLICIT_UID_TAGS.has(tag)) || forced != null;
   if (!isUid || el.length === UNDEF || el.length === 0) return null;
   const current = decodeBytes(src.subarray(el.valueOff, el.valueOff + el.length));
-  const next = forced ?? remapUidValue(tag, current);
+  const next = forced ?? remapUidValue(tag, current, ctx.orgId);
   if (next == null || next === current) return null;
   return writeElement(tag, el.vr || "UI", encodeUi(next), ctx.explicit);
 }
 
-function remapUidValue(tag: string, value: string): string | null {
+function remapUidValue(tag: string, value: string, orgId?: string): string | null {
   if (!value || KEEP_UID_TAGS.has(tag)) return null;
   let changed = false;
   const next = value.split("\\").map((part) => {
     if (!part || part.startsWith("1.2.840.10008.")) return part;
     changed = true;
-    return remapTeachingUid(part);
+    return remapTeachingUid(part, orgId);
   });
   return changed ? next.join("\\") : null;
 }

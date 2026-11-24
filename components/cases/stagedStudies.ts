@@ -6,6 +6,50 @@
 import type { SeriesOption } from "./SeriesPicker";
 import type { StudyRole, UploadResult } from "@/components/admin/types";
 
+export type PixelPhiRiskReason = "US" | "SC" | "BurnedInAnnotation";
+
+export interface PixelPhiProbe {
+  modality?: string;
+  burnedInAnnotation?: string;
+  sopClassUID?: string;
+  imageType?: string;
+  seriesDescription?: string;
+}
+
+/**
+ * Identify modalities/SOP classes/tags with high risk of burned-in pixel PHI
+ * that automated header scrubbing cannot remove.
+ */
+export function detectPixelPhiRisk(input: PixelPhiProbe): PixelPhiRiskReason[] {
+  const reasons: PixelPhiRiskReason[] = [];
+  const modality = input.modality?.trim().toUpperCase();
+  const burned = input.burnedInAnnotation?.trim().toUpperCase();
+  const sopClass = input.sopClassUID?.trim();
+  const imageType = input.imageType?.trim().toUpperCase() ?? "";
+
+  if (modality === "US") reasons.push("US");
+  if (
+    modality === "SC" ||
+    sopClass?.startsWith("1.2.840.10008.5.1.4.1.1.7") ||
+    /(?:^|\\)SECONDARY(?:\\|$)/.test(imageType)
+  ) {
+    reasons.push("SC");
+  }
+  if (burned === "YES") reasons.push("BurnedInAnnotation");
+  return reasons;
+}
+
+export type UploadSeriesWithRisk = UploadResult["series"][number] & {
+  burnedInAnnotation?: string;
+  sopClassUID?: string;
+  imageType?: string;
+};
+
+export type UploadResultWithPhi = UploadResult & {
+  pixelPhiConfirmed?: boolean;
+  series: UploadSeriesWithRisk[];
+};
+
 /** One uploaded study staged for the case (grouped from upload result[s]). */
 export interface StagedStudy {
   key: string;
@@ -19,6 +63,22 @@ export interface StagedStudy {
   selected: string[];
   primary?: string;
   role: StudyRole;
+  /** Series UID -> burned-in pixel PHI risk reasons ("US" | "SC" | "BurnedInAnnotation"). */
+  flaggedSeries?: Record<string, PixelPhiRiskReason[]>;
+  /** Explicit teacher confirmation that flagged pixel-PHI series contain no burned-in PHI. */
+  pixelPhiConfirmed?: boolean;
+}
+
+export function studyRequiresPixelPhiConfirmation(study: StagedStudy): boolean {
+  return Boolean(study.flaggedSeries && Object.keys(study.flaggedSeries).length > 0 && !study.pixelPhiConfirmed);
+}
+
+export function confirmStudyPixelPhi(
+  studies: StagedStudy[],
+  key: string,
+  confirmed: boolean
+): StagedStudy[] {
+  return studies.map((s) => (s.key === key ? { ...s, pixelPhiConfirmed: confirmed } : s));
 }
 
 /**
@@ -29,15 +89,21 @@ export interface StagedStudy {
  */
 export function mergeUpload(
   prev: StagedStudy[],
-  result: UploadResult
+  result: UploadResult | UploadResultWithPhi
 ): { next: StagedStudy[]; firstNewStudy?: StagedStudy } {
+  const confirmedInBatch = (result as UploadResultWithPhi).pixelPhiConfirmed === true;
   // Copy the series objects too: counts are added in place below, and React
   // may run a state updater twice (StrictMode), which double-counted batches.
-  const next = prev.map((s) => ({ ...s, series: s.series.map((x) => ({ ...x })), selected: [...s.selected] }));
+  const next = prev.map((s) => ({
+    ...s,
+    series: s.series.map((x) => ({ ...x })),
+    selected: [...s.selected],
+    ...(s.flaggedSeries ? { flaggedSeries: { ...s.flaggedSeries } } : {}),
+  }));
   const byUid = new Map(next.map((s) => [s.studyInstanceUID, s]));
   let firstNewStudy: StagedStudy | undefined;
 
-  for (const s of result.series) {
+  for (const s of result.series as UploadSeriesWithRisk[]) {
     let study = byUid.get(s.studyInstanceUID);
     if (!study) {
       study = {
@@ -60,6 +126,20 @@ export function mergeUpload(
     if (!study.modality && s.modality) study.modality = s.modality;
     if (!study.studyDate && s.studyDate) study.studyDate = s.studyDate;
 
+    const reasons = detectPixelPhiRisk({
+      modality: s.modality,
+      burnedInAnnotation: s.burnedInAnnotation,
+      sopClassUID: s.sopClassUID,
+      imageType: s.imageType,
+      seriesDescription: s.seriesDescription,
+    });
+    if (reasons.length > 0) {
+      const merged = new Set([...(study.flaggedSeries?.[s.seriesInstanceUID] ?? []), ...reasons]);
+      study.flaggedSeries = { ...(study.flaggedSeries ?? {}), [s.seriesInstanceUID]: [...merged] };
+      if (!confirmedInBatch) study.pixelPhiConfirmed = false;
+      else if (study.pixelPhiConfirmed !== false) study.pixelPhiConfirmed = true;
+    }
+
     const existing = study.series.find((x) => x.seriesInstanceUID === s.seriesInstanceUID);
     if (existing) {
       existing.instanceCount = (existing.instanceCount ?? 0) + s.instances;
@@ -78,15 +158,34 @@ export function mergeUpload(
         studyInstanceUID: s.studyInstanceUID,
         firstInstanceUID: s.firstInstanceUID,
       });
-      // Every series of an upload is in the case by default; the teacher
-      // unticks what they do not need (one ticked series hid the rest).
-      study.selected.push(s.seriesInstanceUID);
+      const isSecondaryRisk = reasons.includes("SC") || reasons.includes("BurnedInAnnotation");
+      const hasUnflagged = study.series.some(
+        (opt) => opt.seriesInstanceUID !== s.seriesInstanceUID && !study!.flaggedSeries?.[opt.seriesInstanceUID]
+      );
+      if (!isSecondaryRisk || !hasUnflagged) {
+        study.selected.push(s.seriesInstanceUID);
+      }
     }
   }
 
-  // Every study has a primary: the first series.
+  // Prefer a non-flagged series as primary; drop auto-selected SC/BurnedInAnnotation when clean series exist.
   for (const study of next) {
-    if (!study.primary && study.series[0]) study.primary = study.series[0].seriesInstanceUID;
+    const cleanSelected = study.selected.filter((uid) => !study.flaggedSeries?.[uid]?.length);
+    if (cleanSelected.length > 0) {
+      study.selected = study.selected.filter(
+        (uid) =>
+          !study.flaggedSeries?.[uid]?.includes("SC") &&
+          !study.flaggedSeries?.[uid]?.includes("BurnedInAnnotation")
+      );
+    }
+    if (
+      (!study.primary || study.flaggedSeries?.[study.primary]?.length) &&
+      cleanSelected.length > 0
+    ) {
+      study.primary = cleanSelected[0];
+    } else if (!study.primary && study.series[0]) {
+      study.primary = study.series[0].seriesInstanceUID;
+    }
   }
   return { next, firstNewStudy };
 }
@@ -101,6 +200,11 @@ export function totalStagedImages(studies: StagedStudy[]): number {
 
 /** Build the API study payload from staged studies (primary series first). */
 export function toStudyPayload(studies: StagedStudy[]) {
+  if (studies.some(studyRequiresPixelPhiConfirmation)) {
+    throw new Error(
+      "Confirm burned-in pixel PHI review for US, SC, or BurnedInAnnotation series before staging."
+    );
+  }
   return studies.map((s) => {
     const ordered = s.primary
       ? [s.primary, ...s.selected.filter((u) => u !== s.primary)]

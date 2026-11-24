@@ -246,6 +246,7 @@ export function CaseEditor({ caseId }: { caseId: string }) {
   async function togglePublish() {
     if (!caseData || publishing) return;
     const next = caseData.status === "published" ? "draft" : "published";
+    if (next === "published" && (findings.length === 0 || approvedCount !== findings.length)) return;
     setPublishing(true);
     try {
       const updated = await apiUpdateCase(caseData.caseId, { status: next });
@@ -312,6 +313,8 @@ export function CaseEditor({ caseId }: { caseId: string }) {
             <Badge variant="neutral">{caseData.modality}</Badge>
             <Badge variant={published ? "success" : "warning"}>{caseData.status}</Badge>
             {caseData.specialty && <Badge variant="neutral">{caseData.specialty}</Badge>}
+            {caseData.targetLevel && <Badge variant="neutral">{caseData.targetLevel}</Badge>}
+            {caseData.difficulty && <Badge variant="neutral">{caseData.difficulty}</Badge>}
             {hasUnsaved && (
               <Badge variant="warning" dot title="You have unsaved edits">
                 Unsaved edits
@@ -344,7 +347,14 @@ export function CaseEditor({ caseId }: { caseId: string }) {
               leadingIcon={published ? <Check className="h-4 w-4" /> : <Send className="h-4 w-4" />}
               onClick={togglePublish}
               loading={publishing}
-              disabled={!published && approvedCount !== findings.length}
+              disabled={!published && (findings.length === 0 || approvedCount !== findings.length)}
+              title={
+                !published && findings.length === 0
+                  ? "Record or add at least one finding before publishing."
+                  : !published && approvedCount !== findings.length
+                    ? "Approve every finding before publishing."
+                    : undefined
+              }
             >
               {published ? "Published" : "Publish"}
             </Button>
@@ -383,6 +393,69 @@ export function CaseEditor({ caseId }: { caseId: string }) {
             </Button>
           </div>
         )}
+
+        <div className="mb-4 rounded-xl border border-subtle bg-surface px-4 py-3 text-sm">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-1.5">
+              {caseData.clinicalHistory ||
+              caseData.primaryDiagnosis ||
+              caseData.technique ||
+              caseData.patientAge ||
+              caseData.patientSex ||
+              caseData.differentials?.length ? (
+                <>
+                  {caseData.clinicalHistory && (
+                    <p className="text-secondary">
+                      <span className="font-medium text-primary">Clinical stem: </span>
+                      {caseData.clinicalHistory}
+                    </p>
+                  )}
+                  {(caseData.primaryDiagnosis || caseData.technique || caseData.patientAge || caseData.patientSex) && (
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+                      {caseData.primaryDiagnosis && (
+                        <span>
+                          <span className="font-medium text-secondary">Primary diagnosis:</span>{" "}
+                          {caseData.primaryDiagnosis}
+                        </span>
+                      )}
+                      {caseData.technique && (
+                        <span>
+                          <span className="font-medium text-secondary">Technique:</span>{" "}
+                          {caseData.technique}
+                        </span>
+                      )}
+                      {(caseData.patientAge || caseData.patientSex) && (
+                        <span>
+                          <span className="font-medium text-secondary">Patient:</span>{" "}
+                          {[caseData.patientAge, caseData.patientSex].filter(Boolean).join(" · ")}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {caseData.differentials && caseData.differentials.length > 0 && (
+                    <p className="text-xs text-muted">
+                      <span className="font-medium text-secondary">Differentials:</span>{" "}
+                      {caseData.differentials.join(", ")}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p className="text-xs text-muted">
+                  No clinical stem or primary diagnosis added yet — add them so learners and AI tutor have full context.
+                </p>
+              )}
+            </div>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="shrink-0"
+              leadingIcon={<Pencil className="h-3.5 w-3.5" />}
+              onClick={() => setShowEditDetails(true)}
+            >
+              Edit clinical details
+            </Button>
+          </div>
+        </div>
 
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2 className="flex items-center gap-2 text-sm font-semibold text-primary">
@@ -435,7 +508,30 @@ export function CaseEditor({ caseId }: { caseId: string }) {
         authors={authors}
         onClose={() => setShowEditDetails(false)}
         onSaved={(updated) => {
-          setCaseData((c) => (c ? { ...c, ...updated } : c));
+          setCaseData((c) =>
+            c
+              ? {
+                  ...c,
+                  ...updated,
+                  specialty: updated.specialty,
+                  difficulty: updated.difficulty,
+                  system: updated.system,
+                  tags: updated.tags,
+                  authorId: updated.authorId,
+                  clinicalHistory: updated.clinicalHistory,
+                  patientAge: updated.patientAge,
+                  patientSex: updated.patientSex,
+                  technique: updated.technique,
+                  primaryDiagnosis: updated.primaryDiagnosis,
+                  differentials: updated.differentials,
+                  targetLevel: updated.targetLevel,
+                  learningObjectives: updated.learningObjectives,
+                  discussion: updated.discussion,
+                  references: updated.references,
+                  studyRefs: updated.studyRefs,
+                }
+              : c
+          );
           setShowEditDetails(false);
         }}
       />

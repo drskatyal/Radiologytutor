@@ -253,7 +253,7 @@ export function CreateCaseFlow() {
       </PageContainer>
 
       {/* Sticky footer actions — always visible so the arc's next step is one click away. */}
-      <div className="fixed inset-x-0 bottom-0 z-20 border-t border-subtle bg-surface/95 backdrop-blur md:pl-60">
+      <div className="fixed inset-x-0 bottom-0 z-20 border-t border-subtle bg-surface/95 backdrop-blur">
         <div className="mx-auto flex max-w-4xl items-center justify-between gap-3 px-6 py-4 sm:px-8">
           {step === "details" ? (
             <>

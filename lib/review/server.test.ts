@@ -102,6 +102,65 @@ test("M7 review/rebind is scoped before image I/O and does not accept unrelated 
   assert.equal(calls(), before);
 }));
 
+test("M7 rebind accepts studyRefs with empty seriesInstanceUIDs (all series) and preserves compatible track/annotations/measurements", async () => setup("all-series", async ({ store, api }) => {
+  const row = (await api.loadCaseReview(orgId, "all-series")).findings[0];
+  await store.mutateCase(orgId, "all-series", data => {
+    data.studyRefs = [{ studyInstanceUID: study.studyUID, seriesInstanceUIDs: [], role: "current", order: 0 }];
+    return data;
+  });
+  await store.createVersion(
+    orgId,
+    "all-series",
+    row.finding.id,
+    {
+      annotations: [
+        { tool: "Length", label: "Compatible", resolvedAnchor: { ...row.finding.resolvedAnchor!, anchorStatus: "resolved" } },
+        { tool: "Length", label: "Wrong SOP", resolvedAnchor: { ...row.finding.resolvedAnchor!, snapshot: { ...s, sopUID: instances[1].sopUID }, anchorStatus: "resolved" } },
+      ],
+      measurements: [
+        { id: "m-ok", kind: "length", handles: [[0.1, 0.2], [0.3, 0.4]], lengthMm: 5, sopInstanceUID: s.sopUID, frameNumber: s.frame, resolvedAnchor: { ...row.finding.resolvedAnchor!, anchorStatus: "resolved" } },
+        { id: "m-old", kind: "length", handles: [[0.1, 0.2], [0.3, 0.4]], lengthMm: 9, sopInstanceUID: instances[1].sopUID, frameNumber: 1 },
+      ],
+      track: { durationMs: 500, start: { sliceIndex: 0, snapshot: s }, events: [{ t: 0, type: "slice", index: 0 }] },
+    },
+    { expectedVersion: 1, userId: user.id }
+  );
+  const latest = (await api.loadCaseReview(orgId, "all-series")).findings[0];
+  const reboundSame = await api.saveReview(orgId, "all-series", row.finding.id, user.id, {
+    expectedVersion: latest.version,
+    contentHash: latest.contentHash,
+    rebind: evidence,
+  });
+  const savedSame = reboundSame.findings[0];
+  assert.equal(savedSame.annotations!.length, 1);
+  assert.equal((savedSame.annotations![0] as { label: string }).label, "Compatible");
+  assert.equal(savedSame.measurements!.length, 1);
+  assert.equal(savedSame.measurements![0].id, "m-ok");
+  assert.ok(savedSame.track);
+
+  // Rebinding to another SOP in the same series drops SOP-mismatched annotations/measurements while keeping same-series track.
+  const reviewOther = (await api.loadCaseReview(orgId, "all-series")).findings[0];
+  const reboundOtherSop = await api.saveReview(orgId, "all-series", row.finding.id, user.id, {
+    expectedVersion: reviewOther.version,
+    contentHash: reviewOther.contentHash,
+    rebind: { ...evidence, snapshot: { ...s, sopUID: instances[1].sopUID } },
+  });
+  const savedOther = reboundOtherSop.findings[0];
+  assert.equal(savedOther.annotations!.length, 0);
+  assert.equal(savedOther.measurements!.length, 0);
+  assert.ok(savedOther.track);
+
+  // Foreign study is still rejected even when seriesInstanceUIDs is empty.
+  await assert.rejects(
+    api.saveReview(orgId, "all-series", row.finding.id, user.id, {
+      expectedVersion: savedOther.currentVersion!,
+      contentHash: reboundOtherSop.findingVersions!.at(-1)!.contentHash,
+      rebind: { ...evidence, snapshot: { ...s, studyUID: "9.9.9.9" } },
+    }),
+    /from this case/
+  );
+}));
+
 test("M7 rebind metadata I/O cannot overwrite a version saved by another reviewer", async () => setup("race", async ({ store, api }) => {
   const row = (await api.loadCaseReview(orgId, "race")).findings[0];
   const metadataFetch = global.fetch; let raced = false;

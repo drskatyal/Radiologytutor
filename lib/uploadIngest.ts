@@ -160,7 +160,7 @@ export async function ingestUpload(orgId: string, form: FormData): Promise<Uploa
   await forEachLimited(candidates, STORE_CONCURRENCY, async (c) => {
     let bytes = c.bytes;
     try {
-      const cleaned = deidentifyTeachingInstance(new Uint8Array(c.bytes));
+      const cleaned = deidentifyTeachingInstance(new Uint8Array(c.bytes), orgId);
       if (cleaned.removed.length > 0) deidentified++;
       bytes = toArrayBuffer(cleaned.bytes);
     } catch (e) {
@@ -201,61 +201,66 @@ export async function ingestUpload(orgId: string, form: FormData): Promise<Uploa
     string,
     { studyInstanceUID: string; studyDescription: string; studyDate?: string }
   >();
+  const persistedDeidStudies = new Set<string>();
   for (const [seriesId, info] of seriesMap) {
+    let resolved: { studyInstanceUID: string; out: UploadSeriesOut } | undefined;
     try {
       let study = studyCache.get(info.studyId);
       if (!study) {
         study = await imagingStudySummary(info.studyId);
         studyCache.set(info.studyId, study);
-        const report = deidByStudy.get(info.studyId);
-        if (report) {
-          await upsertDeidReport(orgId, {
-            ...report,
-            studyInstanceUID: study.studyInstanceUID,
-            studyId: info.studyId,
-          }).catch(() => undefined);
-        }
       }
       const meta = await orthancSeriesMeta(seriesId);
-      series.push({
+      resolved = {
         studyInstanceUID: study.studyInstanceUID,
-        seriesInstanceUID: meta.seriesInstanceUID,
-        studyDescription: study.studyDescription,
-        seriesDescription: meta.seriesDescription,
-        modality: meta.modality,
-        studyDate: study.studyDate,
-        orthancStudyId: info.studyId,
-        firstInstanceUID: meta.firstInstanceUID ?? info.firstSop,
-        // Trust our own per-batch tally over the archive's count (which would be
-        // global across multiple batches of the same series).
-        instances: info.count,
-      });
+        out: {
+          studyInstanceUID: study.studyInstanceUID,
+          seriesInstanceUID: meta.seriesInstanceUID,
+          studyDescription: study.studyDescription,
+          seriesDescription: meta.seriesDescription,
+          modality: meta.modality,
+          studyDate: study.studyDate,
+          orthancStudyId: info.studyId,
+          firstInstanceUID: meta.firstInstanceUID ?? info.firstSop,
+          // Trust our own per-batch tally over the archive's count (which would be
+          // global across multiple batches of the same series).
+          instances: info.count,
+        },
+      };
     } catch (e) {
       // Healthcare ids are the DICOM UIDs we already parsed at STOW time.
       // If QIDO lags the store, still return the series so the case can be created.
       if (looksLikeDicomUid(seriesId) && looksLikeDicomUid(info.studyId)) {
         const report = deidByStudy.get(info.studyId);
-        if (report) {
-          await upsertDeidReport(orgId, {
-            ...report,
-            studyInstanceUID: report.studyInstanceUID || info.studyId,
-            studyId: info.studyId,
-          }).catch(() => undefined);
-        }
-        series.push({
-          studyInstanceUID: info.studyId,
-          seriesInstanceUID: seriesId,
-          studyDescription: "Study",
-          orthancStudyId: info.studyId,
-          firstInstanceUID: info.firstSop,
-          instances: info.count,
-        });
+        resolved = {
+          studyInstanceUID: report?.studyInstanceUID || info.studyId,
+          out: {
+            studyInstanceUID: info.studyId,
+            seriesInstanceUID: seriesId,
+            studyDescription: "Study",
+            orthancStudyId: info.studyId,
+            firstInstanceUID: info.firstSop,
+            instances: info.count,
+          },
+        };
       } else {
         failed.push({
           name: `series ${seriesId.slice(0, 8)}`,
           reason: friendlyStoreError(e),
         });
       }
+    }
+    if (resolved) {
+      const report = deidByStudy.get(info.studyId);
+      if (report && !persistedDeidStudies.has(info.studyId)) {
+        await upsertDeidReport(orgId, {
+          ...report,
+          studyInstanceUID: resolved.studyInstanceUID,
+          studyId: info.studyId,
+        });
+        persistedDeidStudies.add(info.studyId);
+      }
+      series.push(resolved.out);
     }
   }
 

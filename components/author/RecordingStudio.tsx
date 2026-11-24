@@ -52,6 +52,7 @@ import { BUNDLED_CASE, caseSeriesToSource, type CaseSeries } from "@/lib/viewerS
 import { lastTeacherSlice } from "@/lib/viewerLoad";
 import { useResolvedSeries } from "@/components/viewer/useResolvedSeries";
 import type {
+  CaptureSession,
   CaseData,
   Finding,
   FindingMeasurement,
@@ -128,6 +129,101 @@ type MicStatus = "unknown" | "granted" | "denied" | "unsupported";
 
 /** Remembers whether the teacher folded the Studio side panel (this browser only). */
 const STUDIO_PANEL_KEY = "radlearn-studio-panel";
+
+/**
+ * Hydrate retained capture-session tracks onto extracted findings so SequenceBoard
+ * enables Replay for continuous-capture findings before/after approval.
+ */
+export function enrichFindingsWithCaptureTracks(
+  findings: readonly Finding[],
+  captureSessions?: readonly CaptureSession[]
+): Finding[] {
+  if (!captureSessions?.length) return [...findings];
+  const byId = new Map(captureSessions.map((s) => [s.id, s]));
+  return findings.map((f) => {
+    if (f.track && (f.track.events?.length ?? 0) > 0) return f;
+    if (!f.captureSessionId) return f;
+    const session = byId.get(f.captureSessionId);
+    if (!session?.track || (session.track.events?.length ?? 0) === 0) return f;
+    const track: RecordedTrack = {
+      ...session.track,
+      ...(session.journal?.length ? { journal: session.journal } : {}),
+      captureSessionId: session.id,
+      ...(session.manifest ? { mediaManifest: session.manifest } : {}),
+      ...(session.audioUrl ? { audioUrl: session.audioUrl } : {}),
+    };
+    return { ...f, track };
+  });
+}
+
+/**
+ * Resolve exact replay evidence for a retained finding: prefer the authoritative
+ * `/api/cases/.../findings/.../replay` endpoint (which yields the capture-sessions
+ * audio URL and verifies integrity), falling back to the completed capture session's
+ * `/capture-sessions/.../media?stream=audio` URL while the finding is still draft.
+ */
+export async function resolveRetainedFindingReplay(
+  caseId: string,
+  finding: Finding,
+  captureSessions?: readonly CaptureSession[],
+  fetchImpl: typeof fetch = fetch
+): Promise<{
+  track: RecordedTrack;
+  audioUrl?: string;
+  source: "approved-replay" | "capture-session" | "legacy-track";
+}> {
+  if (finding.captureSessionId) {
+    const replayUrl = `/api/cases/${encodeURIComponent(caseId)}/findings/${encodeURIComponent(finding.id)}/replay`;
+    const res = await fetchImpl(replayUrl, { cache: "no-store" });
+    const data = (await res.json().catch(() => ({}))) as {
+      track?: RecordedTrack;
+      audioUrl?: string | null;
+      error?: string;
+    };
+    if (res.ok && data.track) {
+      return {
+        track: data.track,
+        audioUrl: data.audioUrl ?? undefined,
+        source: "approved-replay",
+      };
+    }
+
+    const session = captureSessions?.find((s) => s.id === finding.captureSessionId);
+    if (
+      res.status === 409 &&
+      session?.track &&
+      session.manifest?.status === "complete"
+    ) {
+      const hasAudio = session.manifest.chunks.some((c) => c.stream === "audio");
+      const mediaUrl = hasAudio
+        ? `/api/cases/${encodeURIComponent(caseId)}/capture-sessions/${encodeURIComponent(session.id)}/media?stream=audio`
+        : (session.audioUrl ?? finding.track?.audioUrl);
+      const track: RecordedTrack = {
+        ...session.track,
+        ...(session.journal?.length ? { journal: session.journal } : {}),
+        captureSessionId: session.id,
+        mediaManifest: session.manifest,
+      };
+      return {
+        track,
+        audioUrl: mediaUrl ?? undefined,
+        source: "capture-session",
+      };
+    }
+
+    throw new Error(data.error || `Replay unavailable (${res.status})`);
+  }
+
+  if (finding.track) {
+    return {
+      track: finding.track,
+      audioUrl: finding.track.audioUrl,
+      source: "legacy-track",
+    };
+  }
+
+  throw new Error("No recording track found for this finding.");
+}
 
 export function RecordingStudio({
   initialCase,
@@ -206,7 +302,12 @@ export function RecordingStudio({
   const [deleting, setDeleting] = useState(false);
 
   const [publishing, setPublishing] = useState(false);
-  const [captureTab, setCaptureTab] = useState<"sequence" | "speak" | "walk">("speak");
+  const [inlineMediaChecked, setInlineMediaChecked] = useState(false);
+  const [savingInlineMedia, setSavingInlineMedia] = useState(false);
+  useEffect(() => {
+    setInlineMediaChecked(false);
+  }, [rr.track?.captureSessionId]);
+  const [captureTab, setCaptureTab] = useState<"sequence" | "speak" | "walk">("sequence");
   const captureApi = useRef<TeacherCaptureApi | null>(null);
   const [teacherPhase, setTeacherPhase] = useState<TeacherCapturePhase>("idle");
   const [compileProgress, setCompileProgress] = useState<TeacherCompileProgress | null>(null);
@@ -220,6 +321,10 @@ export function RecordingStudio({
   const findings = useMemo(
     () => [...caseData.findings].sort((a, b) => a.order - b.order),
     [caseData.findings]
+  );
+  const boardFindings = useMemo(
+    () => enrichFindingsWithCaptureTracks(findings, caseData.captureSessions),
+    [findings, caseData.captureSessions]
   );
 
   const initialSource = useMemo(
@@ -878,9 +983,28 @@ export function RecordingStudio({
   }
 
   /** Replay an already-saved finding's track over the live viewer. */
-  function replaySaved(f: Finding) {
-    if (!f.track) return;
-    rr.replay(f.track, f.track.audioUrl);
+  const replaySeqRef = useRef(0);
+  useEffect(() => () => {
+    replaySeqRef.current++;
+  }, []);
+  async function replaySaved(f: Finding) {
+    const reqId = ++replaySeqRef.current;
+    try {
+      const resolvedReplay = await resolveRetainedFindingReplay(
+        caseData.caseId,
+        f,
+        caseData.captureSessions
+      );
+      if (reqId !== replaySeqRef.current) return;
+      rr.replay(resolvedReplay.track, resolvedReplay.audioUrl);
+    } catch (e) {
+      if (reqId !== replaySeqRef.current) return;
+      toast({
+        variant: "danger",
+        title: "Replay unavailable",
+        description: e instanceof Error ? e.message : "Could not load retained recording.",
+      });
+    }
   }
 
   /** Seat the viewer on a finding's series/slice and point the laser. */
@@ -997,7 +1121,9 @@ export function RecordingStudio({
   const reviewingTake = teacherPhase === "review";
   const packReady = !!caseData.liveTeachingPack && showStudentTest;
   const canDeploy =
-    !published && approvedCount === findings.length &&
+    !published &&
+    findings.length > 0 &&
+    approvedCount === findings.length &&
     (packReady ||
       (!caseData.liveTeachingPack &&
         readiness.ready &&
@@ -1199,14 +1325,70 @@ export function RecordingStudio({
                 <>
                   <Button
                     leadingIcon={<Sparkles className="h-4 w-4" />}
-                    onClick={() => {
+                    onClick={async () => {
+                      if (mediaReviewPending && inlineMediaChecked && rr.reviewMedia) {
+                        setSavingInlineMedia(true);
+                        try {
+                          await rr.reviewMedia();
+                        } catch (err) {
+                          toast({
+                            variant: "danger",
+                            title: "Couldn't save media review",
+                            description: err instanceof Error ? err.message : undefined,
+                          });
+                          setSavingInlineMedia(false);
+                          return;
+                        }
+                        setSavingInlineMedia(false);
+                      }
                       void captureApi.current?.process();
                     }}
-                    disabled={processingTake || mediaReviewPending}
-                    title={mediaReviewPending ? "Confirm the media review in the side panel first." : undefined}
+                    loading={processingTake || savingInlineMedia}
+                    disabled={processingTake || savingInlineMedia || (mediaReviewPending && !inlineMediaChecked)}
+                    title={
+                      mediaReviewPending && !inlineMediaChecked
+                        ? "Confirm that captured media contains no patient identifiers first."
+                        : undefined
+                    }
                   >
                     Process and teach case
                   </Button>
+                  {mediaReviewPending && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-warning/30 bg-warning/5 px-2.5 py-1.5">
+                      <label className="flex cursor-pointer items-center gap-2 text-xs text-primary">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 shrink-0 accent-accent"
+                          checked={inlineMediaChecked}
+                          onChange={(e) => setInlineMediaChecked(e.target.checked)}
+                        />
+                        No patient identifiers in captured media
+                      </label>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={!inlineMediaChecked || savingInlineMedia || rr.phase !== "idle"}
+                        loading={savingInlineMedia}
+                        onClick={async () => {
+                          if (!rr.reviewMedia) return;
+                          setSavingInlineMedia(true);
+                          try {
+                            await rr.reviewMedia();
+                          } catch (err) {
+                            toast({
+                              variant: "danger",
+                              title: "Couldn't save media review",
+                              description: err instanceof Error ? err.message : undefined,
+                            });
+                          } finally {
+                            setSavingInlineMedia(false);
+                          }
+                        }}
+                      >
+                        Confirm media review
+                      </Button>
+                    </div>
+                  )}
                   <Button
                     variant="secondary"
                     leadingIcon={<Circle className="h-3.5 w-3.5 fill-current" />}
@@ -1242,11 +1424,6 @@ export function RecordingStudio({
               >
                 Replay
               </Button>
-              {showStudentTest && (
-                <Button variant="secondary" onClick={openStudentTest}>
-                  Test as student
-                </Button>
-              )}
               <Button
                 size="sm"
                 variant={annotateMode && !recording ? "secondary" : "ghost"}
@@ -1277,19 +1454,6 @@ export function RecordingStudio({
               {reviewingTake && processError && !processingTake && (
                 <span role="alert" className="max-w-md text-xs text-danger">
                   Processing failed: {processError}
-                </span>
-              )}
-              {reviewingTake && mediaReviewPending && (
-                <span role="status" className="text-xs text-warning">
-                  Before processing: confirm the media review in the side panel
-                  {!showSidePanel && (
-                    <>
-                      {" "}
-                      <button type="button" className="font-medium underline underline-offset-2" onClick={togglePanel}>
-                        Show panel
-                      </button>
-                    </>
-                  )}
                 </span>
               )}
             </div>
@@ -1378,7 +1542,7 @@ export function RecordingStudio({
             )}
           </Card>
           <SequenceBoard
-            findings={findings}
+            findings={boardFindings}
             pending={pendingMarkers}
             activeId={focusedFindingId}
             busy={rr.phase !== "idle"}
@@ -1458,6 +1622,7 @@ export function RecordingStudio({
               setTeacherPhase(phase);
               if (phase === "recording") setReview(null);
               if (phase !== "processing") setCompileProgress(null);
+              if (phase === "ready") setCaptureTab("sequence");
             }}
             onProgress={setCompileProgress}
             onProcessError={setProcessError}
@@ -1574,21 +1739,16 @@ export function RecordingStudio({
           <Card padded={false} className="p-4">
             <h2 className="text-sm font-semibold text-primary">Review &amp; publish</h2>
             <p className="mt-1 text-xs text-muted">
-              {readiness.ready
-                ? `${approvedCount} of ${findings.length} findings approved. Only approved current versions can ground teaching or exams.`
-                : findings.length === 0 && pendingMarkers.length > 0
-                  ? `Finish the take and save to turn ${pendingMarkers.length === 1 ? "marker 1" : `${pendingMarkers.length} markers`} into ${pendingMarkers.length === 1 ? "a finding" : "findings"}.`
-                  : readiness.blockers[0]}
+              {published
+                ? `${approvedCount} of ${findings.length} findings approved and published.`
+                : readiness.ready && approvedCount === findings.length && findings.length > 0
+                  ? `${approvedCount} of ${findings.length} findings approved. Ready to publish from the header.`
+                  : findings.length === 0 && pendingMarkers.length > 0
+                    ? `Finish the take and save to turn ${pendingMarkers.length === 1 ? "marker 1" : `${pendingMarkers.length} markers`} into ${pendingMarkers.length === 1 ? "a finding" : "findings"}.`
+                    : findings.length > 0 && approvedCount !== findings.length
+                      ? `Approve ${findings.length - approvedCount} remaining finding${findings.length - approvedCount === 1 ? "" : "s"} below before publishing.`
+                      : readiness.blockers[0]}
             </p>
-            <Button
-              className="mt-3 w-full"
-              leadingIcon={published ? <Check className="h-4 w-4" /> : <Send className="h-4 w-4" />}
-              onClick={publish}
-              loading={publishing}
-              disabled={published || !readiness.ready || approvedCount !== findings.length}
-            >
-              {published ? "Published" : "Publish case"}
-            </Button>
           </Card>
           {findings.length > 0 && <FindingReviewPanel onDirtyChange={onReviewDirty} caseData={caseData} viewer={controls} ready={ready && rr.phase === "idle"} onChanged={setCaseData} onApprovedCount={setApprovedCount} />}
         </div>

@@ -260,6 +260,26 @@ test("every blocking identity keyword is removed from a synthetic file", () => {
   assert.equal(evaluateDeid(inspectDicomBytes(asArrayBuffer(cleaned.bytes))).pass, true);
 });
 
+test("remapTeachingUid and deidentifyTeachingInstance scope UIDs by orgId when provided", () => {
+  const raw = new Uint8Array(readFileSync(RAW));
+  const rawUids = readDicomUids(asArrayBuffer(raw));
+  assert.ok(rawUids);
+  assert.equal(remapTeachingUid(rawUids.study, "org_a"), remapTeachingUid(rawUids.study, "org_a"));
+  assert.notEqual(remapTeachingUid(rawUids.study, "org_a"), remapTeachingUid(rawUids.study, "org_b"));
+  assert.notEqual(remapTeachingUid(rawUids.study, "org_a"), remapTeachingUid(rawUids.study));
+
+  const cleanedA = deidentifyTeachingInstance(raw, "org_a");
+  const cleanedB = deidentifyTeachingInstance(raw, "org_b");
+  const uidsA = readDicomUids(asArrayBuffer(cleanedA.bytes));
+  const uidsB = readDicomUids(asArrayBuffer(cleanedB.bytes));
+  assert.ok(uidsA && uidsB);
+  assert.equal(uidsA.study, remapTeachingUid(rawUids.study, "org_a"));
+  assert.equal(uidsB.study, remapTeachingUid(rawUids.study, "org_b"));
+  assert.notEqual(uidsA.study, uidsB.study);
+  assert.notEqual(uidsA.series, uidsB.series);
+  assert.notEqual(uidsA.sop, uidsB.sop);
+});
+
 function findUi(bytes: Uint8Array, uid: string): boolean {
   return Buffer.from(bytes).includes(Buffer.from(uid));
 }

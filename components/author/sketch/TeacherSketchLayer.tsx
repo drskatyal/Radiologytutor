@@ -27,6 +27,7 @@ import {
   type RefObject,
 } from "react";
 import type { CornerstoneControls } from "@/components/CornerstoneViewer";
+import { useRecordStageMarker } from "@/components/record/RecordStage";
 import { useViewFrame } from "@/components/student/useViewFrame";
 import { Button, Input, cn } from "@/components/ui";
 import {
@@ -96,8 +97,13 @@ export const TeacherSketchLayer = forwardRef<
     controls: RefObject<CornerstoneControls | null>;
     /** False while the stage replays a take: the pointer stays with the viewer. */
     interactive: boolean;
+    /** Optional direct marker callback (defaults to RecordStage marker bridge context). */
+    onMarker?: (x: number, y: number) => void;
   }
->(function TeacherSketchLayer({ sketch, controls, interactive }, ref) {
+>(function TeacherSketchLayer({ sketch, controls, interactive, onMarker }, ref) {
+  const contextMarker = useRecordStageMarker();
+  const markerSinkRef = useRef(onMarker ?? contextMarker);
+  markerSinkRef.current = onMarker ?? contextMarker;
   const rootRef = useRef<HTMLDivElement>(null);
   const frame = useViewFrame(controls);
   const frameRef = useRef(frame);
@@ -139,9 +145,12 @@ export const TeacherSketchLayer = forwardRef<
       if (!f) return false;
       const p = f.unproject(x, y);
       if (!p || p.x_pct < 0 || p.x_pct > 1 || p.y_pct < 0 || p.y_pct > 1) return false;
-      return !!sketch.dropMarker(f, p.x_pct, p.y_pct);
+      return !!sketch.dropMarker(f, p.x_pct, p.y_pct, {
+        onMarker: markerSinkRef.current ?? undefined,
+        captureImagePoint: (nx, ny) => controls.current?.captureImagePoint?.(nx, ny) ?? null,
+      });
     },
-    [sketch]
+    [controls, sketch]
   );
 
   useImperativeHandle(

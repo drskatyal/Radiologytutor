@@ -35,7 +35,7 @@ export interface ExtractionDependencies {
   upload?: typeof uploadGeminiFile;
   now?: () => number;
 }
-export async function runExtraction(orgId: string, caseId: string, sessionId: string, userId: string, options: { retry?: boolean; markerDecisions?: MarkerDecision[] } = {}, deps: ExtractionDependencies = {}): Promise<ExtractionJob> {
+async function prepareExtraction(orgId: string, caseId: string, sessionId: string, userId: string, options: { retry?: boolean; markerDecisions?: MarkerDecision[] } = {}, deps: ExtractionDependencies = {}): Promise<{ result: ExtractionJob; claimed: boolean; execute: () => Promise<ExtractionJob> }> {
   const retained = await captureSession(orgId, caseId, sessionId);
   requireComplete(retained);
   if (options.markerDecisions !== undefined) {
@@ -67,7 +67,6 @@ export async function runExtraction(orgId: string, caseId: string, sessionId: st
     job.attempts++; job.leaseToken = leaseToken; job.leaseExpiresAt = now() + LEASE_MS; job.updatedAt = new Date(now()).toISOString();
     result = job; claimed = true; return data;
   });
-  if (!claimed) return result;
   const finish = async (patch: Partial<ExtractionJob>) => {
     await mutateCase(orgId, caseId, data => {
       const session = data.captureSessions!.find(s => s.id === sessionId)!;
@@ -79,32 +78,49 @@ export async function runExtraction(orgId: string, caseId: string, sessionId: st
     });
     return result;
   };
-  if (!deps.generate && !geminiConfigured()) return finish({ status: "failed", errorCode: "MODEL_UNAVAILABLE" });
-  try {
-    const media: GeminiPart[] = [];
-    let inlineBytes = 0;
-    for (const stream of ["audio", "video"] as const) {
-      if (!retained.manifest!.chunks.some(c => c.stream === stream)) continue;
-      // Always read retained, reviewed bytes and verify every checksum; never client replacements.
-      const content = await captureMedia(orgId, caseId, sessionId, stream, true);
-      inlineBytes += content.bytes.length;
-      if (inlineBytes <= 12 * 1024 * 1024) media.push({ inlineData: { mimeType: content.mimeType, data: content.bytes.toString("base64") } });
-      else {
-        const file = await (deps.upload ?? uploadGeminiFile)({ bytes: content.bytes, mimeType: content.mimeType, displayName: "reviewed-capture" });
-        media.push({ fileData: { fileUri: file.uri, mimeType: file.mimeType } });
+  const execute = async (): Promise<ExtractionJob> => {
+    if (!deps.generate && !geminiConfigured()) return finish({ status: "failed", errorCode: "MODEL_UNAVAILABLE" });
+    try {
+      const media: GeminiPart[] = [];
+      let inlineBytes = 0;
+      for (const stream of ["audio", "video"] as const) {
+        if (!retained.manifest!.chunks.some(c => c.stream === stream)) continue;
+        // Always read retained, reviewed bytes and verify every checksum; never client replacements.
+        const content = await captureMedia(orgId, caseId, sessionId, stream, true);
+        inlineBytes += content.bytes.length;
+        if (inlineBytes <= 12 * 1024 * 1024) media.push({ inlineData: { mimeType: content.mimeType, data: content.bytes.toString("base64") } });
+        else {
+          const file = await (deps.upload ?? uploadGeminiFile)({ bytes: content.bytes, mimeType: content.mimeType, displayName: "reviewed-capture" });
+          media.push({ fileData: { fileUri: file.uri, mimeType: file.mimeType } });
+        }
       }
+      if (!media.length) throw new CaptureError("Reviewed audio or video is required", 422);
+      const response = await (deps.generate ?? generate)(extractionRequest({ manifest: retained.manifest!, journal: retained.journal ?? [], media, modelId: identity.modelId }));
+      if (response.modelMetadata.requestedModel !== identity.modelId || response.text.length > 1024 * 1024) throw new Error("Invalid extraction response");
+      const parsed = parseExtraction(parseJsonLoose(response.text));
+      const drafts = materializeExtraction(retained, result, parsed.proposals, response.modelMetadata, result.markerDecisions);
+      for (const draft of drafts) draft.finding.provenance!.promptVersion = identity.promptVersion;
+      return await finish({ status: "ready", proposals: parsed.proposals, audit: parsed.audit, drafts, modelMetadata: response.modelMetadata });
+    } catch (error) {
+      // Never persist/log provider bodies, raw model output or PHI-bearing exception text.
+      return finish({ status: "failed", errorCode: error instanceof PhiError ? "PHI_REVIEW_REQUIRED" : "EXTRACTION_FAILED" });
     }
-    if (!media.length) throw new CaptureError("Reviewed audio or video is required", 422);
-    const response = await (deps.generate ?? generate)(extractionRequest({ manifest: retained.manifest!, journal: retained.journal ?? [], media, modelId: identity.modelId }));
-    if (response.modelMetadata.requestedModel !== identity.modelId || response.text.length > 1024 * 1024) throw new Error("Invalid extraction response");
-    const parsed = parseExtraction(parseJsonLoose(response.text));
-    const drafts = materializeExtraction(retained, result, parsed.proposals, response.modelMetadata, result.markerDecisions);
-    for (const draft of drafts) draft.finding.provenance!.promptVersion = identity.promptVersion;
-    return await finish({ status: "ready", proposals: parsed.proposals, audit: parsed.audit, drafts, modelMetadata: response.modelMetadata });
-  } catch (error) {
-    // Never persist/log provider bodies, raw model output or PHI-bearing exception text.
-    return finish({ status: "failed", errorCode: error instanceof PhiError ? "PHI_REVIEW_REQUIRED" : "EXTRACTION_FAILED" });
-  }
+  };
+  return { result, claimed, execute };
+}
+
+export async function runExtraction(orgId: string, caseId: string, sessionId: string, userId: string, options: { retry?: boolean; markerDecisions?: MarkerDecision[] } = {}, deps: ExtractionDependencies = {}): Promise<ExtractionJob> {
+  const { result, claimed, execute } = await prepareExtraction(orgId, caseId, sessionId, userId, options, deps);
+  if (!claimed) return result;
+  return execute();
+}
+
+export async function startExtraction(orgId: string, caseId: string, sessionId: string, userId: string, options: { retry?: boolean; markerDecisions?: MarkerDecision[] } = {}, deps: ExtractionDependencies = {}): Promise<ExtractionJob> {
+  const { result, claimed, execute } = await prepareExtraction(orgId, caseId, sessionId, userId, options, deps);
+  if (!claimed) return result;
+  if (!deps.generate && !geminiConfigured()) return execute();
+  void execute().catch(() => undefined);
+  return result;
 }
 
 export async function commitExtraction(orgId: string, caseId: string, sessionId: string, jobId: string, userId: string): Promise<ExtractionJob> {

@@ -22,7 +22,7 @@ import {
   useToast,
 } from "@/components/ui";
 import { StudioHeader } from "./StudioHeader";
-import { CaseReadinessPills } from "./CaseReadiness";
+import { caseReadiness, CaseReadinessPills } from "./CaseReadiness";
 import { deleteCase as apiDeleteCase, fetchCases, updateCase as apiUpdateCase } from "@/components/admin/api";
 import type { AdminCaseRow, CaseStatus } from "@/components/admin/types";
 
@@ -80,6 +80,7 @@ export function MyCasesList() {
 
   async function togglePublish(c: AdminCaseRow) {
     const next: CaseStatus = c.status === "published" ? "draft" : "published";
+    if (next === "published" && !caseReadiness(c).approved) return;
     setBusyId(c.caseId);
     setCases((prev) => prev.map((x) => (x.caseId === c.caseId ? { ...x, status: next } : x)));
     try {
@@ -243,6 +244,8 @@ function CaseTile({
   onPublishToggle: () => void;
   onDelete: () => void;
 }) {
+  const readiness = caseReadiness(c);
+  const canPublish = c.status === "published" || readiness.approved;
   return (
     <Card className="flex h-full flex-col gap-3">
       <div className="flex items-start justify-between gap-2">
@@ -276,7 +279,14 @@ function CaseTile({
           </Button>
         </Link>
         <span className="flex-1" />
-        <Button size="sm" variant="ghost" onClick={onPublishToggle} loading={busy} disabled={busy}>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={onPublishToggle}
+          loading={busy}
+          disabled={busy || !canPublish}
+          title={!canPublish ? readiness.nextStepLabel : undefined}
+        >
           {c.status === "published" ? "Unpublish" : "Publish"}
         </Button>
         <IconButton

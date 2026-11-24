@@ -9,10 +9,14 @@ import { captureRemote, syncCapture, type CaptureRemote } from "./sync";
 import { trackFromJournal } from "./track";
 
 export type CapturePhase = "starting" | "recording" | "stopped";
+export const JOURNAL_BATCH_MS = 1500;
+export const JOURNAL_BATCH_MAX_ENTRIES = 250;
+
 export interface JournalRecorderOptions {
   caseId: string; orgId: string; viewer: RenderConfirmedViewer;
   store?: CaptureLocalStore; remote?: CaptureRemote; now?: () => number; id?: string;
   recorder?: TrackRecorder;
+  journalBatchMs?: number;
   onPhase?: (phase: CapturePhase) => void;
   onError?: (message: string) => void;
   onSync?: (acked: number) => void;
@@ -31,8 +35,10 @@ export class JournalRecorder {
   private readonly store: CaptureLocalStore;
   private readonly remote: CaptureRemote;
   private readonly now: () => number;
+  private readonly journalBatchMs: number;
   private local: LocalCapture;
   private journal: JournalEntry[] = [];
+  private pendingEntries: JournalEntry[] = [];
   private t0 = 0;
   private active = false;
   private stopping: Promise<RecorderResult> | null = null;
@@ -43,7 +49,11 @@ export class JournalRecorder {
   private uploading: Promise<void> | null = null;
   private offRender: (() => void) | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
-  private visibility = () => this.entry("discontinuity", { reason: "visibility_change", hidden: document.hidden });
+  private batchTimer: ReturnType<typeof setTimeout> | null = null;
+  private visibility = () => {
+    this.entry("discontinuity", { reason: "visibility_change", hidden: document.hidden });
+    if (typeof document !== "undefined" && document.hidden) this.flushJournal();
+  };
 
   constructor(private options: JournalRecorderOptions) {
     this.id = options.id ?? crypto.randomUUID(); // allocated before permission or capture
@@ -51,6 +61,7 @@ export class JournalRecorder {
     this.store = options.store ?? captureLocalStore;
     this.remote = options.remote ?? captureRemote;
     this.now = options.now ?? (() => performance.now());
+    this.journalBatchMs = options.journalBatchMs ?? JOURNAL_BATCH_MS;
     this.local = { orgId: options.orgId, manifest: newManifest(options.caseId, this.id), closed: false, synced: false };
   }
   get isRecording(): boolean { return this.active && !this.stopping; }
@@ -97,7 +108,38 @@ export class JournalRecorder {
     const entry: JournalEntry = { seq: this.journal.length, t, kind, ...(payload ? { payload } : {}), ...(snapshot ? { snapshot: structuredClone(snapshot), renderSeq: snapshot.renderSeq } : {}) };
     this.journal.push(entry);
     if (kind === "marker") this.options.onMarkers?.(structuredClone(retainedMarkers(this.journal)));
-    this.enqueue("journal", new Blob([JSON.stringify([entry])], { type: "application/json" }), t, t);
+    this.pendingEntries.push(entry);
+    // Coalesce high-frequency cursor/input/render streams into 1-2s chunks so a
+    // minute of recording produces ~40 chunks instead of 1,500+ CAS mutations.
+    const immediate =
+      kind === "marker" ||
+      kind === "annotation" ||
+      kind === "measurement" ||
+      this.pendingEntries.length >= JOURNAL_BATCH_MAX_ENTRIES ||
+      t - this.pendingEntries[0].t >= this.journalBatchMs;
+    if (immediate) {
+      this.flushJournal();
+    } else if (!this.batchTimer) {
+      this.batchTimer = setTimeout(() => {
+        this.batchTimer = null;
+        this.flushJournal();
+      }, this.journalBatchMs);
+    }
+  }
+  private flushJournal(): void {
+    if (this.batchTimer) {
+      clearTimeout(this.batchTimer);
+      this.batchTimer = null;
+    }
+    if (!this.pendingEntries.length) return;
+    const batch = this.pendingEntries;
+    this.pendingEntries = [];
+    this.enqueue(
+      "journal",
+      new Blob([JSON.stringify(batch)], { type: "application/json" }),
+      batch[0].t,
+      batch[batch.length - 1].t
+    );
   }
   private rendered = (view: RenderedView) => {
     if (view.at < this.t0) return;
@@ -154,6 +196,7 @@ export class JournalRecorder {
   }
   private async sync(): Promise<void> {
     if (this.uploading || this.storageError) return this.uploading ?? undefined;
+    if (this.active) this.flushJournal();
     this.uploading = (async () => {
       await this.pending;
       const retained = await this.store.get(this.id);
@@ -171,6 +214,7 @@ export class JournalRecorder {
     if (this.timer) clearInterval(this.timer);
     const result = await this.base.stop(); // flush final media while the journal is still listening
     this.entry("discontinuity", { reason: "capture_stopped" });
+    this.flushJournal();
     this.active = false;
     this.offRender?.(); this.offRender = null;
     if (typeof document !== "undefined") document.removeEventListener("visibilitychange", this.visibility);
@@ -188,6 +232,9 @@ export class JournalRecorder {
     await this.uploading;
     await this.sync();
     this.local = await this.store.get(this.id) ?? this.local;
+    if (this.local.synced) {
+      await this.store.pruneSynced?.({ keepSessionId: this.id }).catch(() => 0);
+    }
     this.options.onPhase?.("stopped");
     return { ...result, track: this.local.track ?? trackFromJournal(this.journal, this.local.manifest), micOffsetMs: this.local.manifest.offsets.audio ?? 0 };
   }
@@ -213,5 +260,8 @@ export async function recoverCapture(local: LocalCapture, store: CaptureLocalSto
   local.track = trackFromJournal(journal, local.manifest);
   await store.save(local);
   await syncCapture(local, store, remote);
+  if (local.synced) {
+    await store.pruneSynced?.({ keepSessionId: local.manifest.sessionId }).catch(() => 0);
+  }
   return local;
 }

@@ -12,7 +12,8 @@ export function CaptureStatus({ rr, controls }: { rr: UseRecordReplay; controls:
   const [checking, setChecking] = useState(false);
   const [reviewChecked, setReviewChecked] = useState(false);
   const [reviewing, setReviewing] = useState(false);
-  useEffect(() => { setReviewChecked(false); setViewStatus(""); }, [rr.track?.captureSessionId]);
+  const [reviewError, setReviewError] = useState("");
+  useEffect(() => { setReviewChecked(false); setReviewError(""); setViewStatus(""); }, [rr.track?.captureSessionId]);
   useEffect(() => {
     let active = true;
     void Promise.all((rr.recoverable ?? []).map(async local => [local.manifest.sessionId, (await captureLocalStore.chunks(local.manifest.sessionId)).filter(c => !c.acked).length] as const))
@@ -60,7 +61,14 @@ export function CaptureStatus({ rr, controls }: { rr: UseRecordReplay; controls:
           <Input type="checkbox" className="mt-1 h-4 w-4 shrink-0 p-0 accent-accent" checked={reviewChecked} onChange={e => setReviewChecked(e.target.checked)} />
           I reviewed the captured images, audio and viewport video and found no patient identifiers.
         </label>
-        <Button size="sm" variant="secondary" disabled={!reviewChecked || reviewing || rr.phase !== "idle"} onClick={async () => { setReviewing(true); try { await rr.reviewMedia?.(); } finally { setReviewing(false); } }}>Save media review</Button>
+        <Button size="sm" variant="secondary" disabled={!reviewChecked || reviewing || rr.phase !== "idle"} onClick={async () => {
+          setReviewing(true);
+          setReviewError("");
+          try { await rr.reviewMedia?.(); }
+          catch (err) { setReviewError(err instanceof Error ? err.message : "Could not save media review."); }
+          finally { setReviewing(false); }
+        }}>Save media review</Button>
+        {reviewError && <p role="alert" className="text-xs text-danger">{reviewError}</p>}
       </>}
     </Card>}
   </div>;
