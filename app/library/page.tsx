@@ -1,12 +1,12 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import {
-  getCourse,
-  listAuthors,
+  getMarketplaceCourse,
+  listMarketplaceAuthors,
   listCatalogCases,
   getCatalogFacets,
-  listCourses,
-  listPlaylists,
+  listMarketplaceCourses,
+  listMarketplacePlaylists,
   listEnrollmentsForUser,
   listProgressForUser,
   listCasesForOrg,
@@ -51,29 +51,33 @@ export default async function LibraryPage() {
 
   let rows: LockerCase[] = [];
   let lockerError: string | null = null;
-  try {
-    const cases = await listCasesForOrg(orgId, canManage ? {} : { status: "published" });
-    const shares = canManage ? await listActiveSharesForOrg(orgId) : [];
-    const shareByCase = new Map(shares.map((share) => [share.caseId, share]));
-    rows = cases.map((item) => {
-      const live = shareByCase.get(item.caseId);
-      return {
-        caseId: item.caseId,
-        title: item.title,
-        modality: item.modality,
-        status: item.status,
-        updatedAt: item.updatedAt,
-        studyCount: studyUidsForCase(item).length,
-        hasPack: caseHasTeachingPack(item),
-        sharePath: live ? sharePath(live.id) : null,
-        specialty: item.specialty,
-        difficulty: item.difficulty,
-        findingCount: item.findings.length,
-        clinicalHistory: item.clinicalHistory,
-      };
-    });
-  } catch (err) {
-    lockerError = err instanceof Error ? err.message : "Something went wrong.";
+  if (canManage) {
+    try {
+      const [cases, shares] = await Promise.all([
+        listCasesForOrg(orgId, {}),
+        listActiveSharesForOrg(orgId),
+      ]);
+      const shareByCase = new Map(shares.map((share) => [share.caseId, share]));
+      rows = cases.map((item) => {
+        const live = shareByCase.get(item.caseId);
+        return {
+          caseId: item.caseId,
+          title: item.title,
+          modality: item.modality,
+          status: item.status,
+          updatedAt: item.updatedAt,
+          studyCount: studyUidsForCase(item).length,
+          hasPack: caseHasTeachingPack(item),
+          sharePath: live ? sharePath(live.id) : null,
+          specialty: item.specialty,
+          difficulty: item.difficulty,
+          findingCount: item.findings.length,
+          clinicalHistory: item.clinicalHistory,
+        };
+      });
+    } catch (err) {
+      lockerError = err instanceof Error ? err.message : "Something went wrong.";
+    }
   }
 
   let initial: CatalogResponse | null = null;
@@ -83,9 +87,9 @@ export default async function LibraryPage() {
     const [cases, facets, authors, courses, playlists] = await Promise.all([
       listCatalogCases(orgId, { status: "published" }),
       getCatalogFacets(orgId),
-      listAuthors(orgId),
-      listCourses(orgId, { status: "published" }),
-      listPlaylists(orgId),
+      listMarketplaceAuthors(orgId),
+      listMarketplaceCourses(orgId, { status: "published" }),
+      listMarketplacePlaylists(orgId),
     ]);
     initial = toLearnerCatalog({ cases, facets, authors, courses, playlists });
 
@@ -94,9 +98,11 @@ export default async function LibraryPage() {
         listEnrollmentsForUser(session.user.id),
         listProgressForUser(session.user.id),
       ]);
-      const active = enrollments.filter((entry) => entry.status === "active" && entry.orgId === orgId);
+      const active = enrollments.filter((entry) => entry.status === "active");
       const progressByCourse = new Map(progressList.map((entry) => [entry.courseId, entry]));
-      const resolved = await Promise.all(active.map((entry) => getCourse(orgId, entry.courseId)));
+      const resolved = await Promise.all(
+        active.map((entry) => getMarketplaceCourse(orgId, entry.courseId))
+      );
       enrolledCourses = resolved
         .filter((course): course is NonNullable<typeof course> => course != null && !isPlaceholderCourse(course))
         .map((course) => ({
@@ -108,12 +114,20 @@ export default async function LibraryPage() {
     catalogError = err instanceof Error ? err.message : "Something went wrong.";
   }
 
+  const prefetchCaseIds = canManage
+    ? rows.map((item) => item.caseId)
+    : (initial?.cases ?? []).map((item) => item.caseId);
+
   return (
     <>
       <PageHeader
         breadcrumbs={<Breadcrumbs items={[{ label: "Home", href: "/" }, { label: "Library" }]} />}
         title="Library"
-        description="A case locker. Open a study in the viewer, or copy a link someone can open without an account. Teaching stays a separate step."
+        description={
+          canManage
+            ? "Manage studies in your case locker, copy share links, and browse curated courses."
+            : "Browse peer-reviewed radiology cases, courses, and guided teaching sessions."
+        }
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {canManage ? (
@@ -130,21 +144,33 @@ export default async function LibraryPage() {
         }
       />
 
-      {lockerError ? (
-        <DashboardError title="Couldn't load the library" message={lockerError} />
-      ) : (
-        <CaseLocker
-          cases={rows}
-          canManageShare={canManage}
-          addCaseHref={canManage ? "/studio/new" : undefined}
-        />
-      )}
+      {canManage &&
+        (lockerError ? (
+          <DashboardError title="Couldn't load the library" message={lockerError} />
+        ) : (
+          <CaseLocker
+            cases={rows}
+            canManageShare={canManage}
+            addCaseHref="/studio/new"
+          />
+        ))}
 
       <PageContainer className="pb-16">
-        <section id="courses" className="mt-4 flex flex-col gap-6 border-t border-subtle pt-10">
+        <section
+          id="courses"
+          className={
+            canManage
+              ? "mt-4 flex flex-col gap-6 border-t border-subtle pt-10"
+              : "flex flex-col gap-6"
+          }
+        >
           <SectionHeading
-            title="Courses"
-            description="Recorded teaches and curricula."
+            title={canManage ? "Courses" : "Catalog"}
+            description={
+              canManage
+                ? "Recorded teaches and curricula."
+                : "Published cases, courses, and guided playlists."
+            }
           />
           {catalogError || !initial ? (
             <DashboardError
@@ -167,7 +193,7 @@ export default async function LibraryPage() {
         </section>
       </PageContainer>
 
-      {rows.length > 0 ? <CasesPrefetcher caseIds={rows.map((item) => item.caseId)} /> : null}
+      {prefetchCaseIds.length > 0 ? <CasesPrefetcher caseIds={prefetchCaseIds} /> : null}
     </>
   );
 }

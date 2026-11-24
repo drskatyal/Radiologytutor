@@ -2260,7 +2260,7 @@ export function ViewerFrame({
                     active={!multi || activePane === 0}
                     onActivate={() => setActivePane(0)}
                     defaultTool={defaultTool}
-                    questionMarkHelp
+                    questionMarkHelp={!teaching}
                     features={features}
                     popOutOffered={popOutOffered}
                     startPlane={planeRequest?.pane === 0 ? planeRequest.plane : null}
@@ -2362,7 +2362,7 @@ export function ViewerFrame({
                           onActivate={() => setActivePane(pane)}
                           instanceId={`local-pane-${pane}`}
                           defaultTool={defaultTool}
-                          questionMarkHelp
+                          questionMarkHelp={!teaching}
                           features={features}
                           popOutOffered={popOutOffered}
                           startPlane={planeRequest?.pane === pane ? planeRequest.plane : null}

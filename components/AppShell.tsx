@@ -106,7 +106,7 @@ function MenuToggle({ open, onClick }: { open: boolean; onClick: () => void }) {
   return (
     <button
       type="button"
-      className="relative h-8 w-8 rounded-lg text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent md:hidden"
+      className="relative h-8 w-8 rounded-lg text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent lg:hidden"
       aria-expanded={open}
       aria-controls="mobile-menu"
       aria-label={open ? "Close menu" : "Open menu"}
@@ -312,7 +312,7 @@ export function AppShell({
                 />
                 <Wordmark />
               </Link>
-              <nav aria-label="Primary" className="hidden items-center gap-1 md:flex">
+              <nav aria-label="Primary" className="hidden items-center gap-1 lg:flex">
                 {flatNav.map((item) => {
                   const active = isActive(pathname, item.href);
                   const ItemIcon = item.icon;
@@ -334,7 +334,7 @@ export function AppShell({
                   );
                 })}
               </nav>
-              <div className="hidden md:block">
+              <div className="hidden lg:block">
                 <AuthCluster me={me} loading={meLoading} demoEnabled={demoEnabled} />
               </div>
               <MenuToggle open={menuOpen} onClick={() => setMenuOpen((value) => !value)} />
@@ -346,7 +346,7 @@ export function AppShell({
           <div
             id="mobile-menu"
             className={cn(
-              "fixed inset-0 z-30 bg-canvas/95 backdrop-blur-md transition-opacity duration-500 md:hidden",
+              "fixed inset-0 z-30 bg-canvas/95 backdrop-blur-md transition-opacity duration-500 lg:hidden",
               EASE,
               menuOpen ? "opacity-100" : "pointer-events-none opacity-0"
             )}

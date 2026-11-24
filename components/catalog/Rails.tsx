@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { motion, useReducedMotion } from "framer-motion";
+import { motion } from "framer-motion";
 import { ArrowRight, BookOpen, Building2, GraduationCap, ListMusic, Layers, Users } from "lucide-react";
 import { SectionHeading, VerifiedBadge } from "@/components/ui";
 import { difficultyLabel } from "@/lib/taxonomy";
@@ -35,7 +35,6 @@ function Rail({
 }
 
 const rowVariants = {
-  hidden: { opacity: 0, y: 8 },
   show: { opacity: 1, y: 0 },
 };
 
@@ -57,7 +56,6 @@ export function CoursesRail({
   description?: string;
   aside?: React.ReactNode;
 }) {
-  const reduce = useReducedMotion();
   if (courses.length === 0) return null;
   return (
     <Rail
@@ -80,7 +78,7 @@ export function CoursesRail({
         return (
           <motion.div
             key={course.id}
-            initial={reduce ? false : "hidden"}
+            initial={false}
             animate="show"
             variants={rowVariants}
             transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
@@ -135,7 +133,6 @@ export function TeachersRail({
   description?: string;
   aside?: React.ReactNode;
 }) {
-  const reduce = useReducedMotion();
   if (authors.length === 0) return null;
   return (
     <Rail
@@ -158,7 +155,7 @@ export function TeachersRail({
         return (
           <motion.div
             key={author.id}
-            initial={reduce ? false : "hidden"}
+            initial={false}
             animate="show"
             variants={rowVariants}
             transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
@@ -223,7 +220,6 @@ export function PlaylistsRail({
   description?: string;
   aside?: React.ReactNode;
 }) {
-  const reduce = useReducedMotion();
   if (playlists.length === 0) return null;
   return (
     <Rail
@@ -237,7 +233,7 @@ export function PlaylistsRail({
       {playlists.map((pl) => (
         <motion.div
           key={pl.id}
-          initial={reduce ? false : "hidden"}
+          initial={false}
           animate="show"
           variants={rowVariants}
           transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}

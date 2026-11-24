@@ -18,6 +18,7 @@ import {
   PageContainer,
   Skeleton,
   Textarea,
+  VerifiedBadge,
   useToast,
 } from "@/components/ui";
 import { StudioHeader } from "./StudioHeader";
@@ -191,7 +192,7 @@ export function ProfileEditor() {
             </div>
 
             {/* Live preview */}
-            <div className="lg:sticky lg:top-6 lg:self-start">
+            <div className="lg:sticky lg:top-24 lg:self-start">
               <Card>
                 <p className="mb-3 text-xs font-medium uppercase tracking-wide text-muted">
                   How you appear on a case
@@ -219,9 +220,15 @@ export function ProfileEditor() {
                   </div>
                 )}
                 <div className="mt-4 border-t border-subtle pt-3">
-                  <Badge variant="neutral">Unverified</Badge>
-                  <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
-                    Author verification is coming — credentials will be reviewed before this badge upgrades.
+                  <VerifiedBadge status={author?.verification} />
+                  <p className="mt-1.5 text-xs leading-relaxed text-muted">
+                    {author?.verification === "verified"
+                      ? "Verified author — your cases and courses display a verified badge in the catalog."
+                      : author?.verification === "pending"
+                        ? "Verification pending — an administrator is reviewing your credentials."
+                        : author?.verification === "rejected"
+                          ? "Verification not approved — update your credentials or institution before requesting another review."
+                          : "Not yet verified — add your credentials and institution so an administrator can verify your profile."}
                   </p>
                 </div>
               </Card>

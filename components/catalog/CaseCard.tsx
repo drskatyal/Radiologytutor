@@ -100,10 +100,9 @@ export function CaseCardGrid({
   return (
     <motion.ul
       className="flex flex-col"
-      initial="hidden"
+      initial={false}
       animate="show"
       variants={{
-        hidden: {},
         show: { transition: { staggerChildren: reduce ? 0 : 0.035 } },
       }}
     >
@@ -111,7 +110,6 @@ export function CaseCardGrid({
         <motion.li
           key={c.caseId}
           variants={{
-            hidden: reduce ? { opacity: 0 } : { opacity: 0, y: 8 },
             show: { opacity: 1, y: 0 },
           }}
           transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}

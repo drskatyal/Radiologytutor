@@ -16,6 +16,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Crosshair, ImageOff, Target } from "lucide-react";
 import { Button, Spinner } from "@/components/ui";
 import type { CornerstoneControls } from "@/components/CornerstoneViewer";
+import { ImageRectLayer } from "@/components/student/ImageRectLayer";
+import { useViewFrame } from "@/components/student/useViewFrame";
 import { ImagingLayout } from "@/components/viewer/ImagingLayout";
 import type { CaseSeries, ViewerSource } from "@/lib/viewerSource";
 
@@ -54,7 +56,7 @@ export function LocateStage({
 }: {
   courseId: string;
   questionId: string;
-  /** The learner's current pick, in normalized [0,1] viewport space. */
+  /** The learner's current pick, in normalized [0,1] image space. */
   answer?: { x_pct?: number; y_pct?: number };
   onLocate: (x_pct: number, y_pct: number) => void;
 }) {
@@ -70,6 +72,9 @@ export function LocateStage({
   const [activeSeriesIndex, setActiveSeriesIndex] = useState(0);
   const controls = useRef<CornerstoneControls | null>(null);
   const hitRef = useRef<HTMLButtonElement>(null);
+  const frame = useViewFrame(controls);
+  const frameRef = useRef(frame);
+  frameRef.current = frame;
 
   // Re-fetch whenever the learner moves to a different locate question.
   useEffect(() => {
@@ -148,8 +153,11 @@ export function LocateStage({
       if (!el) return;
       const r = el.getBoundingClientRect();
       if (r.width === 0 || r.height === 0) return;
-      const x = (e.clientX - r.left) / r.width;
-      const y = (e.clientY - r.top) / r.height;
+      const canvasX = e.clientX - r.left;
+      const canvasY = e.clientY - r.top;
+      const image = frameRef.current?.unproject(canvasX, canvasY);
+      const x = image ? image.x_pct : canvasX / r.width;
+      const y = image ? image.y_pct : canvasY / r.height;
       onLocate(Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y)));
       // One click places the mark and hands the viewer back, so the learner can
       // keep scrolling to check themselves before moving on.
@@ -229,35 +237,41 @@ export function LocateStage({
               chrome="edge"
               defaultTool="StackScroll"
               className="h-full w-full"
+              imageOverlay={
+                <div className="pointer-events-none absolute inset-0">
+                  <ImageRectLayer controls={controls}>
+                    {placed && (
+                      <span
+                        data-testid="locate-marker"
+                        className="pointer-events-none absolute z-20 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-accent/80 text-white shadow-[0_0_0_1px_#000,0_0_8px_rgba(0,0,0,0.6)]"
+                        style={{ left: `${placed.x * 100}%`, top: `${placed.y * 100}%` }}
+                        aria-hidden="true"
+                      >
+                        <Target className="h-3 w-3" />
+                      </span>
+                    )}
+                  </ImageRectLayer>
+
+                  {/* The click layer is mounted ONLY while marking. It covers
+                      the canvas and therefore swallows every pointer event, so
+                      leaving it up permanently would block scroll and W/L — the
+                      learner could not search the stack at all, which is most
+                      of the skill being assessed. Same reason StudentViewer
+                      gates its hit layer behind `locateMode`. */}
+                  {marking && (
+                    <button
+                      ref={hitRef}
+                      type="button"
+                      onClick={handleClick}
+                      className="pointer-events-auto absolute inset-0 z-10 cursor-crosshair bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60"
+                      aria-label="Click the image where the finding is located"
+                    />
+                  )}
+                </div>
+              }
             />
 
             {!viewerReady && <StageMessage spinner label="Preparing series…" />}
-
-            {/* The click layer is mounted ONLY while marking. It covers the
-                canvas and therefore swallows every pointer event, so leaving it
-                up permanently would block scroll and window/level — the learner
-                could not search the stack at all, which is most of the skill
-                being assessed. Same reason StudentViewer gates its hit layer
-                behind `locateMode`. */}
-            {marking && (
-              <button
-                ref={hitRef}
-                type="button"
-                onClick={handleClick}
-                className="absolute inset-x-0 bottom-14 top-0 z-10 cursor-crosshair focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60"
-                aria-label="Click the image where the finding is located"
-              />
-            )}
-
-            {placed && (
-              <span
-                className="pointer-events-none absolute z-20 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-accent bg-accent/30 text-accent"
-                style={{ left: `${placed.x * 100}%`, top: `${placed.y * 100}%` }}
-                aria-hidden="true"
-              >
-                <Target className="h-3 w-3" />
-              </span>
-            )}
           </ImagingLayout>
         )}
       </div>

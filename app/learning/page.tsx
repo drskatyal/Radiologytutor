@@ -7,8 +7,8 @@ import {
   Library,
 } from "lucide-react";
 import {
-  getCourse,
-  getCasesByIds,
+  getMarketplaceCourse,
+  getMarketplaceCasesByIds,
   listEnrollmentsForUser,
   listExamAttemptsForUser,
   listProgressForUser,
@@ -82,7 +82,6 @@ export default async function LearningPage() {
 
   const completedCaseIds = new Set<string>();
   for (const p of progressList) {
-    if (p.orgId !== orgId) continue;
     for (const id of p.completedCaseIds ?? []) completedCaseIds.add(id);
   }
   const closedExams = examAttempts.filter((a) => a.status === "closed");
@@ -96,18 +95,16 @@ export default async function LearningPage() {
 
   const examCases =
     examAttempts.length > 0
-      ? await getCasesByIds(
+      ? await getMarketplaceCasesByIds(
           orgId,
           Array.from(new Set(examAttempts.map((a) => a.caseId)))
         )
       : [];
   const examCaseById = new Map(examCases.map((c) => [c.caseId, c]));
 
-  const activeEnrollments = enrollments.filter(
-    (e) => e.status === "active" && e.orgId === orgId
-  );
+  const activeEnrollments = enrollments.filter((e) => e.status === "active");
   const enrolledCourses = (
-    await Promise.all(activeEnrollments.map((e) => getCourse(orgId, e.courseId)))
+    await Promise.all(activeEnrollments.map((e) => getMarketplaceCourse(orgId, e.courseId)))
   ).filter((c): c is Course => c != null && !isPlaceholderCourse(c));
 
   const progressByCourse = new Map(progressList.map((p) => [p.courseId, p]));
@@ -121,7 +118,7 @@ export default async function LearningPage() {
     .sort((a, b) => b.progress.updatedAt.localeCompare(a.progress.updatedAt));
 
   const wishlistCourses = (
-    await Promise.all(wishlist.map((w) => getCourse(orgId, w.courseId)))
+    await Promise.all(wishlist.map((w) => getMarketplaceCourse(orgId, w.courseId)))
   ).filter((c): c is Course => c != null && !isPlaceholderCourse(c));
 
   return (
