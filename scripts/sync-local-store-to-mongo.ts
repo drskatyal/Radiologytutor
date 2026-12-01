@@ -134,9 +134,14 @@ async function main() {
     linkedPatientIds.has(String(p.id ?? ""))
   );
 
-  const allReports = loadJsonDir(join(DATA_DIR, "deidReports")).filter((r) =>
-    linkedStudyIds.has(String(r.studyId ?? ""))
-  );
+  const allReports = loadJsonDir(join(DATA_DIR, "deidReports")).filter((r) => {
+    const uid = String(r.studyInstanceUID ?? "");
+    const sid = String(r.studyId ?? "");
+    return (
+      (uid && (linkedStudyUids.has(uid) || gcpStudyUids?.has(uid))) ||
+      (sid && linkedStudyIds.has(sid))
+    );
+  });
 
   const client = new MongoClient(MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
   await client.connect();
@@ -156,10 +161,9 @@ async function main() {
 
   console.log(`Rebuilding Courses, Playlists, and Graded Practice Tests in MongoDB (${MONGODB_DB})...`);
   const summary = await organizeCurriculumAndPracticeTests("org_demo");
-  console.log(
-    `  organized   : ${summary.courses} courses, ${summary.playlists} playlists, ${summary.assessments} practice tests`
-  );
+  console.log(`  organized   :`, summary);
   console.log(`DONE syncing GCP-verified teaching bank -> MongoDB (${MONGODB_DB})`);
+  process.exit(0);
 }
 
 main().catch((err) => {
