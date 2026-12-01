@@ -16,6 +16,12 @@ export function SiteFooter({ teaching }: { teaching?: React.ReactNode }) {
           <Link href="/library" className="text-secondary transition-colors duration-150 ease-draw hover:text-primary">
             Library
           </Link>
+          <Link href="/practice" className="text-secondary transition-colors duration-150 ease-draw hover:text-primary">
+            Practice &amp; Exams
+          </Link>
+          <a href="https://anatomy.flowrad.ai" className="text-secondary transition-colors duration-150 ease-draw hover:text-primary">
+            Normal Anatomy
+          </a>
           {teaching ?? (
             <Link href="/sign-up" className="text-secondary transition-colors duration-150 ease-draw hover:text-primary">
               Start teaching

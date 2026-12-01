@@ -28,6 +28,7 @@ interface NavItem {
   href: string;
   label: string;
   icon: Icon;
+  external?: boolean;
 }
 
 interface NavGroup {
@@ -65,6 +66,7 @@ function navGroups(showDeveloper: boolean, me: MeUser | null): NavGroup[] {
         { href: "/", label: "Home", icon: House },
         { href: "/library", label: "Library", icon: SquaresFour },
         { href: "/practice", label: "Practice", icon: ClipboardText },
+        { href: "https://anatomy.flowrad.ai", label: "Anatomy", icon: Scan, external: true },
         { href: "/learning", label: "My learning", icon: GraduationCap },
       ],
     },
@@ -318,19 +320,28 @@ export function AppShell({
               </Link>
               <nav aria-label="Primary" className="hidden items-center gap-1 lg:flex">
                 {flatNav.map((item) => {
-                  const active = isActive(pathname, item.href);
+                  const active = !item.external && isActive(pathname, item.href);
                   const ItemIcon = item.icon;
+                  const className = cn(
+                    "inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-colors duration-150",
+                    EASE,
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                    active ? "bg-accent/10 text-accent" : "text-secondary hover:bg-overlay hover:text-primary"
+                  );
+                  if (item.external) {
+                    return (
+                      <a key={item.href} href={item.href} className={className}>
+                        <ItemIcon className="h-4 w-4" weight="regular" aria-hidden="true" />
+                        {item.label}
+                      </a>
+                    );
+                  }
                   return (
                     <Link
                       key={item.href}
                       href={item.href}
                       aria-current={active ? "page" : undefined}
-                      className={cn(
-                        "inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-colors duration-150",
-                        EASE,
-                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
-                        active ? "bg-accent/10 text-accent" : "text-secondary hover:bg-overlay hover:text-primary"
-                      )}
+                      className={className}
                     >
                       <ItemIcon className="h-4 w-4" weight={active ? "fill" : "regular"} aria-hidden="true" />
                       {item.label}
@@ -367,25 +378,41 @@ export function AppShell({
           >
             <nav aria-label="Mobile" className="flex h-full flex-col justify-end gap-2 px-6 pb-12 pt-24">
               {flatNav.map((item, index) => {
-                const active = isActive(pathname, item.href);
+                const active = !item.external && isActive(pathname, item.href);
                 const ItemIcon = item.icon;
+                const className = cn(
+                  "flex items-center gap-3 rounded-lg px-3 py-2.5 text-2xl font-semibold transition-[transform,opacity] duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                  EASE,
+                  menuOpen ? "translate-y-0 opacity-100" : "translate-y-4 opacity-0",
+                  reduceMotion && "translate-y-0",
+                  active ? "bg-accent/10 text-accent" : "text-secondary hover:text-primary"
+                );
+                const style = {
+                  transitionDelay:
+                    menuOpen && !reduceMotion ? `${Math.min(index * 45, 220)}ms` : "0ms",
+                };
+                if (item.external) {
+                  return (
+                    <a
+                      key={item.href}
+                      href={item.href}
+                      tabIndex={menuOpen ? 0 : -1}
+                      style={style}
+                      className={className}
+                    >
+                      <ItemIcon className="h-6 w-6" weight="regular" aria-hidden="true" />
+                      {item.label}
+                    </a>
+                  );
+                }
                 return (
                   <Link
                     key={item.href}
                     href={item.href}
                     aria-current={active ? "page" : undefined}
                     tabIndex={menuOpen ? 0 : -1}
-                    style={{
-                      transitionDelay:
-                        menuOpen && !reduceMotion ? `${Math.min(index * 45, 220)}ms` : "0ms",
-                    }}
-                    className={cn(
-                      "flex items-center gap-3 rounded-lg px-3 py-2.5 text-2xl font-semibold transition-[transform,opacity] duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
-                      EASE,
-                      menuOpen ? "translate-y-0 opacity-100" : "translate-y-4 opacity-0",
-                      reduceMotion && "translate-y-0",
-                      active ? "bg-accent/10 text-accent" : "text-secondary hover:text-primary"
-                    )}
+                    style={style}
+                    className={className}
                   >
                     <ItemIcon className="h-6 w-6" weight={active ? "fill" : "regular"} aria-hidden="true" />
                     {item.label}
