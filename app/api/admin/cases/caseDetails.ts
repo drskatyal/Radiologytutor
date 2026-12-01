@@ -54,6 +54,8 @@ export interface CaseDetailBody {
   learningObjectives?: unknown;
   discussion?: unknown;
   references?: unknown;
+  rawReport?: unknown;
+  caseContextNote?: unknown;
 }
 
 /** Coerced, validated exam-grade detail fields ready to persist. */
@@ -68,6 +70,8 @@ export interface CleanCaseDetails {
   learningObjectives?: string[];
   discussion?: string;
   references?: string[];
+  rawReport?: string;
+  caseContextNote?: string;
 }
 
 /**
@@ -88,6 +92,8 @@ export function coerceCaseDetails(body: CaseDetailBody): CleanCaseDetails {
     learningObjectives: cleanStrList(body.learningObjectives),
     discussion: cleanStr(body.discussion),
     references: cleanStrList(body.references),
+    rawReport: cleanStr(body.rawReport),
+    caseContextNote: cleanStr(body.caseContextNote),
   };
 }
 
@@ -113,6 +119,8 @@ export function pickPresentDetails(
     "learningObjectives",
     "discussion",
     "references",
+    "rawReport",
+    "caseContextNote",
   ];
   for (const k of keys) {
     if (k in body) (out as Record<string, unknown>)[k] = cleaned[k];

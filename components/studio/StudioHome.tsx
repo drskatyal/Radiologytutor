@@ -72,7 +72,7 @@ export function StudioHome() {
   const recordTarget = drafts[0] ?? cases.find((c) => c.findingCount === 0);
 
   return (
-    <div className="animate-fade-in">
+    <div>
       <StudioHeader active="overview" />
       <PageContainer className="flex flex-col gap-8">
         {loading ? (
@@ -171,21 +171,30 @@ export function StudioHome() {
               {cases.length > 0 && (
                 <div
                   aria-label="Case readiness pipeline"
-                  className="grid gap-3 rounded-xl border border-subtle bg-elevated/60 p-4 sm:grid-cols-4"
+                  className="grid gap-4 rounded-xl border border-subtle bg-surface p-4 shadow-sm sm:grid-cols-4 sm:gap-0 sm:divide-x sm:divide-subtle"
                 >
                   {[
                     { step: "1. Study linked", count: pipelineCounts.studyLinked },
-                    { step: "2. Dictation captured", count: pipelineCounts.captured },
+                    { step: "2. Findings pinned", count: pipelineCounts.captured },
                     { step: "3. Findings approved", count: pipelineCounts.approved },
                     { step: "4. Published", count: pipelineCounts.live },
-                  ].map((stage) => (
-                    <div key={stage.step} className="flex flex-col gap-0.5">
-                      <span className="text-xs font-medium text-muted">{stage.step}</span>
-                      <span className="font-display text-lg font-semibold tabular-nums text-primary">
-                        {stage.count} / {cases.length}
-                      </span>
-                    </div>
-                  ))}
+                  ].map((stage) => {
+                    const pct = Math.round((stage.count / cases.length) * 100);
+                    return (
+                      <div key={stage.step} className="flex flex-col gap-1 sm:px-4 sm:first:pl-0 sm:last:pr-0">
+                        <span className="text-xs font-medium text-secondary">{stage.step}</span>
+                        <span className="font-display text-lg font-semibold tabular-nums text-primary">
+                          {stage.count} / {cases.length}
+                        </span>
+                        <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-overlay">
+                          <div
+                            className="h-full rounded-full bg-accent transition-[width] duration-200 ease-draw"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </section>
@@ -281,7 +290,10 @@ function TeachStep({
 }) {
   return (
     <li>
-      <Link href={href} className="block h-full">
+      <Link
+        href={href}
+        className="block h-full rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
+      >
         <Card interactive className="flex h-full flex-col gap-2">
           <div className="flex items-center gap-2">
             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-accent/40 bg-accent/10 font-display text-xs font-semibold tabular-nums text-accent">
@@ -311,10 +323,13 @@ function StatusLink({
   hint: string;
 }) {
   return (
-    <Link href={href} className="block h-full">
+    <Link
+      href={href}
+      className="block h-full rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
+    >
       <Card interactive className="flex h-full flex-col gap-1">
-        <p className="text-xs font-medium uppercase tracking-wide text-muted">{label}</p>
-        <p className="font-display text-2xl font-semibold tabular-nums text-primary">{value}</p>
+        <p className="text-xs font-medium text-secondary">{label}</p>
+        <p className="font-display text-3xl font-semibold tracking-tight tabular-nums text-primary">{value}</p>
         <p className="text-xs text-muted">{hint}</p>
       </Card>
     </Link>
@@ -335,7 +350,7 @@ function CaseSummary({ c }: { c: AdminCaseRow }) {
         </Badge>
       </div>
       <CaseReadinessPills c={c} />
-      <div className="mt-auto flex flex-wrap gap-1.5 pt-1">
+      <div className="mt-auto flex flex-wrap gap-1.5 border-t border-subtle/70 pt-3">
         <Link href={`/studio/cases/${encodeURIComponent(c.caseId)}`}>
           <Button size="sm" variant="secondary" leadingIcon={<PenLine className="h-3.5 w-3.5" aria-hidden="true" />}>
             Edit
@@ -343,8 +358,13 @@ function CaseSummary({ c }: { c: AdminCaseRow }) {
         </Link>
         {c.status === "draft" && (
           <Link href={`/studio/cases/${encodeURIComponent(c.caseId)}/record`}>
-            <Button size="sm" variant="ghost" leadingIcon={<Mic className="h-3.5 w-3.5" aria-hidden="true" />}>
-              Record
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-accent hover:bg-accent/10 hover:text-accent"
+              leadingIcon={<Mic className="h-3.5 w-3.5" aria-hidden="true" />}
+            >
+              Pin &amp; Record
             </Button>
           </Link>
         )}
@@ -355,7 +375,10 @@ function CaseSummary({ c }: { c: AdminCaseRow }) {
 
 function CourseSummary({ course }: { course: Course }) {
   return (
-    <Link href={`/course/${course.id}`} className="block h-full">
+    <Link
+      href={`/course/${course.id}`}
+      className="block h-full rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
+    >
       <Card interactive className="flex h-full flex-col gap-2">
         <div className="flex items-start justify-between gap-2">
           <h3 className="min-w-0 truncate text-sm font-semibold text-primary">{course.title}</h3>
@@ -374,32 +397,41 @@ function CourseSummary({ course }: { course: Course }) {
 
 function OverviewSkeleton() {
   return (
-    <div className="flex flex-col gap-8">
-      <div className="grid gap-4 sm:grid-cols-3">
-        {Array.from({ length: 3 }).map((_, i) => (
-          <Card key={`step-${i}`} className="flex flex-col gap-2">
-            <Skeleton className="h-7 w-32" />
-            <Skeleton className="h-3 w-full" />
-          </Card>
-        ))}
+    <div className="flex flex-col gap-8" aria-busy="true" aria-label="Loading studio">
+      <div className="flex flex-col gap-4">
+        <Skeleton className="h-5 w-40" />
+        <div className="grid gap-4 sm:grid-cols-3">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <Card key={`step-${i}`} className="flex flex-col gap-2">
+              <Skeleton className="h-7 w-32" />
+              <Skeleton className="h-3 w-full" />
+            </Card>
+          ))}
+        </div>
       </div>
-      <div className="grid gap-4 sm:grid-cols-3">
-        {Array.from({ length: 3 }).map((_, i) => (
-          <Card key={i} className="flex flex-col gap-2">
-            <Skeleton className="h-3 w-24" />
-            <Skeleton className="h-7 w-12" />
-            <Skeleton className="h-3 w-32" />
-          </Card>
-        ))}
+      <div className="flex flex-col gap-4">
+        <Skeleton className="h-5 w-32" />
+        <div className="grid gap-4 sm:grid-cols-3">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <Card key={i} className="flex flex-col gap-2">
+              <Skeleton className="h-3 w-24" />
+              <Skeleton className="h-8 w-12" />
+              <Skeleton className="h-3 w-32" />
+            </Card>
+          ))}
+        </div>
       </div>
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {Array.from({ length: 3 }).map((_, i) => (
-          <Card key={i} className="flex flex-col gap-3">
-            <Skeleton className="h-4 w-40" />
-            <Skeleton className="h-5 w-24" />
-            <Skeleton className="h-8 w-full" />
-          </Card>
-        ))}
+      <div className="flex flex-col gap-4">
+        <Skeleton className="h-5 w-28" />
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <Card key={i} className="flex flex-col gap-3">
+              <Skeleton className="h-4 w-40" />
+              <Skeleton className="h-5 w-24" />
+              <Skeleton className="h-8 w-full" />
+            </Card>
+          ))}
+        </div>
       </div>
     </div>
   );

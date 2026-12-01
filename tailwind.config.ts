@@ -77,6 +77,8 @@ const config: Config = {
       fontFamily: {
         sans: ["var(--font-sans)", "ui-sans-serif", "system-ui", "sans-serif"],
         display: ["var(--font-sans)", "ui-sans-serif", "system-ui", "sans-serif"],
+        serif: ["var(--font-serif)", "Georgia", "Cambria", "serif"],
+        mono: ["var(--font-mono)", "ui-monospace", "SFMono-Regular", "monospace"],
         hand: ["var(--font-hand)", "ui-rounded", "cursive"],
       },
       letterSpacing: {
@@ -89,8 +91,8 @@ const config: Config = {
         "3xl": "1.25rem",
       },
       boxShadow: {
-        sm: "0 1px 2px 0 rgb(18 18 18 / 0.06)",
-        md: "0 8px 24px -8px rgb(18 18 18 / 0.12)",
+        sm: "0 1px 2px 0 rgb(18 18 18 / 0.05), inset 0 1px 0 0 rgb(255 255 255 / 0.85)",
+        md: "0 8px 24px -8px rgb(18 18 18 / 0.10), 0 1px 2px 0 rgb(18 18 18 / 0.04), inset 0 1px 0 0 rgb(255 255 255 / 0.85)",
         lg: "0 24px 48px -16px rgb(18 18 18 / 0.16)",
         focus: "0 0 0 3px rgb(var(--accent) / 0.3)",
         glow: "0 0 0 1px rgb(var(--accent) / 0.4)",
@@ -107,7 +109,7 @@ const config: Config = {
           "100%": { boxShadow: "0 0 0 0 rgb(var(--accent) / 0)" },
         },
         "fade-in": {
-          from: { opacity: "0", transform: "scale(0.6)" },
+          from: { opacity: "0", transform: "scale(0.96)" },
           to: { opacity: "1", transform: "scale(1)" },
         },
         "fade-up": {
@@ -128,12 +130,12 @@ const config: Config = {
           to: { opacity: "0" },
         },
         "modal-in": {
-          from: { opacity: "0", transform: "translateY(8px) scale(0.98)" },
+          from: { opacity: "0", transform: "translateY(6px) scale(0.97)" },
           to: { opacity: "1", transform: "translateY(0) scale(1)" },
         },
         "modal-out": {
           from: { opacity: "1", transform: "translateY(0) scale(1)" },
-          to: { opacity: "0", transform: "translateY(8px) scale(0.98)" },
+          to: { opacity: "0", transform: "translateY(6px) scale(0.97)" },
         },
         spin: {
           to: { transform: "rotate(360deg)" },
@@ -152,11 +154,11 @@ const config: Config = {
       },
       animation: {
         "marker-pulse": "marker-pulse 1.6s infinite",
-        "fade-in": "fade-in 0.5s cubic-bezier(0.22, 1, 0.36, 1)",
-        "fade-up": "fade-up 0.6s cubic-bezier(0.22, 1, 0.36, 1)",
+        "fade-in": "fade-in 0.2s cubic-bezier(0.22, 1, 0.36, 1)",
+        "fade-up": "fade-up 0.28s cubic-bezier(0.22, 1, 0.36, 1)",
         "mic-pulse": "mic-pulse 1.5s infinite",
-        "overlay-in": "overlay-in 0.3s cubic-bezier(0.22, 1, 0.36, 1)",
-        "modal-in": "modal-in 0.5s cubic-bezier(0.22, 1, 0.36, 1)",
+        "overlay-in": "overlay-in 0.18s cubic-bezier(0.22, 1, 0.36, 1)",
+        "modal-in": "modal-in 0.22s cubic-bezier(0.22, 1, 0.36, 1)",
         shimmer: "shimmer 1.6s infinite",
         "slice-drift": "slice-drift 4.8s cubic-bezier(0.22, 1, 0.36, 1) infinite",
         "voice-level": "voice-level 1.2s cubic-bezier(0.22, 1, 0.36, 1) infinite",

@@ -31,7 +31,7 @@ function Reveal({ children, className }: { children: React.ReactNode; className?
         setShown(true);
         observer.disconnect();
       },
-      { threshold: 0.18 }
+      { threshold: 0.01 }
     );
     observer.observe(el);
     return () => observer.disconnect();
@@ -41,9 +41,11 @@ function Reveal({ children, className }: { children: React.ReactNode; className?
     <div
       ref={ref}
       className={cn(
-        "reveal transition-[opacity,transform] duration-700",
+        "reveal transition-[opacity,transform] duration-300 motion-reduce:transition-none",
         EASE,
-        shown ? "translate-y-0 opacity-100" : "translate-y-8 opacity-0 motion-reduce:translate-y-0",
+        shown
+          ? "translate-y-0 opacity-100"
+          : "translate-y-3 opacity-0 motion-reduce:translate-y-0 motion-reduce:opacity-100",
         className
       )}
     >
@@ -71,7 +73,7 @@ function TaglineReveal() {
     const pump = () => {
       frame = 0;
       if (stopped) return;
-      const line = window.innerHeight * 0.62;
+      const line = window.innerHeight * 0.8;
       let target = 0;
       for (const word of words) {
         if (word.getBoundingClientRect().top < line) target += 1;
@@ -118,7 +120,7 @@ function TaglineReveal() {
             className={cn(
               "transition-colors duration-500",
               EASE,
-              index < count ? "text-primary" : "text-primary/30"
+              index < count ? "text-primary" : "text-primary/35"
             )}
           >
             {word}
@@ -156,8 +158,8 @@ function ReplayFrames() {
         <li
           key={frame.id}
           className={cn(
-            "rounded-2xl border bg-surface p-2",
-            frame.id === "nodule" ? "border-accent" : "border-subtle"
+            "rounded-2xl border bg-surface p-2 transition-[border-color,box-shadow] duration-200 ease-draw",
+            frame.id === "nodule" ? "border-accent ring-1 ring-accent/25 shadow-md" : "border-subtle shadow-sm"
           )}
         >
           <div className="relative aspect-[4/3] overflow-hidden rounded-lg bg-imaging">
@@ -166,14 +168,18 @@ function ReplayFrames() {
               alt=""
               width={1280}
               height={720}
+              loading="lazy"
               draggable={false}
               className={cn("absolute inset-0 h-full w-full object-cover", frame.imageClass)}
             />
-            <span className="absolute bottom-3 left-3 rounded-md bg-white px-2 py-1 text-xs font-semibold text-primary">
+            <span className="absolute bottom-2.5 left-2.5 rounded-md bg-black/75 px-2.5 py-1 text-xs font-semibold text-white ring-1 ring-white/15 backdrop-blur-sm">
               {frame.label}
             </span>
           </div>
-          <p className="px-2 py-2 text-sm font-semibold tabular-nums text-secondary">Slice {frame.slice}</p>
+          <div className="px-2 py-2.5">
+            <p className="text-xs font-semibold tabular-nums text-primary">Slice {frame.slice}</p>
+            {frame.line && <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-muted">{frame.line}</p>}
+          </div>
         </li>
       ))}
     </ol>
@@ -198,11 +204,36 @@ const STEPS = [
 function TeachEntry({ demoEntry, teachHref }: { demoEntry: boolean; teachHref: string }) {
   if (demoEntry) return <LandingDemoEntry />;
   return (
-    <Link href={teachHref}>
-      <Button>Start teaching</Button>
-    </Link>
+    <div className="flex flex-wrap items-center gap-3">
+      <Link href={teachHref}>
+        <Button size="lg">Start teaching</Button>
+      </Link>
+      <Link href="/library">
+        <Button size="lg" variant="secondary">
+          Explore library
+        </Button>
+      </Link>
+    </div>
   );
 }
+
+const WORKFLOW_PILLARS = [
+  {
+    code: "01",
+    label: "Report-first pinning",
+    detail: "Paste a report, click finding cards, pin 1+ spots directly on the DICOM.",
+  },
+  {
+    code: "02",
+    label: "Exact viewport capture",
+    detail: "Every pin saves series, slice, WW/WL, zoom, pan, and hanging layout.",
+  },
+  {
+    code: "03",
+    label: "Grounded AI attending",
+    detail: "Tutor drives the scan strictly from your verified pins and voice pearls.",
+  },
+];
 
 export function Landing({
   teachHref,
@@ -214,26 +245,54 @@ export function Landing({
 }) {
   return (
     <div className="relative">
-      <section className="relative mx-auto grid max-w-7xl items-center gap-12 px-4 py-16 sm:px-8 md:grid-cols-12 md:py-24">
-        <div className="md:col-span-7">
-          <p className="text-sm font-semibold text-accent">Radiology teaching, on the study</p>
-          <h1 className="hero-text mt-4 max-w-[680px] text-4xl font-semibold tracking-tight text-balance sm:text-5xl md:text-6xl">
-            <span className="block">Teach a case once.</span>
-            <span className="block">The tutor replays it on the study.</span>
-          </h1>
-          <p className="mt-6 max-w-[680px] text-lg text-secondary text-pretty">
-            RadLearn records your scroll, window, and narration on the DICOM you already read.
-            Registrars replay that path with an AI tutor that stays on the finding.
-          </p>
-          <div className="mt-8">
-            <TeachEntry demoEntry={demoEntry} teachHref={teachHref} />
+      <section className="clinical-grid relative border-b border-subtle">
+        <div className="mx-auto grid max-w-7xl items-center gap-12 px-4 py-14 sm:px-8 md:grid-cols-12 md:py-20">
+          <div className="md:col-span-6 lg:col-span-6">
+            <div className="inline-flex items-center gap-2 rounded-full border border-subtle bg-surface px-3 py-1 text-xs font-semibold text-secondary shadow-sm">
+              <span className="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />
+              Radiology teaching, on the study
+            </div>
+            <h1 className="mt-5 max-w-[640px] pb-1 text-4xl font-semibold leading-[1.06] tracking-[-0.03em] text-primary text-balance sm:text-5xl lg:text-[3.5rem]">
+              <span className="block">Teach a case once.</span>
+              <span className="block">
+                The tutor replays it{" "}
+                <span className="font-serif font-normal italic tracking-[-0.01em] text-accent">
+                  on the study.
+                </span>
+              </span>
+            </h1>
+            <p className="mt-5 max-w-[54ch] text-base leading-relaxed text-secondary text-pretty sm:text-lg">
+              Pin findings straight from your radiology report onto the DICOM you already read.
+              Every click captures window, zoom, and layout so registrars train with an AI attending
+              that never hallucinates anatomy.
+            </p>
+            <div className="mt-7">
+              <TeachEntry demoEntry={demoEntry} teachHref={teachHref} />
+            </div>
+            <p className="mt-4 text-xs font-medium text-muted">
+              Built for consultant radiologists, fellowship directors, and registrars at the workstation.
+            </p>
           </div>
-          <p className="mt-4 max-w-[680px] text-sm text-secondary text-pretty">
-            For consultants and registrars who teach at the workstation.
-          </p>
+          <div className="md:col-span-6 lg:col-span-6">
+            <TeachStage />
+          </div>
         </div>
-        <div className="md:col-span-5 md:col-start-8">
-          <TeachStage />
+
+        {/* Crisp clinical capability strip anchored to the hero bottom edge */}
+        <div className="border-t border-subtle bg-surface/80 backdrop-blur-sm">
+          <div className="mx-auto grid max-w-7xl divide-y divide-subtle px-4 sm:px-8 md:grid-cols-3 md:divide-x md:divide-y-0">
+            {WORKFLOW_PILLARS.map((pillar) => (
+              <div key={pillar.code} className="flex items-start gap-3 py-4 md:px-6 md:first:pl-0 md:last:pr-0">
+                <span className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-accent">
+                  {pillar.code}
+                </span>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-primary">{pillar.label}</p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted">{pillar.detail}</p>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       </section>
 
@@ -253,31 +312,26 @@ export function Landing({
       </section>
 
       <section className="relative mx-auto max-w-7xl px-4 py-16 sm:px-8 md:py-20">
-        <ol className="flex flex-col gap-16">
-          {BENEFITS.map((benefit, index) => (
-            <li key={benefit.title}>
-              <Reveal>
-                <div className="grid items-end gap-6 md:grid-cols-2">
-                  <div className={cn("flex items-end gap-4", index % 2 === 1 && "md:order-2 md:justify-end")}>
-                    <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-accent/10 text-accent">
-                      <TeachMotif kind={MOTIFS[index] ?? "stack"} />
-                    </span>
-                    <p className="text-5xl font-semibold tabular-nums text-accent">0{index + 1}</p>
-                  </div>
-                  <div className={index % 2 === 1 ? "md:order-1" : undefined}>
-                    <h3 className="max-w-[680px] text-2xl font-semibold tracking-tight text-balance">
-                      {benefit.title}
-                    </h3>
-                    <p className="mt-4 max-w-[65ch] text-base text-secondary text-pretty">{benefit.body}</p>
-                  </div>
-                </div>
-              </Reveal>
-            </li>
-          ))}
-        </ol>
+        <Reveal>
+          <ul className="grid gap-10 md:grid-cols-2 md:gap-x-12 md:gap-y-12">
+            {BENEFITS.map((benefit, index) => (
+              <li key={benefit.title} className="flex flex-col gap-3 border-t border-subtle pt-6">
+                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent/10 text-accent">
+                  <TeachMotif kind={MOTIFS[index] ?? "stack"} />
+                </span>
+                <h3 className="max-w-[680px] text-xl font-semibold tracking-tight text-balance">
+                  {benefit.title}
+                </h3>
+                <p className="max-w-[60ch] text-base leading-relaxed text-secondary text-pretty">
+                  {benefit.body}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </Reveal>
       </section>
 
-      <section className="relative bg-surface">
+      <section className="relative border-y border-subtle bg-surface">
         <div className="mx-auto max-w-7xl px-4 py-20 sm:px-8 md:py-24">
           <TaglineReveal />
         </div>
@@ -286,13 +340,13 @@ export function Landing({
       <section className="relative mx-auto max-w-7xl px-4 py-16 sm:px-8 md:py-24">
         <Reveal>
           <h2 className="max-w-[680px] text-3xl font-semibold tracking-tight text-balance">How a teach is made</h2>
-          <ol className="mt-12 flex flex-col gap-10">
+          <ol className="mt-10 grid gap-8 md:grid-cols-3">
             {STEPS.map((step, index) => (
-              <li key={step.title} className="grid grid-cols-[auto_1fr] gap-6">
-                <span className="text-3xl font-semibold tabular-nums text-accent">0{index + 1}</span>
-                <div className="max-w-[65ch]">
-                  <h3 className="text-xl font-semibold text-balance">{step.title}</h3>
-                  <p className="mt-2 text-base text-secondary text-pretty">{step.body}</p>
+              <li key={step.title} className="flex flex-col gap-3 border-t border-subtle pt-6">
+                <span className="text-2xl font-semibold tabular-nums text-accent">0{index + 1}</span>
+                <div>
+                  <h3 className="text-lg font-semibold text-balance">{step.title}</h3>
+                  <p className="mt-2 text-base leading-relaxed text-secondary text-pretty">{step.body}</p>
                 </div>
               </li>
             ))}
@@ -308,7 +362,7 @@ export function Landing({
               <h2 className="max-w-[680px] text-3xl font-semibold tracking-tight text-balance">
                 Lung windows from the carina, then the nodule, then the mediastinum.
               </h2>
-              <p className="mt-4 max-w-[65ch] text-base text-secondary text-pretty">
+              <p className="mt-4 max-w-[65ch] text-base leading-relaxed text-secondary text-pretty">
                 You record that sequence once. The tutor drives the same slices, sets the same
                 window, and answers from the case you authored.
               </p>
@@ -323,11 +377,11 @@ export function Landing({
           <h2 id="faq-heading" className="max-w-[680px] text-3xl font-semibold tracking-tight text-balance">
             Questions before you record
           </h2>
-          <ul className="mt-12 flex flex-col gap-10">
+          <ul className="mt-10 divide-y divide-subtle border-y border-subtle">
             {LANDING_FAQ.map((item) => (
-              <li key={item.q} className="grid gap-3 md:grid-cols-2 md:gap-12">
+              <li key={item.q} className="grid gap-3 py-6 md:grid-cols-2 md:gap-12">
                 <h3 className="text-lg font-semibold text-balance">{item.q}</h3>
-                <p className="max-w-[65ch] text-base text-secondary text-pretty">{item.a}</p>
+                <p className="max-w-[65ch] text-base leading-relaxed text-secondary text-pretty">{item.a}</p>
               </li>
             ))}
           </ul>
@@ -336,17 +390,19 @@ export function Landing({
 
       <section className="relative mx-auto max-w-7xl px-4 py-16 sm:px-8 md:py-24">
         <Reveal>
-          <h2 className="max-w-[680px] text-4xl font-semibold tracking-tight text-balance sm:text-5xl">
-            <span className="block">Record the read once.</span>
-            <span className="block">Registrars replay it on the study.</span>
-          </h2>
-          <p className="mt-6 max-w-[65ch] text-base text-secondary text-pretty">
-            {demoEntry
-              ? "Enter as a teacher and record on a study you are allowed to use. Email sign-in stays available."
-              : "Create a teacher account. No card is required. You can stop using RadLearn whenever you choose."}
-          </p>
-          <div className="mt-8">
-            <TeachEntry demoEntry={demoEntry} teachHref={teachHref} />
+          <div className="rounded-2xl border border-subtle bg-surface p-8 shadow-sm sm:p-12">
+            <h2 className="max-w-[680px] text-4xl font-semibold leading-[1.1] tracking-tight text-balance sm:text-5xl">
+              <span className="block">Record the read once.</span>
+              <span className="block">Registrars replay it on the study.</span>
+            </h2>
+            <p className="mt-6 max-w-[65ch] text-base leading-relaxed text-secondary text-pretty">
+              {demoEntry
+                ? "Enter as a teacher and record on a study you are allowed to use. Email sign-in stays available."
+                : "Create a teacher account. No card is required. You can stop using RadLearn whenever you choose."}
+            </p>
+            <div className="mt-8">
+              <TeachEntry demoEntry={demoEntry} teachHref={teachHref} />
+            </div>
           </div>
         </Reveal>
       </section>

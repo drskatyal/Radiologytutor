@@ -4,73 +4,92 @@ import { useEffect, useState } from "react";
 import { cn } from "@/components/ui/cn";
 
 /**
- * Axial chest CT stills for the teaching card. Mediastinum reuses the carina
- * acquisition, cropped tighter and a stop darker — there is no third slice.
+ * Axial chest CT stills for the hero clinical console. Mediastinum reuses the
+ * carina acquisition, cropped tighter and a stop darker.
  */
 export const TEACH_BEATS = [
   {
     id: "carina",
     label: "Carina",
     slice: 34,
-    line: "Start at the carina.",
+    windowLabel: "W 1500 · L −600",
+    zoomLabel: "1.0×",
+    line: "Start at the carina on lung windows to orient airways and fissures.",
     src: "/brand/hero-carina.jpg",
     imageClass: "object-center",
+    pin: { x: 50.5, y: 37.5, align: "right" as const, tag: "Tracheal bifurcation" },
   },
   {
     id: "nodule",
     label: "Nodule",
     slice: 41,
-    line: "The nodule is in the right upper lobe.",
+    windowLabel: "W 1500 · L −600",
+    zoomLabel: "1.8×",
+    line: "Solid 1.8 cm left upper lobe pulmonary nodule — inspect margins on lung window.",
     src: "/brand/hero-nodule.jpg",
     imageClass: "object-center",
+    pin: { x: 65.6, y: 38.6, align: "left" as const, tag: "LUL pulmonary nodule" },
   },
   {
     id: "mediastinum",
     label: "Mediastinum",
     slice: 52,
-    line: "Then the mediastinum, same study.",
+    windowLabel: "W 400 · L +40",
+    zoomLabel: "1.3×",
+    line: "Switch to soft-tissue window and check station 4R paratracheal nodes.",
     src: "/brand/hero-carina.jpg",
-    imageClass: "origin-center scale-125 object-center brightness-[0.78]",
+    imageClass: "origin-center scale-125 object-center brightness-[0.76] contrast-110",
+    pin: { x: 45.5, y: 34, align: "right" as const, tag: "Station 4R node" },
   },
 ] as const;
 
 /**
- * A teaching card: stacked frames, a black film window, and the attending line
- * on the white surface under the window. The window is a photograph. The
- * header, finding pill, and spoken line stay live HTML.
+ * Interactive dark clinical reading-room console sitting on the daylight paper
+ * canvas. Visitors can click any finding beat or watch the tutor step through
+ * slices with live DICOM telemetry and a clinical reticle pin.
  */
 export function TeachStage({ compact = false }: { compact?: boolean }) {
-  const [line, setLine] = useState(0);
+  const [line, setLine] = useState(1);
+  const [paused, setPaused] = useState(false);
   const beat = TEACH_BEATS[line] ?? TEACH_BEATS[0];
 
   useEffect(() => {
+    if (paused) return;
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
     if (media.matches) return;
     const id = window.setInterval(() => {
       setLine((current) => (current + 1) % TEACH_BEATS.length);
-    }, 3200);
+    }, 3800);
     return () => window.clearInterval(id);
-  }, []);
+  }, [paused]);
 
   return (
-    <div className={cn("relative w-full", compact ? "max-w-md pt-6" : "max-w-xl pt-8")} aria-hidden="true">
-      <div className="absolute inset-x-8 top-0 h-16 rounded-2xl border border-strong bg-overlay motion-safe:animate-slice-drift" />
-      <div className="absolute inset-x-4 top-2 h-16 rounded-2xl border border-subtle bg-surface" />
-      <div className={cn("relative rounded-2xl border border-subtle bg-surface p-3 shadow-md", compact ? "mt-6" : "mt-8")}>
-        <div className="flex items-start justify-between gap-3 px-1 pb-3 pt-1">
-          <div className="min-w-0">
-            <p className={cn("font-semibold tracking-tight text-primary", compact ? "text-sm" : "text-base")}>
-              Lung windows
-            </p>
-            <p className="mt-0.5 text-sm tabular-nums text-secondary">
-              {beat.slice}/65 • W 1500 L −600
-            </p>
+    <div
+      className={cn("relative w-full", compact ? "max-w-md" : "max-w-xl")}
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+    >
+      <div className="overflow-hidden rounded-2xl border border-black/15 bg-[#0B0C0E] text-white shadow-[0_28px_64px_-24px_rgb(18_18_18/0.48)] ring-1 ring-inset ring-white/[0.07]">
+        {/* Workstation top telemetry bar */}
+        <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] bg-[#121418] px-3.5 py-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="h-2 w-2 shrink-0 rounded-full bg-accent-bright" aria-hidden="true" />
+            <span className="truncate font-mono text-[11px] font-medium tracking-wide text-white/85">
+              CT CHEST · AXIAL
+            </span>
+            <span className="hidden rounded bg-white/[0.07] px-1.5 py-0.5 font-mono text-[10px] text-white/60 sm:inline">
+              1.25mm
+            </span>
           </div>
-          <span className="shrink-0 rounded-full bg-accent px-3 py-1 text-xs font-semibold text-accent-foreground">
-            {beat.label}
-          </span>
+          <div className="flex shrink-0 items-center gap-2.5 font-mono text-[11px] tabular-nums text-white/65">
+            <span>{beat.windowLabel}</span>
+            <span className="text-white/25" aria-hidden="true">|</span>
+            <span className="text-white/90">S {beat.slice}/65</span>
+          </div>
         </div>
-        <div className={cn("relative overflow-hidden rounded-lg bg-imaging", compact ? "aspect-[4/3]" : "aspect-[16/10]")}>
+
+        {/* Pure-black DICOM imaging viewport (native 16:9 matches CT acquisition) */}
+        <div className="relative aspect-[16/9] overflow-hidden bg-imaging">
           {TEACH_BEATS.map((frame, index) => (
             <img
               key={frame.id}
@@ -80,24 +99,98 @@ export function TeachStage({ compact = false }: { compact?: boolean }) {
               height={720}
               draggable={false}
               className={cn(
-                "absolute inset-0 h-full w-full object-cover transition-opacity duration-700 ease-draw motion-reduce:transition-none",
+                "absolute inset-0 h-full w-full object-cover transition-opacity duration-500 ease-draw motion-reduce:transition-none",
                 frame.imageClass,
                 index === line ? "z-10 opacity-100" : "pointer-events-none opacity-0"
               )}
             />
           ))}
-        </div>
-        <div className="flex items-center gap-3 px-1 pb-1 pt-3">
-          <span className="flex h-4 items-end gap-1">
-            {[0, 1, 2, 3, 4].map((bar) => (
-              <span
-                key={bar}
-                className="h-4 w-0.5 origin-bottom rounded-full bg-accent motion-safe:animate-voice-level"
-                style={{ animationDelay: `${bar * 80}ms` }}
-              />
-            ))}
+
+          {/* PACS orientation markers */}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute left-2.5 top-1/2 z-20 -translate-y-1/2 font-mono text-[10px] font-medium text-white/40"
+          >
+            R
           </span>
-          <p className="min-w-0 text-sm font-semibold text-primary text-pretty">{beat.line}</p>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute right-2.5 top-1/2 z-20 -translate-y-1/2 font-mono text-[10px] font-medium text-white/40"
+          >
+            L
+          </span>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-2 left-3 z-20 font-mono text-[10px] tabular-nums text-white/45"
+          >
+            ZOOM {beat.zoomLabel} · 1×1
+          </span>
+
+          {/* Live animated clinical reticle pin locked to the authored finding */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute z-20 transition-[left,top] duration-500 ease-draw motion-reduce:transition-none"
+            style={{ left: `${beat.pin.x}%`, top: `${beat.pin.y}%` }}
+          >
+            <span className="absolute -left-4 -top-4 flex h-8 w-8 items-center justify-center rounded-full border-2 border-ink bg-ink/10 shadow-[0_0_20px_rgba(255,212,71,0.4)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-ink" />
+            </span>
+            <span
+              className={cn(
+                "hud-glass absolute -top-3.5 whitespace-nowrap rounded-md border border-ink/40 px-2 py-0.5 font-mono text-[10px] font-medium text-ink",
+                beat.pin.align === "left" ? "right-5" : "left-5"
+              )}
+            >
+              {beat.pin.tag}
+            </span>
+          </div>
+        </div>
+
+        {/* Interactive finding step selector + live attending narration */}
+        <div className="flex flex-col gap-3 border-t border-white/[0.08] bg-[#101216] px-3.5 py-3">
+          {!compact && (
+            <div className="flex items-center gap-1.5" role="tablist" aria-label="Sample teaching findings">
+              {TEACH_BEATS.map((frame, index) => {
+                const active = index === line;
+                return (
+                  <button
+                    key={frame.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setLine(index);
+                      setPaused(true);
+                    }}
+                    className={cn(
+                      "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-[background-color,color,border-color] duration-150 ease-draw focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-bright",
+                      active
+                        ? "bg-accent text-white shadow-sm"
+                        : "bg-white/[0.05] text-white/65 hover:bg-white/[0.1] hover:text-white"
+                    )}
+                  >
+                    <span className="font-mono text-[10px] tabular-nums opacity-75">0{index + 1}</span>
+                    {frame.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="flex items-start gap-2.5">
+            <span className="mt-0.5 flex h-4 shrink-0 items-end gap-0.5" aria-hidden="true">
+              {[0, 1, 2, 3, 4].map((bar) => (
+                <span
+                  key={bar}
+                  className="h-3.5 w-0.5 origin-bottom rounded-full bg-accent-bright motion-safe:animate-voice-level"
+                  style={{ animationDelay: `${bar * 85}ms` }}
+                />
+              ))}
+            </span>
+            <p className="min-w-0 text-xs leading-relaxed text-white/90 text-pretty sm:text-[13px]">
+              {beat.line}
+            </p>
+          </div>
         </div>
       </div>
     </div>

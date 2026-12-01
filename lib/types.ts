@@ -122,11 +122,19 @@ export interface FindingAnchor {
   zoom?: number;
   /** Pan in viewport CSS pixels at pin time. */
   pan?: [number, number];
+  /** Hanging layout active when this spot was pinned (e.g. "1x1", "1x2", "2x2"). */
+  layout?: string;
+  /** Focused viewport pane index (0-based) at pin time. */
+  activePane?: number;
+  /** Optional short label for this specific spot (e.g. "Arterial phase"). */
+  note?: string;
   /** Which pane in a multi-viewport layout (Phase 2). */
   viewportRole?: "primary" | "secondary" | "compare";
   /** Chronology role when the case spans studies. */
   studyRole?: "current" | "prior" | "baseline" | "followup";
 }
+
+export type FindingRole = "key" | "secondary" | "incidental" | "pertinent_negative";
 
 /**
  * One continuous authoring take: the radiologist speaks once while scrolling /
@@ -560,6 +568,10 @@ export interface Finding {
    * authored gold. The grader may not add findings beyond this list.
    */
   reportMustMention?: string[];
+  /** Pedagogical role when authored from a radiology report. */
+  role?: FindingRole;
+  /** Extra spoken or typed teaching context attached to this finding by the radiologist. */
+  authorContext?: string;
 }
 
 export interface CaseData {
@@ -620,6 +632,10 @@ export interface CaseData {
   discussion?: string;
   /** Citations / further reading (free-form lines or URLs). */
   references?: string[];
+  /** Source radiology report text used to seed and ground findings manually. */
+  rawReport?: string;
+  /** Case-level spoken or typed context (search pattern, vignette, key takeaway). */
+  caseContextNote?: string;
 
   /**
    * Continuous authoring takes for this case (optional). Findings may point

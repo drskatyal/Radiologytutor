@@ -784,6 +784,8 @@ export interface CreateCaseInput {
   learningObjectives?: string[];
   discussion?: string;
   references?: string[];
+  rawReport?: string;
+  caseContextNote?: string;
 }
 
 /**
@@ -822,6 +824,8 @@ export async function createCaseForOrg(orgId: string, input: CreateCaseInput): P
     learningObjectives: input.learningObjectives,
     discussion: input.discussion,
     references: input.references,
+    rawReport: input.rawReport,
+    caseContextNote: input.caseContextNote,
     createdAt: now,
     updatedAt: now,
   };

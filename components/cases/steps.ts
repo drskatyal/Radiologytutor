@@ -8,6 +8,6 @@ export type CaseFlowStepId = "details" | "upload" | "record" | "publish";
 export const CASE_FLOW_STEPS: { id: CaseFlowStepId; label: string; caption: string }[] = [
   { id: "details", label: "Details", caption: "Stem, diagnosis, pedagogy" },
   { id: "upload", label: "Upload DICOM", caption: "Study & series" },
-  { id: "record", label: "Record findings", caption: "Voice walk-through" },
+  { id: "record", label: "Pin findings", caption: "Report cards & mic" },
   { id: "publish", label: "Review & publish", caption: "Confirm & release" },
 ];

@@ -63,6 +63,19 @@ export interface LiveDriveCompare {
   marker?: LiveDrivePoint;
 }
 
+export interface LiveDriveSpot {
+  seriesInstanceUID?: string;
+  sopInstanceUID?: string;
+  sliceIndex?: number;
+  ww?: number;
+  wc?: number;
+  zoom?: number;
+  pan?: [number, number];
+  layout?: string;
+  marker?: LiveDrivePoint;
+  note?: string;
+}
+
 export interface LiveDrive {
   seriesInstanceUID?: string;
   sopInstanceUID?: string;
@@ -76,6 +89,10 @@ export interface LiveDrive {
   zoom?: number;
   panX?: number;
   panY?: number;
+  /** Authored hanging layout (e.g. "1x1", "1x2", "2x2") captured on pin. */
+  layout?: string;
+  /** All authored click spots for multi-anchor findings. */
+  spots?: LiveDriveSpot[];
   compare?: LiveDriveCompare;
 }
 
@@ -90,6 +107,8 @@ export interface LiveFinding {
   mimics: string[];
   reportLine?: string;
   landmark?: string;
+  /** Extra spoken or typed clinical context added by the author on this finding card. */
+  authorContext?: string;
   drive: LiveDrive;
   /** Copied from the finding. Omitted from the spoken instruction. */
   sketch?: LiveSketchAnchor;
@@ -100,6 +119,8 @@ export interface LiveTeachingPack {
   caseId: string;
   modality: string;
   clinicalQuestion?: string;
+  /** Case-level spoken or typed context from the radiologist (search pattern, vignette, takeaway). */
+  caseContextNote?: string;
   /** Withheld from the examiner prompt until the learner asks to be taught. */
   diagnosis?: string;
   /** Finding ids sorted by clinicalImportance (most urgent first). */
@@ -355,6 +376,36 @@ function driveFromFinding(finding: Finding): LiveDrive {
     drive.panX = camera.panX;
     drive.panY = camera.panY;
   }
+  const primaryLayout =
+    finding.anchors?.[0]?.layout?.trim() ||
+    finding.teachingGuide?.start?.layout?.trim() ||
+    finding.track?.start?.layout?.trim();
+  if (primaryLayout) drive.layout = primaryLayout;
+  if (finding.anchors && finding.anchors.length > 0) {
+    const spots: LiveDriveSpot[] = [];
+    for (const anchor of finding.anchors) {
+      const spot: LiveDriveSpot = {};
+      if (anchor.seriesInstanceUID?.trim()) spot.seriesInstanceUID = anchor.seriesInstanceUID.trim();
+      if (anchor.sopInstanceUID?.trim()) spot.sopInstanceUID = anchor.sopInstanceUID.trim();
+      const sSlice = finite(anchor.sliceIndex);
+      if (sSlice != null) spot.sliceIndex = Math.max(0, Math.round(sSlice));
+      const sWw = finite(anchor.windowWidth);
+      const sWc = finite(anchor.windowCenter);
+      if (sWw != null) spot.ww = sWw;
+      if (sWc != null) spot.wc = sWc;
+      const sZoom = finite(anchor.zoom);
+      if (sZoom != null) spot.zoom = sZoom;
+      if (anchor.pan && Number.isFinite(anchor.pan[0]) && Number.isFinite(anchor.pan[1])) {
+        spot.pan = [anchor.pan[0], anchor.pan[1]];
+      }
+      if (anchor.layout?.trim()) spot.layout = anchor.layout.trim();
+      const sMarker = pointOf(anchor.marker);
+      if (sMarker) spot.marker = sMarker;
+      if (anchor.note?.trim()) spot.note = anchor.note.trim();
+      if (Object.keys(spot).length) spots.push(spot);
+    }
+    if (spots.length > 1) drive.spots = spots;
+  }
   if (compare) {
     const next: LiveDriveCompare = {};
     const compareSeries = compare.seriesInstanceUID?.trim();
@@ -391,6 +442,9 @@ function cameraFromFinding(finding: Finding): { zoom?: number; panX?: number; pa
     for (const action of beat.actions) {
       if (action.type === "zoom") take(action.zoom, action.pan);
     }
+  }
+  if (zoom == null && finding.anchors?.[0]?.zoom != null) {
+    take(finding.anchors[0].zoom, finding.anchors[0].pan);
   }
   return { zoom, panX, panY };
 }
@@ -444,6 +498,7 @@ export function materializeLiveTeachingPack(input: {
   caseId: string;
   modality: string;
   clinicalQuestion?: string;
+  caseContextNote?: string;
   diagnosis?: string;
   findings: readonly Finding[];
   prose?: readonly LiveProse[];
@@ -481,6 +536,7 @@ export function materializeLiveTeachingPack(input: {
       mimics: mimics.length ? mimics : fromPoints,
       reportLine: cleanText(note?.reportLine) ?? cleanText(finding.reportGold),
       landmark: cleanText(note?.landmark) ?? cleanText(finding.landmark),
+      ...(cleanText(finding.authorContext) ? { authorContext: cleanText(finding.authorContext) } : {}),
       drive: driveFromFinding(finding),
       sketch: buildLiveSketch(finding),
       acts: actsFromFinding(finding),
@@ -492,12 +548,16 @@ export function materializeLiveTeachingPack(input: {
   for (const item of findings) {
     addUid(authored, item.drive.seriesInstanceUID);
     addUid(authored, item.drive.compare?.seriesInstanceUID);
+    for (const spot of item.drive.spots ?? []) addUid(authored, spot.seriesInstanceUID);
   }
 
   return {
     caseId: input.caseId,
     modality: input.modality || "CT",
     clinicalQuestion: cleanText(input.clinicalQuestion) ?? cleanText(input.prior?.clinicalQuestion),
+    ...(cleanText(input.caseContextNote) ?? cleanText(input.prior?.caseContextNote)
+      ? { caseContextNote: cleanText(input.caseContextNote) ?? cleanText(input.prior?.caseContextNote) }
+      : {}),
     diagnosis: cleanText(input.diagnosis) ?? cleanText(input.prior?.diagnosis),
     findingOrder: findings.map((item) => item.id),
     findings,
@@ -509,6 +569,7 @@ type PackCase = {
   caseId: string;
   modality?: string;
   clinicalHistory?: string;
+  caseContextNote?: string;
   primaryDiagnosis?: string;
   findings?: Finding[];
   studyRefs?: { seriesInstanceUIDs?: string[] }[];
@@ -523,6 +584,7 @@ export function resolveLiveTeachingPack(caseData: PackCase): LiveTeachingPack {
     caseId: caseData.caseId,
     modality: caseData.modality || "CT",
     clinicalQuestion: caseData.clinicalHistory,
+    caseContextNote: caseData.caseContextNote,
     diagnosis: caseData.primaryDiagnosis,
     findings,
     prose: caseData.liveTeachingPack?.findings,
@@ -584,12 +646,14 @@ function speakablePack(pack: LiveTeachingPack, mode: LiveMode, focusFindingId?: 
     mimics: item.mimics,
     reportLine: item.reportLine,
     landmark: item.landmark,
+    ...(item.authorContext ? { authorContext: item.authorContext } : {}),
     acts: item.acts,
   }));
   return {
     caseId: pack.caseId,
     modality: pack.modality,
     clinicalQuestion: pack.clinicalQuestion,
+    ...(pack.caseContextNote ? { caseContextNote: pack.caseContextNote } : {}),
     ...(mode === "teach_me" && pack.diagnosis ? { diagnosis: pack.diagnosis } : {}),
     findingOrder: pack.findingOrder,
     ...(focusFindingId ? { currentFindingId: focusFindingId } : {}),
@@ -685,6 +749,19 @@ function driveHits(pack: LiveTeachingPack): DriveHit[] {
         ww: drive.compare.ww,
         wc: drive.compare.wc,
         marker: drive.compare.marker,
+      });
+    }
+    for (const spot of drive.spots ?? []) {
+      hits.push({
+        findingId: item.id,
+        seriesInstanceUID: spot.seriesInstanceUID ?? drive.seriesInstanceUID,
+        sliceIndex: spot.sliceIndex,
+        ww: spot.ww,
+        wc: spot.wc,
+        marker: spot.marker,
+        zoom: spot.zoom,
+        panX: spot.pan?.[0],
+        panY: spot.pan?.[1],
       });
     }
   }

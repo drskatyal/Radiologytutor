@@ -7,9 +7,9 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { CircleAlert, Mic, Pencil, Play, Plus, Stethoscope, Trash2 } from "lucide-react";
+import { CircleAlert, Crosshair, Pencil, Play, Plus, Stethoscope, Trash2 } from "lucide-react";
+import { FilmPlane } from "@/components/brand/FilmPlane";
 import {
-  Badge,
   Button,
   Card,
   EmptyState,
@@ -115,7 +115,7 @@ export function MyCasesList() {
   }
 
   return (
-    <div className="animate-fade-in">
+    <div>
       <StudioHeader active="cases" />
       <PageContainer>
         {loading ? (
@@ -247,57 +247,94 @@ function CaseTile({
   const readiness = caseReadiness(c);
   const canPublish = c.status === "published" || readiness.approved;
   return (
-    <Card className="flex h-full flex-col gap-3">
-      <div className="flex items-start justify-between gap-2">
-        <h3 className="min-w-0 truncate text-sm font-semibold text-primary">{c.title}</h3>
-        <Badge variant={c.status === "published" ? "success" : "warning"}>{c.status}</Badge>
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <Badge variant="neutral">{c.modality}</Badge>
-        <Badge variant={c.findingCount > 0 ? "accent" : "neutral"}>
-          {c.findingCount} finding{c.findingCount === 1 ? "" : "s"}
-        </Badge>
-      </div>
-      <CaseReadinessPills c={c} />
-      <p className="truncate font-mono text-xs text-muted">{c.caseId}</p>
-      <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-1">
-        <Link href={`/studio/cases/${encodeURIComponent(c.caseId)}`}>
-          <Button size="sm" variant="secondary" leadingIcon={<Pencil className="h-3.5 w-3.5" aria-hidden="true" />}>
-            Edit
-          </Button>
-        </Link>
-        {c.status === "draft" && (
+    <Card padded={false} className="group flex h-full flex-col overflow-hidden transition-[border-color,box-shadow] duration-150 ease-draw hover:border-strong hover:shadow-md">
+      {/* Clinical scan plate header */}
+      <Link
+        href={
+          c.status === "draft"
+            ? `/studio/cases/${encodeURIComponent(c.caseId)}/record`
+            : `/studio/cases/${encodeURIComponent(c.caseId)}`
+        }
+        className="relative block h-28 w-full overflow-hidden border-b border-subtle bg-imaging focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+      >
+        <FilmPlane
+          modality={c.modality}
+          system={c.specialty}
+          className="h-full w-full rounded-none border-0"
+        >
+          <span className="pointer-events-none absolute right-2 top-2 rounded-md bg-black/75 px-2 py-0.5 text-[11px] font-medium capitalize text-white ring-1 ring-white/15 backdrop-blur-sm">
+            {c.status}
+          </span>
+          <span className="pointer-events-none absolute bottom-1.5 right-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-white/90 ring-1 ring-white/15">
+            {c.findingCount} finding{c.findingCount === 1 ? "" : "s"}
+          </span>
+        </FilmPlane>
+      </Link>
+
+      <div className="flex flex-1 flex-col gap-3 p-4">
+        <div className="min-w-0">
+          <Link
+            href={`/studio/cases/${encodeURIComponent(c.caseId)}`}
+            className="block truncate text-sm font-semibold tracking-tight text-primary transition-colors duration-150 hover:text-accent"
+          >
+            {c.title}
+          </Link>
+          {c.specialty && (
+            <p className="mt-0.5 truncate text-xs text-muted">{c.specialty}</p>
+          )}
+        </div>
+
+        <CaseReadinessPills c={c} />
+
+        <div className="mt-auto flex flex-wrap items-center gap-1.5 border-t border-subtle pt-3">
           <Link href={`/studio/cases/${encodeURIComponent(c.caseId)}/record`}>
-            <Button size="sm" variant="secondary" leadingIcon={<Mic className="h-3.5 w-3.5" aria-hidden="true" />}>
-              Continue recording
+            <Button
+              size="sm"
+              variant={c.status === "draft" ? "primary" : "secondary"}
+              leadingIcon={<Crosshair className="h-3.5 w-3.5" aria-hidden="true" />}
+            >
+              Pin & record
             </Button>
           </Link>
-        )}
-        <Link href={`/case/${encodeURIComponent(c.caseId)}`}>
-          <Button size="sm" variant="ghost" leadingIcon={<Play className="h-3.5 w-3.5" aria-hidden="true" />}>
-            Preview
+          <Link href={`/studio/cases/${encodeURIComponent(c.caseId)}`}>
+            <Button
+              size="sm"
+              variant="secondary"
+              leadingIcon={<Pencil className="h-3.5 w-3.5" aria-hidden="true" />}
+            >
+              Details
+            </Button>
+          </Link>
+          <Link href={`/case/${encodeURIComponent(c.caseId)}`}>
+            <Button
+              size="sm"
+              variant="ghost"
+              leadingIcon={<Play className="h-3.5 w-3.5" aria-hidden="true" />}
+            >
+              Preview
+            </Button>
+          </Link>
+          <span className="flex-1" />
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={onPublishToggle}
+            loading={busy}
+            disabled={busy || !canPublish}
+            title={!canPublish ? readiness.nextStepLabel : undefined}
+          >
+            {c.status === "published" ? "Unpublish" : "Publish"}
           </Button>
-        </Link>
-        <span className="flex-1" />
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={onPublishToggle}
-          loading={busy}
-          disabled={busy || !canPublish}
-          title={!canPublish ? readiness.nextStepLabel : undefined}
-        >
-          {c.status === "published" ? "Unpublish" : "Publish"}
-        </Button>
-        <IconButton
-          aria-label={`Delete ${c.title}`}
-          size="sm"
-          variant="danger"
-          onClick={onDelete}
-          disabled={busy}
-        >
-          <Trash2 className="h-4 w-4" aria-hidden="true" />
-        </IconButton>
+          <IconButton
+            aria-label={`Delete ${c.title}`}
+            size="sm"
+            variant="danger"
+            onClick={onDelete}
+            disabled={busy}
+          >
+            <Trash2 className="h-4 w-4" aria-hidden="true" />
+          </IconButton>
+        </div>
       </div>
     </Card>
   );

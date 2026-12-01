@@ -1,7 +1,7 @@
 import { headers } from "next/headers";
 import { seoForRequest } from "@/lib/hostSeo";
 import type { Metadata, Viewport } from "next";
-import { Manrope, Shantell_Sans } from "next/font/google";
+import { JetBrains_Mono, Manrope, Newsreader, Shantell_Sans } from "next/font/google";
 import { AppShell } from "@/components/AppShell";
 import { demoAuthEnabled } from "@/lib/auth";
 import "./globals.css";
@@ -13,6 +13,20 @@ const sans = Manrope({
   display: "swap",
   weight: ["400", "500", "600", "700"],
   variable: "--font-sans",
+});
+
+const serif = Newsreader({
+  subsets: ["latin"],
+  display: "swap",
+  style: ["normal", "italic"],
+  variable: "--font-serif",
+});
+
+const mono = JetBrains_Mono({
+  subsets: ["latin"],
+  display: "swap",
+  weight: ["400", "500", "600"],
+  variable: "--font-mono",
 });
 
 const hand = Shantell_Sans({
@@ -50,7 +64,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className={`${sans.variable} ${hand.variable}`}>
+    <html lang="en" className={`${sans.variable} ${serif.variable} ${mono.variable} ${hand.variable}`}>
       <body className="font-sans">
         <script
           dangerouslySetInnerHTML={{

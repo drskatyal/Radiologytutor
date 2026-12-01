@@ -28,15 +28,16 @@ export function CookieNotice() {
     <div
       role="region"
       aria-label="Cookie notice"
-      className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:justify-end"
+      className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:justify-end sm:px-4"
     >
-      <div className="pointer-events-auto flex w-full max-w-3xl items-center gap-3 rounded-2xl border border-subtle bg-surface p-3 shadow-md sm:w-auto sm:max-w-sm sm:p-4">
-        <p className="min-w-0 flex-1 text-xs text-secondary text-pretty sm:text-sm">
-          RadLearn uses a session cookie to keep you signed in. We do not run advertising cookies.
+      <div className="pointer-events-auto flex w-full max-w-md items-center gap-3 rounded-xl border border-subtle bg-surface/95 px-3.5 py-2 shadow-md backdrop-blur-md sm:w-auto">
+        <p className="min-w-0 flex-1 text-xs leading-snug text-secondary text-pretty">
+          Session cookie only — no advertising trackers.
         </p>
         <Button
           size="sm"
-          className="shrink-0"
+          variant="secondary"
+          className="h-7 shrink-0 px-2.5 text-xs"
           onClick={() => {
             try {
               window.localStorage.setItem(STORAGE_KEY, "1");

@@ -302,40 +302,46 @@ export function LandingDemoEntry() {
   const { busyId, error, signInAs } = useDemoSignIn();
 
   return (
-    <div className="flex flex-col items-start gap-4">
-      <Button
-        type="button"
-        loading={busyId === "start-teaching"}
-        disabled={busyId != null && busyId !== "start-teaching"}
-        onClick={() => signInAs("author", undefined, "start-teaching")}
-      >
-        Start teaching
-      </Button>
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-col items-start gap-3">
+      <div className="flex flex-wrap items-center gap-2.5">
         <Button
           type="button"
-          variant="secondary"
-          size="sm"
-          loading={busyId === "teacher"}
-          disabled={busyId != null && busyId !== "teacher"}
-          onClick={() => signInAs("author", undefined, "teacher")}
+          size="lg"
+          loading={busyId === "start-teaching"}
+          disabled={busyId != null && busyId !== "start-teaching"}
+          onClick={() => signInAs("author", undefined, "start-teaching")}
         >
-          Teacher
+          Start teaching
         </Button>
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          loading={busyId === "student"}
-          disabled={busyId != null && busyId !== "student"}
-          onClick={() => signInAs("student", undefined, "student")}
-        >
-          Student
-        </Button>
+        <div className="inline-flex items-center gap-1 rounded-xl border border-subtle bg-surface p-1 shadow-sm">
+          <span className="px-2 text-xs font-medium text-muted">Demo</span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-8 px-2.5 text-xs"
+            loading={busyId === "teacher"}
+            disabled={busyId != null && busyId !== "teacher"}
+            onClick={() => signInAs("author", undefined, "teacher")}
+          >
+            Teacher
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-8 px-2.5 text-xs"
+            loading={busyId === "student"}
+            disabled={busyId != null && busyId !== "student"}
+            onClick={() => signInAs("student", undefined, "student")}
+          >
+            Student
+          </Button>
+        </div>
       </div>
       <Link
         href="/sign-in"
-        className="text-sm font-semibold text-secondary underline-offset-4 transition-colors duration-300 ease-draw hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        className="text-xs font-semibold text-secondary underline-offset-4 transition-colors duration-150 ease-draw hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         Sign in with email
       </Link>

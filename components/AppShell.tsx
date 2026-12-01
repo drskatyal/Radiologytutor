@@ -106,7 +106,7 @@ function MenuToggle({ open, onClick }: { open: boolean; onClick: () => void }) {
   return (
     <button
       type="button"
-      className="relative h-8 w-8 rounded-lg text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent lg:hidden"
+      className="relative h-10 w-10 rounded-lg text-primary transition-[transform,background-color] duration-150 ease-draw hover:bg-overlay active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent lg:hidden"
       aria-expanded={open}
       aria-controls="mobile-menu"
       aria-label={open ? "Close menu" : "Open menu"}
@@ -114,16 +114,16 @@ function MenuToggle({ open, onClick }: { open: boolean; onClick: () => void }) {
     >
       <span
         className={cn(
-          "absolute left-2 right-2 top-1/2 h-px bg-current transition-transform duration-500",
+          "absolute left-2.5 right-2.5 top-1/2 h-[1.5px] bg-current transition-transform duration-200",
           EASE,
-          open ? "-translate-y-1/2 rotate-45" : "-translate-y-2"
+          open ? "-translate-y-1/2 rotate-45" : "-translate-y-[5px]"
         )}
       />
       <span
         className={cn(
-          "absolute left-2 right-2 top-1/2 h-px bg-current transition-transform duration-500",
+          "absolute left-2.5 right-2.5 top-1/2 h-[1.5px] bg-current transition-transform duration-200",
           EASE,
-          open ? "-translate-y-1/2 -rotate-45" : "translate-y-2"
+          open ? "-translate-y-1/2 -rotate-45" : "translate-y-[4px]"
         )}
       />
     </button>
@@ -134,11 +134,13 @@ function AuthCluster({
   me,
   loading,
   demoEnabled,
+  inStudio = false,
   onNavigate,
 }: {
   me: MeUser | null;
   loading: boolean;
   demoEnabled: boolean;
+  inStudio?: boolean;
   onNavigate?: () => void;
 }) {
   if (loading) return <Skeleton className="h-8 w-24 rounded-lg" />;
@@ -190,7 +192,7 @@ function AuthCluster({
         {displayName}
       </Link>
       <SignOutButton className="px-3 py-2 text-sm" />
-      {canSeeTeachNav(me) && (
+      {canSeeTeachNav(me) && !inStudio && (
         <Link href="/studio" onClick={onNavigate} className="hidden sm:block">
           <Button size="sm">Start teaching</Button>
         </Link>
@@ -300,7 +302,7 @@ export function AppShell({
                   : "from-canvas via-canvas to-transparent"
               )}
             />
-            <div className="pointer-events-auto relative mx-auto flex w-fit max-w-full items-center gap-2 rounded-2xl border border-subtle bg-surface/90 p-2 shadow-md backdrop-blur-md">
+            <div className="pointer-events-auto relative mx-auto flex w-fit max-w-full items-center gap-1.5 rounded-2xl border border-subtle bg-surface/92 p-1.5 shadow-md backdrop-blur-md">
               <Link
                 href="/"
                 className="group flex items-center gap-2 rounded-lg px-2 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
@@ -308,7 +310,7 @@ export function AppShell({
               >
                 <BrandMark
                   size="sm"
-                  className="transition-transform duration-500 ease-draw group-hover:-translate-y-0.5"
+                  className="transition-transform duration-200 ease-draw group-hover:-translate-y-0.5"
                 />
                 <Wordmark />
               </Link>
@@ -322,20 +324,26 @@ export function AppShell({
                       href={item.href}
                       aria-current={active ? "page" : undefined}
                       className={cn(
-                        "inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-colors duration-300",
+                        "inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-colors duration-150",
                         EASE,
                         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
                         active ? "bg-accent/10 text-accent" : "text-secondary hover:bg-overlay hover:text-primary"
                       )}
                     >
-                      <ItemIcon className="h-4 w-4" weight="regular" aria-hidden="true" />
+                      <ItemIcon className="h-4 w-4" weight={active ? "fill" : "regular"} aria-hidden="true" />
                       {item.label}
                     </Link>
                   );
                 })}
               </nav>
+              <span aria-hidden="true" className="hidden h-5 w-px bg-subtle lg:block" />
               <div className="hidden lg:block">
-                <AuthCluster me={me} loading={meLoading} demoEnabled={demoEnabled} />
+                <AuthCluster
+                  me={me}
+                  loading={meLoading}
+                  demoEnabled={demoEnabled}
+                  inStudio={pathname.startsWith("/studio")}
+                />
               </div>
               <MenuToggle open={menuOpen} onClick={() => setMenuOpen((value) => !value)} />
             </div>
@@ -345,8 +353,11 @@ export function AppShell({
         {!hideChrome && (
           <div
             id="mobile-menu"
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setMenuOpen(false);
+            }}
             className={cn(
-              "fixed inset-0 z-30 bg-canvas/95 backdrop-blur-md transition-opacity duration-500 lg:hidden",
+              "fixed inset-0 z-30 overscroll-contain bg-canvas/95 backdrop-blur-md transition-opacity duration-200 lg:hidden",
               EASE,
               menuOpen ? "opacity-100" : "pointer-events-none opacity-0"
             )}
@@ -364,30 +375,30 @@ export function AppShell({
                     tabIndex={menuOpen ? 0 : -1}
                     style={{
                       transitionDelay:
-                        menuOpen && !reduceMotion ? `${Math.min(index * 60, 340)}ms` : "0ms",
+                        menuOpen && !reduceMotion ? `${Math.min(index * 45, 220)}ms` : "0ms",
                     }}
                     className={cn(
-                      "flex items-center gap-3 rounded-lg px-3 py-2 text-2xl font-semibold transition-[transform_opacity] duration-500",
+                      "flex items-center gap-3 rounded-lg px-3 py-2.5 text-2xl font-semibold transition-[transform,opacity] duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
                       EASE,
-                      menuOpen ? "translate-y-0 opacity-100" : "translate-y-6 opacity-0",
+                      menuOpen ? "translate-y-0 opacity-100" : "translate-y-4 opacity-0",
                       reduceMotion && "translate-y-0",
-                      active ? "text-primary" : "text-secondary"
+                      active ? "bg-accent/10 text-accent" : "text-secondary hover:text-primary"
                     )}
                   >
-                    <ItemIcon className="h-6 w-6" weight="regular" aria-hidden="true" />
+                    <ItemIcon className="h-6 w-6" weight={active ? "fill" : "regular"} aria-hidden="true" />
                     {item.label}
                   </Link>
                 );
               })}
               <div
                 className={cn(
-                  "mt-6 transition-[transform_opacity] duration-500",
+                  "mt-6 transition-[transform,opacity] duration-200",
                   EASE,
-                  menuOpen ? "translate-y-0 opacity-100" : "translate-y-6 opacity-0",
+                  menuOpen ? "translate-y-0 opacity-100" : "translate-y-4 opacity-0",
                   reduceMotion && "translate-y-0"
                 )}
                 style={{
-                  transitionDelay: menuOpen && !reduceMotion ? `${Math.min(flatNav.length * 60, 340)}ms` : "0ms",
+                  transitionDelay: menuOpen && !reduceMotion ? `${Math.min(flatNav.length * 45, 220)}ms` : "0ms",
                 }}
               >
                 <AuthCluster
@@ -429,7 +440,7 @@ export function AppShell({
         </div>
         {/* The free viewer signs no one in and sets no cookie to view. */}
         {/* /viewer is static and sets no cookie; /viewer/local is part of Learn, which does. */}
-        {!readingRoom && pathname !== "/viewer" && <CookieNotice />}
+        {!readingRoom && pathname !== "/viewer" && !pathname.startsWith("/studio") && !me?.email && <CookieNotice />}
       </div>
     </ToastProvider>
   );
@@ -453,12 +464,17 @@ export function PageHeader({
   className,
 }: PageHeaderProps) {
   return (
-    <div className={cn("bg-canvas", className)}>
-      <div className="mx-auto flex max-w-7xl flex-col gap-4 px-4 py-8 sm:px-8">
+    <div className={cn("bg-canvas", children && "border-b border-subtle", className)}>
+      <div
+        className={cn(
+          "mx-auto flex max-w-7xl flex-col gap-4 px-4 sm:px-8",
+          children ? "pb-0 pt-8" : "py-8"
+        )}
+      >
         {breadcrumbs && <div className="flex flex-wrap items-center gap-2 text-xs text-secondary">{breadcrumbs}</div>}
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="min-w-0 max-w-[680px]">
-            <h1 className="text-2xl font-semibold tracking-tight text-primary text-balance">{title}</h1>
+            <h1 className="text-2xl font-semibold tracking-tight text-primary text-balance sm:text-3xl">{title}</h1>
             {description && <div className="mt-2 text-sm text-secondary text-pretty">{description}</div>}
           </div>
           {actions && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{actions}</div>}

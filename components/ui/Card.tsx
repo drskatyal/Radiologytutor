@@ -18,10 +18,10 @@ export function Card({
   return (
     <div
       className={cn(
-        "relative rounded-xl border border-subtle bg-elevated shadow-sm surface-hairline",
-        padded && "p-4",
+        "relative rounded-xl border border-subtle bg-elevated shadow-sm",
+        padded && "p-4 sm:p-5",
         interactive &&
-          "transition-[transform,border-color,box-shadow] duration-200 ease-out hover:-translate-y-0.5 hover:border-accent/40 hover:shadow-md",
+          "transition-[transform,border-color,box-shadow] duration-200 ease-draw [@media(hover:hover)]:hover:-translate-y-0.5 hover:border-accent/40 hover:shadow-md active:translate-y-0 active:scale-[0.99] focus-within:border-accent/50",
         className
       )}
       {...props}

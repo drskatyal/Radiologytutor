@@ -68,6 +68,8 @@ export async function POST(req: NextRequest, { params }: { params: { caseId: str
       segmentId: body.segmentId,
       reportGold: body.reportGold,
       reportMustMention: body.reportMustMention,
+      role: body.role,
+      authorContext: body.authorContext,
     };
     const updated = await createFinding(orgId, params.caseId, finding, (await requireSession()).id);
     return NextResponse.json(updated);

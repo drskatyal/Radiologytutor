@@ -195,6 +195,8 @@ export interface CaseDetailsInput {
   learningObjectives?: string[];
   discussion?: string;
   references?: string[];
+  rawReport?: string;
+  caseContextNote?: string;
 }
 
 export interface CreateCaseInput extends CaseDetailsInput {

@@ -22,7 +22,7 @@ import type { OpenSlice } from "@/lib/viewerLoad";
 import { seriesForSource, type CaseSeries, type ViewerSource } from "@/lib/viewerSource";
 import type { CornerstoneControls } from "@/components/CornerstoneViewer";
 import { ReplayOverlay, type ReplayOverlayHandle } from "@/components/ReplayOverlay";
-import { ViewerFrame, type FrameInitialView } from "@/components/viewer/ViewerFrame";
+import { ViewerFrame, type FrameInitialView, type FrameState } from "@/components/viewer/ViewerFrame";
 import type { TeachingLayer } from "@/lib/teachingLayer";
 import type { ViewerEvent } from "@/lib/types";
 import type { RecordPhase } from "./useRecordReplay";
@@ -65,6 +65,10 @@ export function RecordStage({
   annotateMode = false,
   onAnnotateClick,
   annotateSlot,
+  pinningTarget = null,
+  onPinClick,
+  pinsSlot,
+  onFrameState,
   sketchLayer,
   sketchPalette,
   sketchTools = null,
@@ -100,6 +104,17 @@ export function RecordStage({
   onAnnotateClick?: (x: number, y: number) => void;
   /** Rendered inside the imaging overlay (e.g. AnnotatePopover). */
   annotateSlot?: ReactNode;
+  /**
+   * Report-first grounding mode: when set, clean single left-clicks (<5px drag)
+   * pin a spot onto the armed finding card without blocking wheel scroll,
+   * window/level drags, zoom, pan, or layout switching.
+   */
+  pinningTarget?: { label: string; spotCount: number } | null;
+  onPinClick?: (x: number, y: number) => void;
+  /** Rendered inside the imaging overlay to show pinned spots for the active finding. */
+  pinsSlot?: ReactNode;
+  /** Live hanging layout and active pane changes from ViewerFrame. */
+  onFrameState?: (state: FrameState) => void;
   /** Teacher sketch ink + capture layer (Studio). Sits above the replay laser. */
   sketchLayer?: ReactNode;
   /**
@@ -211,12 +226,30 @@ export function RecordStage({
         )}
 
         {annotateSlot}
+        {pinsSlot}
 
         {clickToAnnotate && (
           <div className="pointer-events-none absolute inset-x-3 bottom-3 z-10 flex justify-center">
-            <span className="rounded-md bg-black/80 px-3 py-2 text-xs font-medium text-white shadow-lg ring-1 ring-white/25">
+            <span className="rounded-md bg-black/80 px-3 py-2 text-xs font-medium text-white shadow-lg ring-1 ring-white/25 backdrop-blur-sm">
               Click the finding to place a marker and dictate
             </span>
+          </div>
+        )}
+
+        {!clickToAnnotate && pinningTarget && phase === "idle" && ready && (
+          <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex justify-center">
+            <div className="flex items-center gap-2 rounded-lg bg-black/85 px-3 py-1.5 text-xs text-white shadow-lg ring-1 ring-accent/60 backdrop-blur-sm">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-ink" aria-hidden="true" />
+              <span className="max-w-[26ch] truncate font-semibold text-white">
+                Pinning: {pinningTarget.label || "Untitled finding"}
+              </span>
+              <span className="tabular-nums text-white/75">
+                ({pinningTarget.spotCount} {pinningTarget.spotCount === 1 ? "spot" : "spots"})
+              </span>
+              <span className="hidden text-white/60 sm:inline">
+                Click to pin · Drag W/L · Wheel scroll · Esc done
+              </span>
+            </div>
           </div>
         )}
 
@@ -294,10 +327,16 @@ export function RecordStage({
       onClick={e => {
       const press = markerPress.current; markerPress.current = null;
       if (!press || press.moved || Math.hypot(e.clientX - press.x, e.clientY - press.y) > 5) return;
-      if ((phase !== "recording" && phase !== "starting") || sketchTools?.active || isNonMarkerTarget(e.target)) return;
-      const point = normFromEvent(e); if (point) onMarker?.(point.x, point.y);
+      if (sketchTools?.active || isNonMarkerTarget(e.target)) return;
+      const point = normFromEvent(e);
+      if (!point) return;
+      if (phase === "recording" || phase === "starting") {
+        onMarker?.(point.x, point.y);
+      } else if (phase === "idle" && ready && pinningTarget && onPinClick) {
+        onPinClick(point.x, point.y);
+      }
     }}>
-      <ViewerFrame key={attempt} tone="page" fill={fill} source={frameSource} teaching={teaching} initial={initial} />
+      <ViewerFrame key={attempt} tone="page" fill={fill} source={frameSource} teaching={teaching} initial={initial} onFrameState={onFrameState} />
     </div>
   );
 }

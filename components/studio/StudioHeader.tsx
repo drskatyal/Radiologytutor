@@ -14,15 +14,15 @@ import { Button, Tabs } from "@/components/ui";
 export type StudioTab = "overview" | "cases" | "courses" | "profile";
 
 const TABS: { value: StudioTab; label: string; href: string; icon: React.ReactNode }[] = [
-  { value: "overview", label: "Home", href: "/studio", icon: <House className="h-4 w-4" /> },
-  { value: "cases", label: "My cases", href: "/studio/cases", icon: <LayoutGrid className="h-4 w-4" /> },
+  { value: "overview", label: "Home", href: "/studio", icon: <House className="h-4 w-4" aria-hidden="true" /> },
+  { value: "cases", label: "My cases", href: "/studio/cases", icon: <LayoutGrid className="h-4 w-4" aria-hidden="true" /> },
   {
     value: "courses",
     label: "Courses & playlists",
     href: "/studio/courses",
-    icon: <GraduationCap className="h-4 w-4" />,
+    icon: <GraduationCap className="h-4 w-4" aria-hidden="true" />,
   },
-  { value: "profile", label: "Profile", href: "/studio/profile", icon: <UserRound className="h-4 w-4" /> },
+  { value: "profile", label: "Profile", href: "/studio/profile", icon: <UserRound className="h-4 w-4" aria-hidden="true" /> },
 ];
 
 export function StudioHeader({ active }: { active: StudioTab }) {
@@ -40,6 +40,7 @@ export function StudioHeader({ active }: { active: StudioTab }) {
     >
       <Tabs
         variant="underline"
+        className="border-b-0"
         value={active}
         onValueChange={(v) => {
           const tab = TABS.find((t) => t.value === v);

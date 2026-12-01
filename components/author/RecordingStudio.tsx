@@ -67,6 +67,14 @@ import type { CornerstoneControls } from "@/components/CornerstoneViewer";
 import type { ReplayOverlayHandle } from "@/components/ReplayOverlay";
 import { CaptureStatus } from "@/components/record/CaptureStatus";
 import { RecordStage } from "@/components/record/RecordStage";
+import type { FrameState } from "@/components/viewer/ViewerFrame";
+import { GroundedPinsOverlay, ReportGrounder } from "@/components/author/ReportGrounder";
+import {
+  draftsFromSavedFindings,
+  parseRadiologyReport,
+  type GroundedSpot,
+  type ReportFindingDraft,
+} from "@/lib/reportParser";
 import { TeacherSketchLayer, type TeacherSketchLayerHandle } from "@/components/author/sketch/TeacherSketchLayer";
 import {
   SketchShortcutHint,
@@ -309,7 +317,36 @@ export function RecordingStudio({
   useEffect(() => {
     setInlineMediaChecked(false);
   }, [rr.track?.captureSessionId]);
-  const [captureTab, setCaptureTab] = useState<"sequence" | "speak" | "walk">("sequence");
+  const [captureTab, setCaptureTab] = useState<"report" | "sequence" | "speak" | "walk">("report");
+  const [rawReport, setRawReport] = useState<string>(() => initialCase.rawReport ?? "");
+  const [caseContextNote, setCaseContextNote] = useState<string>(
+    () => initialCase.caseContextNote ?? initialCase.discussion ?? ""
+  );
+  const initialReportSeed = useMemo(() => {
+    const saved = draftsFromSavedFindings(initialCase.findings);
+    if (saved.length > 0) {
+      return { drafts: saved, armedId: saved[0]?.id ?? null };
+    }
+    if (initialCase.rawReport?.trim()) {
+      const parsed = parseRadiologyReport(initialCase.rawReport).findings;
+      const firstActionable = parsed.find((f) => f.role !== "pertinent_negative") ?? parsed[0];
+      return { drafts: parsed, armedId: firstActionable?.id ?? null };
+    }
+    return { drafts: [] as ReportFindingDraft[], armedId: null as string | null };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialCase.caseId]);
+  const [reportDrafts, setReportDrafts] = useState<ReportFindingDraft[]>(
+    () => initialReportSeed.drafts
+  );
+  const [armedReportId, setArmedReportId] = useState<string | null>(
+    () => initialReportSeed.armedId
+  );
+  const frameStateRef = useRef<FrameState>({
+    layout: "1x1",
+    activePane: 0,
+    seriesInstanceUID: null,
+  });
+  const [liveSliceIndex, setLiveSliceIndex] = useState<number | undefined>(undefined);
   const captureApi = useRef<TeacherCaptureApi | null>(null);
   const [captureKey, setCaptureKey] = useState(0);
   const [captureNotice, setCaptureNotice] = useState<string | null>(null);
@@ -484,7 +521,95 @@ export function RecordingStudio({
   const onReady = useCallback((c: CornerstoneControls) => {
     controls.current = c;
     setReady(true);
+    setLiveSliceIndex(c.getStartState().sliceIndex);
   }, []);
+
+  const handleFrameState = useCallback((state: FrameState) => {
+    frameStateRef.current = state;
+  }, []);
+
+  const handleStageEvent = useCallback(
+    (e: ViewerEvent) => {
+      if (e.type === "slice") setLiveSliceIndex(e.index);
+      rr.onViewerEvent(e);
+    },
+    [rr]
+  );
+
+  const armedReportDraft = useMemo(
+    () =>
+      captureTab === "report" && armedReportId
+        ? reportDrafts.find((d) => d.id === armedReportId) ?? null
+        : null,
+    [captureTab, armedReportId, reportDrafts]
+  );
+
+  const handleReportPinClick = useCallback(
+    (x: number, y: number) => {
+      if (!armedReportId || rr.phase !== "idle") return;
+      const start = controls.current?.getStartState();
+      const frame = frameStateRef.current;
+      const active = series[activeSeriesIndex];
+      const seriesUID =
+        frame.seriesInstanceUID ||
+        (!usingSample ? active?.seriesInstanceUID : controls.current?.activeSeriesUID);
+      const studyUID = !usingSample ? active?.studyInstanceUID : undefined;
+      const newSpot: GroundedSpot = {
+        id: `spot_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        studyInstanceUID: studyUID,
+        seriesInstanceUID: seriesUID,
+        sopInstanceUID: start?.sopInstanceUID,
+        sliceIndex: start?.sliceIndex,
+        marker: { x_pct: x, y_pct: y, shape: "circle" },
+        windowWidth: start?.ww,
+        windowCenter: start?.wc,
+        zoom: start?.zoom,
+        pan: start?.pan,
+        layout: frame.layout,
+        activePane: frame.activePane,
+        seriesLabel: active?.description || undefined,
+      };
+      if (typeof start?.sliceIndex === "number") {
+        setLiveSliceIndex(start.sliceIndex);
+      }
+      setReportDrafts((prev) =>
+        prev.map((d) =>
+          d.id === armedReportId ? { ...d, spots: [...d.spots, newSpot] } : d
+        )
+      );
+    },
+    [armedReportId, rr.phase, series, activeSeriesIndex, usingSample]
+  );
+
+  const handleJumpToSpot = useCallback(
+    async (spot: GroundedSpot) => {
+      const c = controls.current;
+      if (!c) return;
+      if (spot.seriesInstanceUID) {
+        const idx = series.findIndex((s) => s.seriesInstanceUID === spot.seriesInstanceUID);
+        if (idx >= 0 && idx !== activeSeriesIndex) {
+          setActiveSeriesIndex(idx);
+          c.showSeries(spot.seriesInstanceUID);
+          await c.settle();
+        }
+      }
+      await c.showState(
+        {
+          sliceIndex: spot.sliceIndex,
+          sopInstanceUID: spot.sopInstanceUID,
+          windowWidth: spot.windowWidth,
+          windowCenter: spot.windowCenter,
+          zoom: spot.zoom,
+          pan: spot.pan,
+        },
+        280
+      );
+      if (typeof spot.sliceIndex === "number") {
+        setLiveSliceIndex(spot.sliceIndex);
+      }
+    },
+    [series, activeSeriesIndex]
+  );
 
   const hasTrack = !!rr.track && (rr.track.events.length > 0 || !!rr.track.journal?.length);
   const recording = ["starting", "recording", "stopping"].includes(rr.phase);
@@ -1145,7 +1270,7 @@ export function RecordingStudio({
         teacherPhase !== "processing"));
 
   return (
-    <div className="flex animate-fade-in flex-col lg:h-dvh lg:overflow-hidden">
+    <div className="flex flex-col lg:h-dvh lg:overflow-hidden">
       {/* One compact row: where you are, the case, and the two exits (draft /
           publish). The floating site nav is hidden on this route
           (components/AppShell.tsx) so the viewer gets the screen. */}
@@ -1252,10 +1377,31 @@ export function RecordingStudio({
                 elapsedMs={rr.elapsedMs}
                 progress={rr.progress}
                 onReady={onReady}
-                onEvent={rr.onViewerEvent}
+                onEvent={handleStageEvent}
                 onCursor={rr.onCursor}
                 onMarker={rr.onMarker}
+                onFrameState={handleFrameState}
                 annotateMode={annotateMode && !pendingMarker && sketch.tool === "select"}
+                pinningTarget={
+                  armedReportDraft && !annotateMode && !pendingMarker && sketch.tool === "select"
+                    ? {
+                        label: armedReportDraft.label || armedReportDraft.reportLine,
+                        spotCount: armedReportDraft.spots.length,
+                      }
+                    : null
+                }
+                onPinClick={handleReportPinClick}
+                pinsSlot={
+                  armedReportDraft ? (
+                    <GroundedPinsOverlay
+                      spots={armedReportDraft.spots}
+                      activeSeriesUID={
+                        !usingSample ? activeSeries?.seriesInstanceUID : controls.current?.activeSeriesUID
+                      }
+                      activeSliceIndex={liveSliceIndex}
+                    />
+                  ) : null
+                }
                 sketchLayer={
                   <TeacherSketchLayer
                     ref={sketchLayerRef}
@@ -1421,6 +1567,7 @@ export function RecordingStudio({
                 </Button>
               ) : (
                 <Button
+                  variant={captureTab === "report" ? "secondary" : "primary"}
                   leadingIcon={<Circle className="h-3.5 w-3.5 fill-current" />}
                   onClick={() => void beginRecording()}
                   disabled={!ready || processingTake}
@@ -1481,8 +1628,48 @@ export function RecordingStudio({
         {/* ── Capture column: scrolls on its own beside the fixed stage. ── */}
         <div
           id="studio-side-panel"
-          className={cn("flex min-w-0 flex-col gap-4 lg:min-h-0 lg:overflow-y-auto lg:pb-2 lg:pr-1", !showSidePanel && "hidden")}
+          className={cn("flex min-w-0 flex-col gap-3.5 lg:min-h-0 lg:overflow-y-auto lg:pb-2 lg:pr-1", !showSidePanel && "hidden")}
         >
+          <Tabs
+            items={[
+              { value: "report", label: "Report & Pin", count: reportDrafts.length || undefined },
+              { value: "sequence", label: "Click path", count: findings.length },
+              { value: "speak", label: "Speak once" },
+              { value: "walk", label: "Walk-through" },
+            ]}
+            value={captureTab}
+            onValueChange={(v) => setCaptureTab(v as typeof captureTab)}
+          />
+
+          {captureTab === "report" && (
+            <ReportGrounder
+              caseData={caseData}
+              drafts={reportDrafts}
+              onDraftsChange={setReportDrafts}
+              armedId={armedReportId}
+              onArmChange={(id) => {
+                setArmedReportId(id);
+                if (id) {
+                  setAnnotateMode(false);
+                  setPinningId(null);
+                }
+              }}
+              rawReport={rawReport}
+              onRawReportChange={setRawReport}
+              caseContextNote={caseContextNote}
+              onCaseContextNoteChange={setCaseContextNote}
+              onJumpToSpot={(spot) => void handleJumpToSpot(spot)}
+              onSaved={(updated, savedApprovedCount) => {
+                latestCaseRef.current = updated;
+                setCaseData(updated);
+                setApprovedCount(savedApprovedCount);
+                setReportDrafts(draftsFromSavedFindings(updated.findings));
+              }}
+              viewerReady={ready && rr.phase === "idle"}
+            />
+          )}
+
+          {(captureTab !== "report" || recording || processingTake || reviewingTake) && (
           <Card padded={false} className="p-4">
             <SketchShortcutHint />
 
@@ -1567,6 +1754,9 @@ export function RecordingStudio({
               </div>
             )}
           </Card>
+          )}
+
+          {captureTab !== "report" && (
           <SequenceBoard
             findings={boardFindings}
             pending={pendingMarkers}
@@ -1599,16 +1789,7 @@ export function RecordingStudio({
             }}
             onClearCompare={(f) => void clearCompareLanding(f.id)}
           />
-
-          <Tabs
-            items={[
-              { value: "sequence", label: "Click path", count: findings.length },
-              { value: "speak", label: "Speak once" },
-              { value: "walk", label: "Walk-through" },
-            ]}
-            value={captureTab}
-            onValueChange={(v) => setCaptureTab(v as typeof captureTab)}
-          />
+          )}
 
           {captureTab === "sequence" && (
             <Card padded={false} className="p-4">

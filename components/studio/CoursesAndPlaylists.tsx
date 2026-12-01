@@ -87,7 +87,7 @@ export function CoursesAndPlaylists() {
   );
 
   return (
-    <div className="animate-fade-in">
+    <div>
       <StudioHeader active="courses" />
       <PageContainer>
         {error ? (

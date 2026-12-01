@@ -3,12 +3,12 @@ import { ChevronDown } from "lucide-react";
 import { cn } from "./cn";
 
 const CONTROL_BASE =
-  "w-full rounded-lg border border-strong bg-canvas/80 px-3 text-sm text-primary shadow-sm " +
-  "placeholder:text-muted transition-[border-color,box-shadow,background-color] duration-150 " +
-  "hover:border-strong/80 focus:border-accent focus:bg-canvas focus:outline-none " +
-  "focus-visible:ring-2 focus-visible:ring-accent/35 focus-visible:ring-offset-0 " +
+  "w-full rounded-lg border border-strong/70 bg-surface px-3 text-sm text-primary shadow-sm " +
+  "placeholder:text-muted transition-[border-color,box-shadow,background-color] duration-150 ease-draw " +
+  "hover:border-strong focus-visible:border-accent focus-visible:outline-none " +
+  "focus-visible:ring-2 focus-visible:ring-accent/25 focus-visible:ring-offset-0 " +
   "disabled:cursor-not-allowed disabled:opacity-50 " +
-  "aria-[invalid=true]:border-danger aria-[invalid=true]:focus:border-danger " +
+  "aria-[invalid=true]:border-danger aria-[invalid=true]:focus-visible:border-danger " +
   "aria-[invalid=true]:focus-visible:ring-danger/40";
 
 export const Input = forwardRef<
@@ -52,7 +52,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
           ref={ref}
           className={cn(
             CONTROL_BASE,
-            "h-10 appearance-none pr-9 [&>option]:bg-elevated [&>option]:text-primary",
+            "h-10 cursor-pointer appearance-none bg-surface pr-9 text-primary [&>option]:bg-elevated [&>option]:text-primary",
             className
           )}
           {...props}

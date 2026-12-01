@@ -164,14 +164,12 @@ export default async function LibraryPage() {
               : "flex flex-col gap-6"
           }
         >
-          <SectionHeading
-            title={canManage ? "Courses" : "Catalog"}
-            description={
-              canManage
-                ? "Recorded teaches and curricula."
-                : "Published cases, courses, and guided playlists."
-            }
-          />
+          {canManage && (
+            <SectionHeading
+              title="Courses & catalog"
+              description="Published teaching sequences and interactive cases."
+            />
+          )}
           {catalogError || !initial ? (
             <DashboardError
               title="Couldn't load courses"

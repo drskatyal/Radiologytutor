@@ -150,6 +150,15 @@ export function Catalog({
     router.replace(pathname, { scroll: false });
   }, [router, pathname]);
 
+  const retryCatalog = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    fetchCatalog(query)
+      .then((res) => setData(res))
+      .catch((e) => setError((e as Error).message))
+      .finally(() => setLoading(false));
+  }, [query]);
+
   const activeCount = FILTER_KEYS.filter((k) => k !== "sort" && query[k]).length;
   const { facets } = data;
 
@@ -193,20 +202,12 @@ export function Catalog({
           {data.courses.length > 0 && (
             <CoursesRail id="courses" courses={data.courses} authorById={authorById} />
           )}
-          {data.authors.length > 0 && (
-            <TeachersRail
-              id="teachers"
-              authors={data.authors}
-              caseCountByAuthor={caseCountByAuthor}
-              courseCountByAuthor={courseCountByAuthor}
-            />
-          )}
           <PlaylistsRail playlists={data.playlists} />
         </>
       )}
 
       {/* Filter bar */}
-      <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-3 rounded-2xl border border-subtle bg-surface p-3 shadow-sm sm:p-4">
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative min-w-[220px] flex-1">
             <MagnifyingGlass
@@ -216,12 +217,24 @@ export function Catalog({
             />
             <Input
               type="search"
+              name="q"
+              autoComplete="off"
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
               placeholder="Search cases, tags, specialties…"
               aria-label="Search cases"
-              className="pl-9"
+              className={cn("pl-9", searchText && "pr-9")}
             />
+            {searchText && (
+              <button
+                type="button"
+                onClick={() => setSearchText("")}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted transition-colors duration-150 hover:bg-overlay hover:text-primary"
+              >
+                <X className="h-3.5 w-3.5" weight="regular" aria-hidden="true" />
+              </button>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <SlidersHorizontal className="h-4 w-4 text-muted" weight="regular" aria-hidden="true" />
@@ -291,7 +304,7 @@ export function Catalog({
       </div>
 
       {/* Result count */}
-      <div id="cases" className="scroll-mt-24">
+      <div id="cases" className="flex scroll-mt-24 flex-col gap-4">
       <SectionHeading
         icon={<SquaresFour aria-hidden="true" weight="regular" />}
         title={activeCount > 0 || query.q ? "Results" : "All cases"}
@@ -307,31 +320,44 @@ export function Catalog({
       />
 
       {/* Grid / states */}
-      <AnimatePresence mode="wait" initial={false}>
+      <AnimatePresence initial={false}>
         {loading ? (
           <motion.div
             key="loading"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            transition={{ duration: 0.14 }}
           >
             <CatalogSkeleton />
           </motion.div>
         ) : error ? (
-          <motion.div key="error" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+          <motion.div
+            key="error"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.14 }}
+          >
             <EmptyState
               icon={<WarningCircle aria-hidden="true" weight="regular" />}
               title="Couldn't load the library"
               description={error}
               action={
-                <Button variant="secondary" onClick={() => fetchCatalog(query).then(setData).catch(() => {})}>
+                <Button variant="secondary" onClick={retryCatalog}>
                   Retry
                 </Button>
               }
             />
           </motion.div>
         ) : data.cases.length === 0 ? (
-          <motion.div key="empty" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+          <motion.div
+            key="empty"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.14 }}
+          >
             <EmptyState
               icon={<MagnifyingGlass aria-hidden="true" weight="regular" />}
               title={activeCount > 0 || query.q ? "No cases match these filters" : "No published cases yet"}
@@ -354,12 +380,27 @@ export function Catalog({
             />
           </motion.div>
         ) : (
-          <motion.div key="grid" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+          <motion.div
+            key="grid"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.14 }}
+          >
             <CaseCardGrid cases={data.cases} authorById={authorById} />
           </motion.div>
         )}
       </AnimatePresence>
       </div>
+
+      {showRails && data.authors.length > 0 && (
+        <TeachersRail
+          id="teachers"
+          authors={data.authors}
+          caseCountByAuthor={caseCountByAuthor}
+          courseCountByAuthor={courseCountByAuthor}
+        />
+      )}
     </div>
   );
 }
@@ -386,7 +427,7 @@ function FilterSelect({
       aria-label={`Filter by ${label.toLowerCase()}`}
       className={cn(
         "h-9 w-auto min-w-[8rem]",
-        active ? "border-accent/50 text-primary" : "text-secondary"
+        active ? "border-accent/60 bg-accent-muted/45 font-medium text-accent" : "text-secondary"
       )}
     >
       <option value="">{label}: All</option>
@@ -466,15 +507,18 @@ function LibraryStart({
 
 function CatalogSkeleton() {
   return (
-    <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      {Array.from({ length: 6 }).map((_, i) => (
-        <li key={i} className="rounded-2xl bg-elevated p-6">
-          <Skeleton className="h-5 w-3/4" />
-          <div className="mt-3 flex gap-2">
-            <Skeleton className="h-5 w-16" />
-            <Skeleton className="h-5 w-14" />
+    <ul className="flex flex-col border-t border-subtle" aria-busy="true" aria-label="Loading cases">
+      {Array.from({ length: 5 }).map((_, i) => (
+        <li
+          key={i}
+          className="grid grid-cols-[5.5rem_1fr_auto] items-center gap-4 border-b border-subtle py-4 sm:grid-cols-[7rem_1fr_auto]"
+        >
+          <Skeleton className="aspect-[4/3] w-full rounded-lg" />
+          <div className="flex flex-col gap-2">
+            <Skeleton className="h-4 w-2/3" />
+            <Skeleton className="h-3 w-1/3" />
           </div>
-          <Skeleton className="mt-4 h-3 w-1/2" />
+          <Skeleton className="h-6 w-16 rounded-md" />
         </li>
       ))}
     </ul>

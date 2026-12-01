@@ -4,9 +4,9 @@
 // Case details stay available, but they are not the gate. "Open in viewer"
 // persists a draft and routes to /studio/cases/[caseId]/record.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, ArrowRight, Info, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, FileText, Info, Upload, X } from "lucide-react";
 import { PageHeader } from "@/components/AppShell";
 import {
   Badge,
@@ -19,8 +19,10 @@ import {
   Select,
   Skeleton,
   Stepper,
+  Textarea,
   useToast,
 } from "@/components/ui";
+import { parseRadiologyReport } from "@/lib/reportParser";
 import { DicomDropzone } from "./DicomDropzone";
 import { SeriesPicker } from "./SeriesPicker";
 import { CASE_FLOW_STEPS, type CaseFlowStepId } from "./steps";
@@ -52,6 +54,7 @@ export function CreateCaseFlow() {
   const [patientName, setPatientName] = useState("Teaching case");
   const [patientId, setPatientId] = useState("");
   const [studies, setStudies] = useState<StagedStudy[]>([]);
+  const [rawReport, setRawReport] = useState("");
   const [imagingOk, setImagingOk] = useState<boolean | null>(null);
 
   const [patients, setPatients] = useState<Patient[]>([]);
@@ -141,8 +144,13 @@ export function CreateCaseFlow() {
     }
     setSaving(true);
     try {
+      const parsedReport = rawReport.trim() ? parseRadiologyReport(rawReport) : null;
       const input: CreateCaseInput = {
-        title: details.title.trim() || studies[0]?.description || "Teaching case",
+        title:
+          details.title.trim() ||
+          studies[0]?.description ||
+          parsedReport?.primaryDiagnosis ||
+          "Teaching case",
         modality: details.modality,
         specialty: details.specialty || undefined,
         status: "draft",
@@ -150,11 +158,11 @@ export function CreateCaseFlow() {
         system: details.system || undefined,
         tags: details.tags.length ? details.tags : undefined,
         authorId: details.authorId || undefined,
-        clinicalHistory: details.clinicalHistory || undefined,
+        clinicalHistory: details.clinicalHistory || parsedReport?.clinicalHistory || undefined,
         patientAge: details.patientAge || undefined,
         patientSex: details.patientSex || undefined,
-        technique: details.technique || undefined,
-        primaryDiagnosis: details.primaryDiagnosis || undefined,
+        technique: details.technique || parsedReport?.technique || undefined,
+        primaryDiagnosis: details.primaryDiagnosis || parsedReport?.primaryDiagnosis || undefined,
         differentials: details.differentials.filter(Boolean).length
           ? details.differentials.filter(Boolean)
           : undefined,
@@ -164,6 +172,7 @@ export function CreateCaseFlow() {
           : undefined,
         discussion: details.discussion || undefined,
         references: details.references.filter(Boolean).length ? details.references.filter(Boolean) : undefined,
+        rawReport: rawReport.trim() || undefined,
         ...(patientMode === "existing"
           ? { patientId }
           : { patientName: patientName.trim() || "Teaching case" }),
@@ -172,7 +181,9 @@ export function CreateCaseFlow() {
       const created = await createCase(input);
       toast({
         title: "Case created",
-        description: `"${created.title}" saved as a draft. Time to record.`,
+        description: parsedReport?.findings.length
+          ? `"${created.title}" saved with ${parsedReport.findings.length} report findings ready to pin.`
+          : `"${created.title}" saved as a draft. Ready to pin findings.`,
         variant: "success",
       });
       router.push(`/studio/cases/${encodeURIComponent(created.caseId)}/record`);
@@ -202,19 +213,21 @@ export function CreateCaseFlow() {
     );
 
   return (
-    <div className="animate-fade-in">
+    <div>
       <PageHeader
         breadcrumbs={<Breadcrumbs items={[{ label: "Studio", href: "/studio" }, { label: "New case" }]} />}
         title="New teaching case"
         description="Upload a study and open it in the viewer. Scroll and window, then start recording."
       >
-        <Stepper
-          steps={CASE_FLOW_STEPS}
-          currentId={step}
-          onStepClick={(id) => {
-            if (id === "details" || id === "upload") setStep(id as CaseFlowStepId);
-          }}
-        />
+        <div className="pb-5">
+          <Stepper
+            steps={CASE_FLOW_STEPS}
+            currentId={step}
+            onStepClick={(id) => {
+              if (id === "details" || id === "upload") setStep(id as CaseFlowStepId);
+            }}
+          />
+        </div>
       </PageHeader>
 
       <PageContainer width="narrow" className="pb-28">
@@ -248,6 +261,8 @@ export function CreateCaseFlow() {
             patientId={patientId}
             setPatientId={setPatientId}
             patients={patients}
+            rawReport={rawReport}
+            setRawReport={setRawReport}
           />
         )}
       </PageContainer>
@@ -320,6 +335,8 @@ function UploadStep({
   patientId,
   setPatientId,
   patients,
+  rawReport,
+  setRawReport,
 }: {
   imagingOk: boolean | null;
   setImagingOk: (v: boolean) => void;
@@ -338,7 +355,13 @@ function UploadStep({
   patientId: string;
   setPatientId: (v: string) => void;
   patients: Patient[];
+  rawReport: string;
+  setRawReport: (v: string) => void;
 }) {
+  const reportFileRef = useRef<HTMLInputElement | null>(null);
+  const parsedPreview = rawReport.trim() ? parseRadiologyReport(rawReport) : null;
+  const positivePreviewCount =
+    parsedPreview?.findings.filter((f) => f.role !== "pertinent_negative").length ?? 0;
   const patientError =
     patientMode === "existing" && patients.length === 0 ? "No patients yet — create a new one above." : undefined;
 
@@ -477,12 +500,65 @@ function UploadStep({
         )}
       </section>
 
+      {/* Radiology report (optional) — pre-lists finding cards before opening the viewer */}
+      <section className="flex flex-col gap-3 rounded-xl border border-subtle bg-surface p-4 shadow-sm sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <FileText className="h-4 w-4 text-accent" aria-hidden="true" />
+            <h2 className="text-sm font-semibold text-primary">Radiology report</h2>
+            <Badge variant="neutral">Optional</Badge>
+          </div>
+          <div className="flex items-center gap-2">
+            {parsedPreview && parsedPreview.findings.length > 0 && (
+              <Badge variant="success">
+                {positivePreviewCount} key/positive · {parsedPreview.findings.length} total
+              </Badge>
+            )}
+            <Button
+              size="sm"
+              variant="secondary"
+              leadingIcon={<Upload className="h-3.5 w-3.5" aria-hidden="true" />}
+              onClick={() => reportFileRef.current?.click()}
+              disabled={saving}
+            >
+              Upload .txt
+            </Button>
+            <input
+              ref={reportFileRef}
+              type="file"
+              accept=".txt,.md,.json,text/plain"
+              className="sr-only"
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (!f) return;
+                setRawReport(await f.text());
+              }}
+            />
+          </div>
+        </div>
+        <p className="text-xs leading-relaxed text-muted">
+          Paste or upload the de-identified report. Findings open immediately as interactive cards beside the viewer so you can click each spot and add quick mic notes.
+        </p>
+        <Textarea
+          rows={5}
+          value={rawReport}
+          onChange={(e) => setRawReport(e.target.value)}
+          disabled={saving}
+          placeholder={
+            "CLINICAL HISTORY: …\nFINDINGS:\n1. …\n2. …\nIMPRESSION:\n1. …"
+          }
+          aria-label="Radiology report"
+          className="text-xs leading-relaxed"
+        />
+      </section>
+
       <div className="flex items-start gap-3 rounded-xl border border-subtle bg-surface px-4 py-3">
         <span className="mt-0.5 shrink-0 text-info">
           <Info className="h-4 w-4" aria-hidden="true" />
         </span>
         <p className="text-xs leading-relaxed text-secondary">
-          Next, this study opens in the viewer. Scroll and window it, then press Start recording.
+          Next, this study opens in the viewer with your report findings ready to pin. Click a finding card, click its location on the scan, and tap the mic whenever you want to add clinical pearls.
         </p>
       </div>
     </div>

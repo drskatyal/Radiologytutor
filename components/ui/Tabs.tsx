@@ -2,7 +2,7 @@
 
 import { useId } from "react";
 import * as TabsPrimitive from "@radix-ui/react-tabs";
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import { cn } from "./cn";
 
 export interface TabItem {
@@ -45,6 +45,10 @@ export function Tabs({
   // Scope the sliding-indicator animation to this instance so multiple Tabs on
   // one page never share (and fight over) a layout animation.
   const layoutGroup = useId();
+  const reducedMotion = useReducedMotion();
+  const springTransition = reducedMotion
+    ? { duration: 0.01 }
+    : { type: "spring" as const, duration: 0.26, bounce: 0.12 };
 
   return (
     <TabsPrimitive.Root
@@ -54,12 +58,12 @@ export function Tabs({
     >
       <TabsPrimitive.List
         className={cn(
-          "max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+          "isolate max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
           isUnderline
             ? cn("flex items-center gap-1 border-b", imaging ? "border-white/10" : "border-subtle")
             : imaging
               ? "inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 p-1"
-              : "inline-flex items-center gap-1 rounded-lg border border-subtle bg-surface p-1 shadow-sm surface-hairline",
+              : "inline-flex items-center gap-1 rounded-lg border border-subtle bg-overlay/80 p-1",
           className
         )}
       >
@@ -71,7 +75,7 @@ export function Tabs({
               value={item.value}
               disabled={item.disabled}
               className={cn(
-                "relative flex shrink-0 whitespace-nowrap items-center gap-2 text-sm font-medium transition-colors",
+                "relative flex shrink-0 whitespace-nowrap items-center gap-2 text-sm font-medium transition-colors duration-150 ease-draw",
                 imaging
                   ? "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
                   : "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas",
@@ -87,39 +91,46 @@ export function Tabs({
                     )
               )}
             >
-              {active && (
+              {!isUnderline && active && (
                 <motion.span
-                  layoutId={isUnderline ? undefined : `tab-pill-${layoutGroup}`}
+                  layoutId={`tab-pill-${layoutGroup}`}
                   aria-hidden="true"
                   className={cn(
-                    "absolute inset-0 -z-10",
-                    isUnderline
-                      ? "rounded-none"
-                      : imaging
-                        ? "rounded-md bg-white/15"
-                        : "rounded-md bg-elevated shadow-sm"
+                    "absolute inset-0 z-0 rounded-md",
+                    imaging
+                      ? "bg-white/15"
+                      : "bg-elevated shadow-sm ring-1 ring-black/[0.04]"
                   )}
-                  transition={{ type: "spring", duration: 0.3, bounce: 0.18 }}
+                  transition={springTransition}
                 />
               )}
-              {item.icon}
-              {item.label}
-              {typeof item.count === "number" && (
-                <span
-                  className={cn(
-                    "rounded-full px-1.5 text-xs tabular-nums text-muted",
-                    isUnderline ? "bg-elevated" : "bg-canvas"
-                  )}
-                >
-                  {item.count}
-                </span>
-              )}
+              <span className="relative z-10 inline-flex items-center gap-2">
+                {item.icon}
+                {item.label}
+                {typeof item.count === "number" && (
+                  <span
+                    className={cn(
+                      "rounded-full px-1.5 text-xs tabular-nums",
+                      imaging
+                        ? "bg-white/15 text-white/80"
+                        : isUnderline
+                          ? "bg-overlay text-secondary"
+                          : "bg-canvas text-secondary"
+                    )}
+                  >
+                    {item.count}
+                  </span>
+                )}
+              </span>
               {isUnderline && active && (
                 <motion.span
                   layoutId={`tab-underline-${layoutGroup}`}
                   aria-hidden="true"
-                  className="absolute inset-x-0 -bottom-px h-0.5 rounded-full bg-accent"
-                  transition={{ type: "spring", duration: 0.3, bounce: 0.18 }}
+                  className={cn(
+                    "absolute inset-x-0 -bottom-px h-0.5 rounded-full",
+                    imaging ? "bg-white" : "bg-accent"
+                  )}
+                  transition={springTransition}
                 />
               )}
             </TabsPrimitive.Trigger>
