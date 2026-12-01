@@ -18,7 +18,7 @@ import {
   signIdentitySession,
   verifyIdentityIdToken,
 } from "@/lib/identitySession";
-import { SIGNUP_INTENT_HEADER, parseSignupIntent } from "@/lib/signupIntent";
+import { parseSignupIntent } from "@/lib/signupIntent";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -54,11 +54,9 @@ export async function POST(req: NextRequest) {
   }
   const name =
     typeof body.name === "string" && body.name.trim() ? body.name.trim() : verified.name;
-  const intentRaw =
-    typeof body.intent === "string"
-      ? body.intent
-      : req.headers.get(SIGNUP_INTENT_HEADER) ?? undefined;
-  const intent = parseSignupIntent(intentRaw);
+  // Public sign-ups always provision a standard learner account. Existing admins,
+  // owners, and faculty keep their existing memberships via establishIdentitySession.
+  const intent = parseSignupIntent("student");
 
   try {
     const sessionUser = await establishIdentitySession({

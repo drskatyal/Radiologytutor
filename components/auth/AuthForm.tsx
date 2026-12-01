@@ -11,20 +11,14 @@ import type { IdentityConfig } from "@/lib/identitySession";
 import {
   SIGNUP_INTENT_HEADER,
   rememberSignupIntent,
-  type PublicSignupRole,
 } from "@/lib/signupIntent";
 import { cn } from "@/components/ui";
 import type { MembershipRole, PlatformRole } from "@/lib/types";
 
-const ROLES: { value: PublicSignupRole; label: string; detail: string }[] = [
-  { value: "teacher", label: "Teacher", detail: "Record cases" },
-  { value: "student", label: "Student", detail: "Learn from published cases" },
-];
-
-function authPath(path: "/sign-in" | "/sign-up", role: PublicSignupRole, next?: string) {
+function authPath(path: "/sign-in" | "/sign-up", next?: string) {
+  if (!next) return path;
   const params = new URLSearchParams();
-  params.set("role", role);
-  if (next) params.set("next", next);
+  params.set("next", next);
   return `${path}?${params.toString()}`;
 }
 
@@ -34,7 +28,6 @@ export function AuthForm({
   demoEnabled,
   identity = null,
   next,
-  initialRole = "teacher",
 }: {
   mode: "sign-in" | "sign-up";
   googleEnabled: boolean;
@@ -42,15 +35,12 @@ export function AuthForm({
   demoEnabled: boolean;
   identity?: IdentityConfig | null;
   next?: string;
-  /** Teacher or student. Ignored for an account that already has a membership. */
-  initialRole?: PublicSignupRole;
 }) {
   const router = useRouter();
   const { toast } = useToast();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
-  const [role, setRole] = useState<PublicSignupRole>(initialRole);
   const [nameError, setNameError] = useState<string | null>(null);
   const [emailError, setEmailError] = useState<string | null>(null);
   const [passwordError, setPasswordError] = useState<string | null>(null);
@@ -76,7 +66,7 @@ export function AuthForm({
     if (busy) return;
     if (!validate()) return;
     setBusy(true);
-    rememberSignupIntent(role);
+    rememberSignupIntent("student");
     try {
       if (identity) {
         const mod = await import("./identityClient");
@@ -85,7 +75,7 @@ export function AuthForm({
           password,
           name: mode === "sign-up" ? name || email.split("@")[0] : undefined,
           create: mode === "sign-up",
-          intent: role,
+          intent: "student",
         });
         const target =
           dest ||
@@ -94,7 +84,7 @@ export function AuthForm({
             platformRole: user?.platformRole as PlatformRole | null | undefined,
             membershipRole: user?.membershipRole as MembershipRole | null | undefined,
           }) ||
-          "/";
+          "/library";
         window.location.assign(target);
         return;
       }
@@ -102,13 +92,13 @@ export function AuthForm({
         mode === "sign-up" ? "/api/auth/sign-up/email" : "/api/auth/sign-in/email";
       const body =
         mode === "sign-up"
-          ? { email, password, name: name || email.split("@")[0], callbackURL: dest || "/" }
-          : { email, password, callbackURL: dest || "/" };
+          ? { email, password, name: name || email.split("@")[0], callbackURL: dest || "/library" }
+          : { email, password, callbackURL: dest || "/library" };
       const res = await fetch(path, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          [SIGNUP_INTENT_HEADER]: role,
+          [SIGNUP_INTENT_HEADER]: "student",
         },
         body: JSON.stringify(body),
       });
@@ -134,7 +124,7 @@ export function AuthForm({
             signedIn: true,
             platformRole: payload.user?.platformRole,
             membershipRole: payload.user?.membershipRole,
-          }) ?? "/"
+          }) ?? "/library"
         );
       }
       router.refresh();
@@ -152,37 +142,26 @@ export function AuthForm({
   return (
     <div className="mx-auto w-full max-w-sm">
       <h1 className="text-2xl font-semibold tracking-tight text-primary text-balance">
-        {mode === "sign-up" ? "Create your account" : "Sign in"}
+        {mode === "sign-up" ? "Create your free account" : "Sign in"}
       </h1>
       <p className="mt-2 text-sm text-secondary text-pretty">
-        Teachers record cases. Students learn from published cases.
+        {mode === "sign-up"
+          ? "Start scrolling full clinical cases, guided walkthroughs, and board-style practice exams."
+          : "Sign in to continue reading cases and tracking your exam progress."}
       </p>
-
-      <RoleChoice role={role} onChange={setRole} />
-      {mode === "sign-in" && (
-        <p className="mt-2 text-xs text-muted text-pretty">
-          This choice applies when the account is created. Signing in keeps the role you already have.
-        </p>
-      )}
 
       {googleEnabled && (
         <div className="mt-6">
-          <GoogleSignInButton callbackURL={dest} intent={role} identity={identity} />
+          <GoogleSignInButton callbackURL={dest} identity={identity} />
         </div>
       )}
 
       {mode === "sign-in" && demoEnabled && (
         <div className={cn("rounded-xl border border-subtle bg-elevated/60 p-3", googleEnabled ? "mt-3" : "mt-6")}>
           <p className="mb-2 text-xs text-secondary">
-            Instant demo access: open the <span className="font-medium text-primary">Student Library</span>, build cases in <span className="font-medium text-primary">Teacher Studio</span>, or continue as admin.
+            Instant demo access to explore the case library and practice exams.
           </p>
           <DemoSignInButton next={dest} />
-          <p className="mt-2.5 text-center text-xs text-secondary">
-            Want local DICOM viewing only?{" "}
-            <Link href="/viewer" className="font-medium text-accent hover:underline">
-              Open Free DICOM Viewer
-            </Link>
-          </p>
         </div>
       )}
 
@@ -251,7 +230,7 @@ export function AuthForm({
           <>
             Already have an account?{" "}
             <Link
-              href={authPath("/sign-in", role, dest || undefined)}
+              href={authPath("/sign-in", dest || undefined)}
               className="text-accent hover:underline"
             >
               Sign in
@@ -261,7 +240,7 @@ export function AuthForm({
           <>
             New here?{" "}
             <Link
-              href={authPath("/sign-up", role, dest || undefined)}
+              href={authPath("/sign-up", dest || undefined)}
               className="text-accent hover:underline"
             >
               Create an account
@@ -270,47 +249,5 @@ export function AuthForm({
         )}
       </p>
     </div>
-  );
-}
-
-function RoleChoice({
-  role,
-  onChange,
-}: {
-  role: PublicSignupRole;
-  onChange: (role: PublicSignupRole) => void;
-}) {
-  return (
-    <fieldset className="mt-6">
-      <legend className="text-sm font-semibold text-primary">I am a</legend>
-      <div className="mt-2 grid grid-cols-2 gap-2" role="radiogroup" aria-label="Teacher or student">
-        {ROLES.map((option) => {
-          const selected = role === option.value;
-          return (
-            <label
-              key={option.value}
-              className={cn(
-                "cursor-pointer rounded-lg border px-3 py-2.5 text-left transition-colors",
-                "focus-within:ring-2 focus-within:ring-accent",
-                selected
-                  ? "border-accent bg-accent/10"
-                  : "border-subtle bg-elevated hover:border-strong"
-              )}
-            >
-              <input
-                type="radio"
-                name="account-role"
-                value={option.value}
-                checked={selected}
-                onChange={() => onChange(option.value)}
-                className="sr-only"
-              />
-              <span className="block text-sm font-semibold text-primary">{option.label}</span>
-              <span className="mt-0.5 block text-xs text-secondary">{option.detail}</span>
-            </label>
-          );
-        })}
-      </div>
-    </fieldset>
   );
 }

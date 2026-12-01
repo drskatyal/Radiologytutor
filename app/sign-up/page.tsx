@@ -2,7 +2,6 @@ import { AuthForm } from "@/components/auth/AuthForm";
 import { AuthShowcaseShell } from "@/components/auth/AuthShowcaseShell";
 import { demoAuthEnabled, googleAuthEnabled } from "@/lib/auth";
 import { identityConfig } from "@/lib/identitySession";
-import { parseSignupIntent } from "@/lib/signupIntent";
 
 export const dynamic = "force-dynamic";
 
@@ -13,13 +12,12 @@ export const metadata = {
 export default function SignUpPage({
   searchParams,
 }: {
-  searchParams?: { next?: string; role?: string };
+  searchParams?: { next?: string };
 }) {
   const next =
     searchParams?.next?.startsWith("/") && !searchParams.next.startsWith("//")
       ? searchParams.next
-      : "/dashboard";
-  const role = parseSignupIntent(searchParams?.role);
+      : "/library";
   return (
     <AuthShowcaseShell>
       <AuthForm
@@ -28,7 +26,6 @@ export default function SignUpPage({
         demoEnabled={demoAuthEnabled()}
         identity={identityConfig()}
         next={next}
-        initialRole={role}
       />
     </AuthShowcaseShell>
   );

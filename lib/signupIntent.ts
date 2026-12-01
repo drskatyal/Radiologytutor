@@ -1,21 +1,18 @@
-// Public sign-up choice. Teacher and student only — never admin.
-// Email sends the header on the same request. Google survives the redirect
-// in a short-lived cookie. Anything else provisions a teacher.
+// Public sign-up always provisions a learner ("student") account.
+// Admin/faculty roles are granted internally — never via public sign-up.
 
 export type PublicSignupRole = "teacher" | "student";
 
 export const SIGNUP_INTENT_COOKIE = "flowrad_signup_intent";
 export const SIGNUP_INTENT_HEADER = "x-flowrad-signup-intent";
 
-export function parseSignupIntent(raw: string | null | undefined): PublicSignupRole {
-  return raw?.trim() === "student" ? "student" : "teacher";
+export function parseSignupIntent(_raw: string | null | undefined): PublicSignupRole {
+  return "student";
 }
 
-/** A value the person actually chose. Admin-shaped strings are ignored. */
+/** Public self-signup only accepts student. Any elevated or unknown role is ignored. */
 export function explicitPublicRole(raw: string | null | undefined): PublicSignupRole | null {
-  const value = raw?.trim();
-  if (value === "student" || value === "teacher") return value;
-  return null;
+  return raw?.trim() === "student" ? "student" : null;
 }
 
 export function readSignupIntentCookie(
@@ -39,13 +36,10 @@ export function readSignupIntentCookie(
 export function intentFromCookieHeader(
   cookieHeader: string | null | undefined
 ): PublicSignupRole {
-  return readSignupIntentCookie(cookieHeader) ?? "teacher";
+  return readSignupIntentCookie(cookieHeader) ?? "student";
 }
 
-/**
- * Header or body wins when it is exactly teacher or student.
- * A forged admin role is dropped so a real student cookie still applies.
- */
+/** Public sign-up always resolves to student; elevated roles are never self-assigned. */
 export function resolveSignupIntent(input: {
   cookieHeader?: string | null;
   headerIntent?: string | null;

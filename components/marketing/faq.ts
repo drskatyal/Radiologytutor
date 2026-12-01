@@ -1,11 +1,11 @@
 export const LANDING_FAQ = [
   {
     q: "Who is RadLearn built for?",
-    a: "Radiology residents, registrars, fellows, and practicing radiologists preparing for FRCR, ABR, or RANZCR exams — or sharpening daily reporting speed and accuracy. Consultants and faculty can also create and share structured teaching cases with their departments.",
+    a: "Radiology residents, registrars, fellows, and practicing radiologists preparing for FRCR, ABR, or RANZCR exams — or sharpening daily on-call reporting speed and diagnostic accuracy.",
   },
   {
-    q: "What kinds of cases are included in the library?",
-    a: "Hundreds of real, full-volume CT, MRI, and X-Ray studies across Chest, Neuro, Abdomen & Pelvis, Musculoskeletal, Spine, Cardiac, Vascular, Head & Neck, Lines & Tubes, Anatomical Variants, and Rare Board Cases.",
+    q: "How large and varied is the case library?",
+    a: "Our growing multi-thousand-case bank spans real, full-volume CT, MRI, and X-Ray studies across Chest, Neuro, Abdomen & Pelvis, Musculoskeletal & Spine, Cardiac & Vascular, Head & Neck, Lines & Tubes, Anatomical Variants, and Rare Board Viva Cases.",
   },
   {
     q: "How is this different from a textbook or static image quiz?",
@@ -24,8 +24,8 @@ export const LANDING_FAQ = [
     a: "Yes. Pause at any point during a walkthrough to ask about a margin, differential diagnosis, or reporting pitfall by voice or text, and get a focused clinical answer right on the relevant slice.",
   },
   {
-    q: "Can consultants and educators add their own teaching cases?",
-    a: "Yes. Creating a teaching account is free with no card required. Upload anonymized scans you are permitted to teach from, narrate your walkthrough once, and share it privately with trainees or publish it to the wider library.",
+    q: "Is creating an account free?",
+    a: "Yes. You can explore the Case Library right away and create a free account in seconds to save your progress, track practice exam scores, and pick up where you left off across rotations.",
   },
   {
     q: "Is RadLearn a clinical diagnostic device?",

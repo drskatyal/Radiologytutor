@@ -28,7 +28,7 @@
 //   npx tsx scripts/bulk-upload-gcp-gdrive.ts --concurrency 4 --sync-every 25
 // ============================================================================
 
-import { execFileSync, execSync, spawn } from "node:child_process";
+import { execSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -244,7 +244,7 @@ function saveDriveIndex(force = false): void {
 
 let globalBackoffUntil = 0;
 let activeGdriveCalls = 0;
-const MAX_CONCURRENT_GDRIVE = 6;
+const MAX_CONCURRENT_GDRIVE = 3;
 const gdriveWaitQueue: Array<() => void> = [];
 
 async function acquireGdriveSlot(): Promise<void> {
@@ -269,12 +269,15 @@ function isRetryableGdriveError(msg: string): { retryable: boolean; rateLimited:
     /RATE_LIMIT_EXCEEDED|rateLimitExceeded|userRateLimitExceeded|Quota exceeded|Error 429|Too Many Requests/i.test(
       msg
     );
+  const memPressure =
+    /cannot allocate memory|spawn UNKNOWN|ENOMEM|0xc0000005|out of memory/i.test(msg);
   const transient =
     rateLimited ||
+    memPressure ||
     /Error 50[0234]|Internal Error|backendError|ECONNRESET|ETIMEDOUT|ENOTFOUND|EOF|TLS|socket hang up|timeout/i.test(
       msg
     );
-  return { retryable: transient, rateLimited };
+  return { retryable: transient, rateLimited: rateLimited || memPressure };
 }
 
 async function runGdriveReadonly(
@@ -585,7 +588,7 @@ async function downloadFileBatch(
   files: Array<{ entry: DriveEntry; sortKey: string }>,
   outDir: string,
   startIndex = 0,
-  perCaseConcurrency = 3
+  perCaseConcurrency = 2
 ): Promise<string[]> {
   mkdirSync(outDir, { recursive: true });
   const downloaded: string[] = [];
@@ -723,9 +726,9 @@ function loadRawBuffersFromZip(zipPath: string, maxCandidateFiles: number): Buff
     .filter((e) => !e.isDirectory && !NON_DICOM_EXT_RE.test(e.entryName))
     .sort((a, b) => a.entryName.localeCompare(b.entryName));
 
-  // For zips we already downloaded locally, sample generously so multi-series
-  // studies keep a full primary axial stack (up to 160 candidate entries).
-  const zipSampleCap = Math.max(maxCandidateFiles, 160);
+  // For zips we already downloaded locally, cap candidate entries to keep RAM
+  // low on 16 GB hosts while retaining full primary-series visibility.
+  const zipSampleCap = Math.max(maxCandidateFiles, 48);
   const { chosen } = selectEvenlySpaced(entries, zipSampleCap);
   const rawBuffers: Buffer[] = [];
   for (const e of chosen) {
@@ -874,7 +877,7 @@ async function processOneCaseFromDrive(
         allFiles.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
         const { chosen, remaining } = selectEvenlySpaced(allFiles, targetCandidates);
         const localDicomsDir = join(caseStageDir, "dicoms");
-        await downloadFileBatch(chosen, localDicomsDir, 0, 3);
+        await downloadFileBatch(chosen, localDicomsDir, 0, 2);
         let rawBuffers = loadRawBuffersFromLocalDir(localDicomsDir);
         let res = filterAndRankRawBuffers(rawBuffers, targetSlices);
         slices = res.slices;
@@ -886,7 +889,7 @@ async function processOneCaseFromDrive(
           const pool = preferredRem.length > 0 ? preferredRem : remaining;
           const { chosen: extraChosen } = selectEvenlySpaced(pool, targetCandidates);
           const extraDir = join(caseStageDir, "dicoms_extra");
-          await downloadFileBatch(extraChosen, extraDir, chosen.length, 3);
+          await downloadFileBatch(extraChosen, extraDir, chosen.length, 2);
           rawBuffers = loadRawBuffersFromLocalDir(extraDir);
           res = filterAndRankRawBuffers(rawBuffers, targetSlices);
           slices = res.slices;
@@ -909,7 +912,7 @@ async function processOneCaseFromDrive(
       if (directFiles.length > 0) {
         const { chosen } = selectEvenlySpaced(directFiles, targetCandidates);
         const directDir = join(caseStageDir, "direct");
-        await downloadFileBatch(chosen, directDir, 0, 3);
+        await downloadFileBatch(chosen, directDir, 0, 2);
         const rawBuffers = loadRawBuffersFromLocalDir(directDir);
         const res = filterAndRankRawBuffers(rawBuffers, targetSlices);
         slices = res.slices;
@@ -1252,20 +1255,10 @@ function getMongoUriSilently(): string | null {
     return cachedMongoUri;
   }
   try {
-    const gcloudCmd = process.platform === "win32" ? "gcloud.cmd" : "gcloud";
-    const secret = execFileSync(
-      gcloudCmd,
-      [
-        "secrets",
-        "versions",
-        "access",
-        "latest",
-        "--secret=MONGODB_URI",
-        "--project=radlearn-app",
-      ],
+    const secret = execSync(
+      "gcloud secrets versions access latest --secret=MONGODB_URI --project=radlearn-app",
       {
         encoding: "utf8",
-        shell: process.platform === "win32",
         stdio: ["ignore", "pipe", "ignore"],
         windowsHide: true,
       }
@@ -1284,21 +1277,14 @@ async function runPeriodicMongoSync(reason: string): Promise<void> {
     return;
   }
   console.log(`\n[sync] Syncing local store -> MongoDB Atlas (${reason})...`);
-  const tsxBin =
-    process.platform === "win32"
-      ? join(process.cwd(), "node_modules", ".bin", "tsx.cmd")
-      : join(process.cwd(), "node_modules", ".bin", "tsx");
-  const cmd = existsSync(tsxBin) ? tsxBin : "npx";
-  const args = existsSync(tsxBin)
-    ? ["scripts/sync-local-store-to-mongo.ts"]
-    : ["tsx", "scripts/sync-local-store-to-mongo.ts"];
+  const tsxCli = join(process.cwd(), "node_modules", "tsx", "dist", "cli.mjs");
+  const useNodeDirect = existsSync(tsxCli);
 
   return new Promise((resolvePromise) => {
-    const isWin = process.platform === "win32";
-    const child = isWin
-      ? spawn(`"${cmd}" ${args.join(" ")}`, {
+    const child = useNodeDirect
+      ? spawn(process.execPath, [tsxCli, "scripts/sync-local-store-to-mongo.ts"], {
           cwd: process.cwd(),
-          shell: true,
+          shell: false,
           env: {
             ...process.env,
             MONGODB_URI: uri,
@@ -1307,9 +1293,9 @@ async function runPeriodicMongoSync(reason: string): Promise<void> {
           stdio: ["ignore", "pipe", "pipe"],
           windowsHide: true,
         })
-      : spawn(cmd, args, {
+      : spawn("npx tsx scripts/sync-local-store-to-mongo.ts", {
           cwd: process.cwd(),
-          shell: false,
+          shell: true,
           env: {
             ...process.env,
             MONGODB_URI: uri,

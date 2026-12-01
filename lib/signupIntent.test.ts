@@ -8,33 +8,34 @@ import {
   resolveSignupIntent,
 } from "./signupIntent.ts";
 
-test("only an explicit student choice is a student sign-up", () => {
+test("all public sign-up intents resolve to student", () => {
   assert.equal(parseSignupIntent("student"), "student");
-  assert.equal(parseSignupIntent(" teacher "), "teacher");
-  assert.equal(parseSignupIntent("teacher"), "teacher");
-  assert.equal(parseSignupIntent(undefined), "teacher");
-  assert.equal(parseSignupIntent(null), "teacher");
-  assert.equal(parseSignupIntent(""), "teacher");
+  assert.equal(parseSignupIntent(" teacher "), "student");
+  assert.equal(parseSignupIntent("teacher"), "student");
+  assert.equal(parseSignupIntent(undefined), "student");
+  assert.equal(parseSignupIntent(null), "student");
+  assert.equal(parseSignupIntent(""), "student");
 });
 
-test("admin and super_admin are not public sign-up roles", () => {
-  assert.equal(parseSignupIntent("admin"), "teacher");
-  assert.equal(parseSignupIntent("super_admin"), "teacher");
-  assert.equal(parseSignupIntent("owner"), "teacher");
+test("admin, owner, super_admin, and teacher are not public sign-up roles", () => {
+  assert.equal(parseSignupIntent("admin"), "student");
+  assert.equal(parseSignupIntent("super_admin"), "student");
+  assert.equal(parseSignupIntent("owner"), "student");
+  assert.equal(parseSignupIntent("teacher"), "student");
 });
 
-test("the sign-up cookie is the Google channel and the header wins on the same request", () => {
+test("cookie, header, and body resolution always yields student for public sign-up", () => {
   const cookie = `theme=dark; ${SIGNUP_INTENT_COOKIE}=student; other=1`;
   assert.equal(intentFromCookieHeader(cookie), "student");
-  assert.equal(intentFromCookieHeader(`${SIGNUP_INTENT_COOKIE}=admin`), "teacher");
-  assert.equal(intentFromCookieHeader(null), "teacher");
+  assert.equal(intentFromCookieHeader(`${SIGNUP_INTENT_COOKIE}=admin`), "student");
+  assert.equal(intentFromCookieHeader(null), "student");
 
   assert.equal(
     resolveSignupIntent({
       cookieHeader: `${SIGNUP_INTENT_COOKIE}=student`,
       headerIntent: "teacher",
     }),
-    "teacher"
+    "student"
   );
   assert.equal(
     resolveSignupIntent({
@@ -50,8 +51,8 @@ test("the sign-up cookie is the Google channel and the header wins on the same r
     }),
     "student"
   );
-  assert.equal(resolveSignupIntent({ bodyIntent: "super_admin" }), "teacher");
-  assert.equal(resolveSignupIntent({ headerIntent: "admin" }), "teacher");
+  assert.equal(resolveSignupIntent({ bodyIntent: "super_admin" }), "student");
+  assert.equal(resolveSignupIntent({ headerIntent: "admin" }), "student");
   assert.equal(
     resolveSignupIntent({ cookieHeader: `${SIGNUP_INTENT_COOKIE}=student` }),
     "student"

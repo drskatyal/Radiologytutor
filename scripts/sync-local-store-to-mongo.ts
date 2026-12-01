@@ -51,8 +51,15 @@ function resolveAuthorId(rawAuthorId: unknown): string {
   return s;
 }
 
-const DATA_DIR = resolve(
-  process.env.LOCAL_APP_STORE ?? join(process.cwd(), ".local-data", "app-store")
+const DATA_DIRS = Array.from(
+  new Set(
+    [
+      process.env.LOCAL_APP_STORE
+        ? resolve(process.env.LOCAL_APP_STORE)
+        : resolve(join(process.cwd(), ".local-data", "app-store")),
+      resolve(join(process.cwd(), "data")),
+    ].filter(Boolean)
+  )
 );
 const CHECKPOINT_PATH = resolve(
   process.env.GCP_CHECKPOINT_PATH ?? join(process.cwd(), ".local-data", "gcp-upload-checkpoint.json")
@@ -72,17 +79,26 @@ interface CheckpointEntry {
   uploadedSlices?: number;
 }
 
-function loadJsonDir(dir: string): Array<Record<string, unknown>> {
-  if (!existsSync(dir)) return [];
-  const rows: Array<Record<string, unknown>> = [];
-  for (const name of readdirSync(dir)) {
-    if (!name.endsWith(".json")) continue;
-    try {
-      const parsed = JSON.parse(readFileSync(join(dir, name), "utf8")) as Record<string, unknown>;
-      if (parsed && typeof parsed === "object") rows.push(parsed);
-    } catch {}
+function loadMergedJsonDirs(subDir?: string): Array<Record<string, unknown>> {
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const rootDir of DATA_DIRS) {
+    const dir = subDir ? join(rootDir, subDir) : rootDir;
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith(".json")) continue;
+      try {
+        const parsed = JSON.parse(readFileSync(join(dir, name), "utf8")) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== "object") continue;
+        const id = String(parsed.id ?? parsed.caseId ?? "").trim();
+        if (!id) continue;
+        const prev = byId.get(id);
+        if (!prev || String(parsed.updatedAt ?? "") >= String(prev.updatedAt ?? "")) {
+          byId.set(id, parsed);
+        }
+      } catch {}
+    }
   }
-  return rows;
+  return Array.from(byId.values());
 }
 
 function toMongoDoc(record: Record<string, unknown>): { _id: string; [k: string]: unknown } | null {
@@ -127,20 +143,40 @@ async function main() {
 
   const checkpointByCaseId = new Map<string, CheckpointEntry>();
   let gcpStudyUids: Set<string> | null = null;
-  if (!INCLUDE_ALL_LOCAL && existsSync(CHECKPOINT_PATH)) {
-    const cp = JSON.parse(readFileSync(CHECKPOINT_PATH, "utf8")) as {
-      completed?: Record<string, CheckpointEntry>;
-    };
-    const completed = Object.values(cp.completed ?? {});
-    for (const entry of completed) {
-      if (entry.caseId) checkpointByCaseId.set(entry.caseId, entry);
+  if (!INCLUDE_ALL_LOCAL) {
+    const gcpPaths = [
+      CHECKPOINT_PATH,
+      process.platform === "win32"
+        ? "D:\\flowrad-codex-work\\gcp-upload-checkpoint.json"
+        : "",
+    ].filter((p) => Boolean(p) && existsSync(p));
+    for (const gp of gcpPaths) {
+      try {
+        const cp = JSON.parse(readFileSync(gp, "utf8")) as {
+          completed?: Record<string, CheckpointEntry>;
+        };
+        for (const entry of Object.values(cp.completed ?? {})) {
+          if (entry.caseId && !checkpointByCaseId.has(entry.caseId)) {
+            checkpointByCaseId.set(entry.caseId, entry);
+          }
+        }
+      } catch (err) {
+        console.warn(
+          `Warning: could not parse GCP checkpoint ${gp}:`,
+          err instanceof Error ? err.message : String(err)
+        );
+      }
     }
-    gcpStudyUids = new Set(
-      completed.map((c) => c.studyInstanceUID).filter((x): x is string => Boolean(x))
-    );
-    console.log(
-      `Filtering to ${checkpointByCaseId.size} GCP-verified cases from ${CHECKPOINT_PATH}`
-    );
+    if (checkpointByCaseId.size > 0) {
+      gcpStudyUids = new Set(
+        Array.from(checkpointByCaseId.values())
+          .map((c) => c.studyInstanceUID)
+          .filter((x): x is string => Boolean(x))
+      );
+      console.log(
+        `Filtering to ${checkpointByCaseId.size} GCP-verified cases (merged from ${gcpPaths.length} checkpoint file(s))`
+      );
+    }
   }
 
   const codexByCaseId = new Map<string, CodexCheckpointEntry>();
@@ -211,7 +247,7 @@ async function main() {
   let codexFindingsCount = 0;
   let preservedManual = 0;
 
-  const rawCases = loadJsonDir(DATA_DIR).filter((c) => {
+  const rawCases = loadMergedJsonDirs().filter((c) => {
     const id = String(c.id ?? "");
     if (!id.startsWith("op-")) return false;
     if (checkpointByCaseId.size > 0 && !checkpointByCaseId.has(id)) return false;
@@ -369,7 +405,7 @@ async function main() {
     }
   }
 
-  const allStudies = loadJsonDir(join(DATA_DIR, "studies")).filter((s) => {
+  const allStudies = loadMergedJsonDirs("studies").filter((s) => {
     const id = String(s.id ?? "");
     const uid = String(s.studyInstanceUID ?? "");
     if (linkedStudyIds.has(id)) return true;
@@ -383,11 +419,11 @@ async function main() {
     if (typeof s.id === "string" && s.id) linkedStudyIds.add(s.id);
   }
 
-  const allPatients = loadJsonDir(join(DATA_DIR, "patients")).filter((p) =>
+  const allPatients = loadMergedJsonDirs("patients").filter((p) =>
     linkedPatientIds.has(String(p.id ?? ""))
   );
 
-  const allReports = loadJsonDir(join(DATA_DIR, "deidReports")).filter((r) => {
+  const allReports = loadMergedJsonDirs("deidReports").filter((r) => {
     const uid = String(r.studyInstanceUID ?? "");
     const sid = String(r.studyId ?? "");
     return (

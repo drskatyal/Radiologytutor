@@ -48,7 +48,7 @@ async function intentFromContext(context: unknown): Promise<PublicSignupRole> {
   } catch {
     // Unit tests and non-request callers have no Next cookie jar.
   }
-  return "teacher";
+  return "student";
 }
 
 /** Provision the domain user for a Better Auth sign-up, honoring student intent. */

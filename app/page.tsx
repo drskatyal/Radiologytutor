@@ -1,6 +1,6 @@
 import { headers } from "next/headers";
 import { seoForRequest } from "@/lib/hostSeo";
-import { demoAuthEnabled, getSession } from "@/lib/auth";
+import { getSession } from "@/lib/auth";
 import { Landing } from "@/components/marketing/Landing";
 import { LANDING_FAQ } from "@/components/marketing/faq";
 
@@ -10,21 +10,11 @@ export async function generateMetadata() {
   return (await seoForRequest(headers())).metadata;
 }
 
-function canTeach(session: Awaited<ReturnType<typeof getSession>>): boolean {
-  if (!session) return false;
-  if (session.user.platformRole === "super_admin") return true;
-  const role = session.user.membershipRole;
-  return role === "author" || role === "admin" || role === "owner";
-}
-
 /**
- * Marketing landing. One offer: a teacher records a case, the tutor replays it.
- * The library lives at /library and does not borrow placeholder courses.
+ * Public landing page for radiologists, residents, and registrars.
  */
 export default async function HomePage() {
   const session = await getSession();
-  const teachHref = canTeach(session) ? "/studio" : "/sign-up";
-  const demoEntry = !session && demoAuthEnabled();
   const faqSchema = {
     "@context": "https://schema.org",
     "@type": "FAQPage",
@@ -38,7 +28,7 @@ export default async function HomePage() {
   return (
     <>
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqSchema) }} />
-      <Landing teachHref={teachHref} demoEntry={demoEntry} />
+      <Landing isSignedIn={Boolean(session)} />
     </>
   );
 }

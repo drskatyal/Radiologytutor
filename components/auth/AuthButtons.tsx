@@ -54,9 +54,7 @@ export function useDemoSignIn(defaultNext?: string) {
     // the teacher door is a real account, which gets its own org.
     if (role !== "student" && !elevatedDemoAvailable()) {
       const dest = safeNext(next ?? defaultNext);
-      const params = new URLSearchParams({ role: "teacher" });
-      if (dest) params.set("next", dest);
-      window.location.assign(`/sign-up?${params.toString()}`);
+      window.location.assign(dest ? `/sign-up?next=${encodeURIComponent(dest)}` : "/sign-up");
       return;
     }
     setBusyId(id ?? role);
@@ -73,27 +71,29 @@ export function useDemoSignIn(defaultNext?: string) {
 }
 
 export function GoogleSignInButton({
-  callbackURL = "/",
-  intent = "teacher",
+  callbackURL,
+  intent = "student",
   identity = null,
 }: {
   callbackURL?: string;
-  /** Applied when this Google login creates the account. */
+  /** Applied when this Google login creates the account. Public sign-ups always provision a learner account. */
   intent?: PublicSignupRole;
   identity?: IdentityConfig | null;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const effectiveIntent: PublicSignupRole = "student";
+  void intent;
 
   async function onClick() {
     if (busy) return;
     setBusy(true);
     setError(null);
-    rememberSignupIntent(intent);
+    rememberSignupIntent(effectiveIntent);
     try {
       if (identity) {
         const mod = await import("./identityClient");
-        const user = await mod.signInWithGoogleIdentity(identity, intent);
+        const user = await mod.signInWithGoogleIdentity(identity, effectiveIntent);
         const dest =
           safeNext(callbackURL) ||
           dashboardPath({
@@ -101,7 +101,7 @@ export function GoogleSignInButton({
             platformRole: user?.platformRole as PlatformRole | null | undefined,
             membershipRole: user?.membershipRole as MembershipRole | null | undefined,
           }) ||
-          "/";
+          "/library";
         window.location.assign(dest);
         return;
       }
@@ -109,9 +109,9 @@ export function GoogleSignInButton({
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          [SIGNUP_INTENT_HEADER]: intent,
+          [SIGNUP_INTENT_HEADER]: effectiveIntent,
         },
-        body: JSON.stringify({ provider: "google", callbackURL: safeNext(callbackURL) || "/" }),
+        body: JSON.stringify({ provider: "google", callbackURL: safeNext(callbackURL) || "/library" }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         url?: string;
@@ -144,47 +144,35 @@ export function GoogleSignInButton({
   );
 }
 
-/** Sign-in only. Includes Continue as demo, which these marketing buttons do not. */
+/** Sign-in only. Dev-only demo entry — no public Teacher/Student split. */
 export function DemoSignInButton({ next }: { next?: string }) {
   const { busyId, error, signInAs } = useDemoSignIn(next);
   const elevated = elevatedDemoAvailable();
 
   return (
     <div className="flex flex-col gap-2">
-      {elevated ? (
-      <>
       <Button
         type="button"
         variant="secondary"
-        className="w-full"
-        loading={busyId === "super_admin"}
-        disabled={busyId != null && busyId !== "super_admin"}
-        onClick={() => signInAs("super_admin")}
-      >
-        Continue as demo
-      </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        className="w-full"
-        loading={busyId === "author"}
-        disabled={busyId != null && busyId !== "author"}
-        onClick={() => signInAs("author")}
-      >
-        Teacher demo
-      </Button>
-      </>
-      ) : null}
-      <Button
-        type="button"
-        variant={elevated ? "ghost" : "secondary"}
         className="w-full"
         loading={busyId === "student"}
         disabled={busyId != null && busyId !== "student"}
         onClick={() => signInAs("student")}
       >
-        Student demo
+        Continue as demo learner
       </Button>
+      {elevated ? (
+        <Button
+          type="button"
+          variant="ghost"
+          className="w-full"
+          loading={busyId === "super_admin"}
+          disabled={busyId != null && busyId !== "super_admin"}
+          onClick={() => signInAs("super_admin")}
+        >
+          Admin demo (dev)
+        </Button>
+      ) : null}
       {error && <p className="text-xs text-danger">{error}</p>}
     </div>
   );
@@ -239,15 +227,12 @@ export function DemoEntryButton({
   );
 }
 
-/** Teacher + Student. No super-admin. Used on the landing and in the signed-out chrome. */
+/** Single learner demo entry kept for backwards-compatible imports. */
 export function DemoRoleEntry({
-  teacherLabel = "Teacher",
-  studentLabel = "Student",
-  teacherNext,
+  studentLabel = "Try demo",
   studentNext,
   size = "md",
-  teacherVariant = "primary",
-  studentVariant = "secondary",
+  studentVariant = "primary",
   className,
 }: {
   teacherLabel?: string;
@@ -263,28 +248,16 @@ export function DemoRoleEntry({
 
   return (
     <div className={cn("flex flex-col items-start gap-2", className)}>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          type="button"
-          size={size}
-          variant={teacherVariant}
-          loading={busyId === "author"}
-          disabled={busyId != null && busyId !== "author"}
-          onClick={() => signInAs("author", teacherNext, "author")}
-        >
-          {teacherLabel}
-        </Button>
-        <Button
-          type="button"
-          size={size}
-          variant={studentVariant}
-          loading={busyId === "student"}
-          disabled={busyId != null && busyId !== "student"}
-          onClick={() => signInAs("student", studentNext, "student")}
-        >
-          {studentLabel}
-        </Button>
-      </div>
+      <Button
+        type="button"
+        size={size}
+        variant={studentVariant}
+        loading={busyId === "student"}
+        disabled={busyId != null && busyId !== "student"}
+        onClick={() => signInAs("student", studentNext, "student")}
+      >
+        {studentLabel}
+      </Button>
       {error && (
         <p className="text-xs text-danger" role="alert">
           {error}
@@ -295,8 +268,7 @@ export function DemoRoleEntry({
 }
 
 /**
- * Landing hero and closing CTA. Start teaching is the teacher door.
- * Teacher and Student are the named one-click entry. Email stays a text link.
+ * Learner-focused demo entry kept for backwards-compatible landing imports.
  */
 export function LandingDemoEntry() {
   const { busyId, error, signInAs } = useDemoSignIn();
@@ -307,37 +279,17 @@ export function LandingDemoEntry() {
         <Button
           type="button"
           size="lg"
-          loading={busyId === "start-teaching"}
-          disabled={busyId != null && busyId !== "start-teaching"}
-          onClick={() => signInAs("author", undefined, "start-teaching")}
+          loading={busyId === "student"}
+          disabled={busyId != null && busyId !== "student"}
+          onClick={() => signInAs("student", "/library", "student")}
         >
-          Start teaching
+          Explore Case Library
         </Button>
-        <div className="inline-flex items-center gap-1 rounded-xl border border-subtle bg-surface p-1 shadow-sm">
-          <span className="px-2 text-xs font-medium text-muted">Demo</span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-8 px-2.5 text-xs"
-            loading={busyId === "teacher"}
-            disabled={busyId != null && busyId !== "teacher"}
-            onClick={() => signInAs("author", undefined, "teacher")}
-          >
-            Teacher
+        <Link href="/sign-up">
+          <Button type="button" variant="secondary" size="lg">
+            Create Free Account
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-8 px-2.5 text-xs"
-            loading={busyId === "student"}
-            disabled={busyId != null && busyId !== "student"}
-            onClick={() => signInAs("student", undefined, "student")}
-          >
-            Student
-          </Button>
-        </div>
+        </Link>
       </div>
       <Link
         href="/sign-in"

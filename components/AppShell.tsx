@@ -16,7 +16,7 @@ import {
 } from "@phosphor-icons/react";
 import { cn } from "./ui/cn";
 import { Button, Skeleton, ToastProvider } from "./ui";
-import { DemoEntryButton, DemoRoleEntry, SignOutButton } from "./auth/AuthButtons";
+import { SignOutButton } from "./auth/AuthButtons";
 import { BrandMark, Wordmark as BrandWordmark } from "@/components/brand/BrandMark";
 import { CookieNotice } from "@/components/marketing/CookieNotice";
 import { SiteFooter } from "@/components/marketing/SiteFooter";
@@ -45,13 +45,6 @@ type MeUser = {
 
 const EASE = "ease-draw";
 
-function canSeeTeachNav(me: MeUser | null): boolean {
-  if (!me) return false;
-  if (me.platformRole === "super_admin") return true;
-  const role = me.membershipRole;
-  return role === "author" || role === "admin" || role === "owner";
-}
-
 function canSeeAdminNav(me: MeUser | null): boolean {
   if (!me) return false;
   if (me.platformRole === "super_admin") return true;
@@ -71,16 +64,13 @@ function navGroups(showDeveloper: boolean, me: MeUser | null): NavGroup[] {
       ],
     },
   ];
-  if (canSeeTeachNav(me)) {
-    groups.push({
-      label: "Teach",
-      items: [{ href: "/studio", label: "Studio", icon: PenNib }],
-    });
-  }
   if (canSeeAdminNav(me)) {
     groups.push({
       label: "Manage",
-      items: [{ href: "/admin", label: "Admin", icon: ShieldCheck }],
+      items: [
+        { href: "/studio", label: "Studio", icon: PenNib },
+        { href: "/admin", label: "Admin", icon: ShieldCheck },
+      ],
     });
   }
   if (showDeveloper) {
@@ -137,49 +127,26 @@ function MenuToggle({ open, onClick }: { open: boolean; onClick: () => void }) {
 function AuthCluster({
   me,
   loading,
-  demoEnabled,
-  inStudio = false,
   onNavigate,
 }: {
   me: MeUser | null;
   loading: boolean;
-  demoEnabled: boolean;
-  inStudio?: boolean;
   onNavigate?: () => void;
 }) {
   if (loading) return <Skeleton className="h-8 w-24 rounded-lg" />;
 
   if (!me?.email) {
-    if (demoEnabled) {
-      return (
-        <div className="flex flex-wrap items-center gap-2">
-          <DemoRoleEntry teacherLabel="Teacher" studentLabel="Student" size="sm" />
-          <Link
-            href="/sign-in"
-            onClick={onNavigate}
-            className="rounded-lg px-2 py-2 text-sm font-semibold text-secondary transition-colors duration-300 ease-draw hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            Sign in
-          </Link>
-        </div>
-      );
-    }
     return (
       <div className="flex flex-wrap items-center gap-2">
-        <Link href="/sign-up?role=teacher" onClick={onNavigate}>
-          <Button size="sm">Teacher</Button>
-        </Link>
-        <Link href="/sign-up?role=student" onClick={onNavigate}>
-          <Button size="sm" variant="secondary">
-            Student
-          </Button>
-        </Link>
         <Link
           href="/sign-in"
           onClick={onNavigate}
           className="rounded-lg px-3 py-2 text-sm font-semibold text-secondary transition-colors duration-300 ease-draw hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           Sign in
+        </Link>
+        <Link href="/sign-up" onClick={onNavigate}>
+          <Button size="sm">Get started</Button>
         </Link>
       </div>
     );
@@ -196,11 +163,6 @@ function AuthCluster({
         {displayName}
       </Link>
       <SignOutButton className="px-3 py-2 text-sm" />
-      {canSeeTeachNav(me) && !inStudio && (
-        <Link href="/studio" onClick={onNavigate} className="hidden sm:block">
-          <Button size="sm">Start teaching</Button>
-        </Link>
-      )}
     </div>
   );
 }
@@ -351,12 +313,7 @@ export function AppShell({
               </nav>
               <span aria-hidden="true" className="hidden h-5 w-px bg-subtle lg:block" />
               <div className="hidden lg:block">
-                <AuthCluster
-                  me={me}
-                  loading={meLoading}
-                  demoEnabled={demoEnabled}
-                  inStudio={pathname.startsWith("/studio")}
-                />
+                <AuthCluster me={me} loading={meLoading} />
               </div>
               <MenuToggle open={menuOpen} onClick={() => setMenuOpen((value) => !value)} />
             </div>
@@ -433,7 +390,6 @@ export function AppShell({
                 <AuthCluster
                   me={me}
                   loading={meLoading}
-                  demoEnabled={demoEnabled}
                   onNavigate={() => setMenuOpen(false)}
                 />
               </div>
@@ -445,27 +401,7 @@ export function AppShell({
           <main id="main" className="min-w-0 flex-1">
             {children}
           </main>
-          {!hideChrome && (
-            <SiteFooter
-              teaching={
-                demoEnabled && (meLoading || !me?.email) ? (
-                  meLoading ? (
-                    <span className="text-sm font-semibold text-muted">Start teaching</span>
-                  ) : (
-                    <DemoEntryButton
-                      role="author"
-                      variant="ghost"
-                      size="sm"
-                      wrapClassName="self-center"
-                      className="h-auto px-0 py-0 text-sm text-secondary hover:bg-transparent hover:text-primary"
-                    >
-                      Start teaching
-                    </DemoEntryButton>
-                  )
-                ) : undefined
-              }
-            />
-          )}
+          {!hideChrome && <SiteFooter />}
         </div>
         {/* The free viewer signs no one in and sets no cookie to view. */}
         {/* /viewer is static and sets no cookie; /viewer/local is part of Learn, which does. */}

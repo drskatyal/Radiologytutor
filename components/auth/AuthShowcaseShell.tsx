@@ -41,7 +41,7 @@ export function AuthShowcaseShell({
           </Link>
 
           <h2 className="mt-10 max-w-md text-3xl font-semibold leading-[1.12] tracking-tight text-white">
-            Every teaching point,{" "}
+            Every key finding,{" "}
             <span className="font-serif font-normal italic text-accent-bright">
               shown on the exact slice.
             </span>

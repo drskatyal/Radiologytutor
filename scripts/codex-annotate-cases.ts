@@ -55,8 +55,15 @@ import {
 } from "../lib/reportParser";
 import type { Case, Finding, FindingRole } from "../lib/types";
 
-const DATA_DIR = resolve(
-  process.env.LOCAL_APP_STORE ?? join(process.cwd(), ".local-data", "app-store")
+const DATA_DIRS = Array.from(
+  new Set(
+    [
+      process.env.LOCAL_APP_STORE
+        ? resolve(process.env.LOCAL_APP_STORE)
+        : resolve(join(process.cwd(), ".local-data", "app-store")),
+      resolve(join(process.cwd(), "data")),
+    ].filter(Boolean)
+  )
 );
 const GCP_CHECKPOINT_PATH = resolve(
   process.env.GCP_CHECKPOINT_PATH ??
@@ -553,38 +560,54 @@ function saveCodexCheckpoint(cp: CodexCheckpointFile): void {
 }
 
 function loadGcpCheckpoint(): Map<string, GcpCheckpointEntry> {
-  const map = new Map<string, GcpCheckpointEntry>();
-  if (!existsSync(GCP_CHECKPOINT_PATH)) {
+  const candidates = [
+    GCP_CHECKPOINT_PATH,
+    HAS_D_DRIVE ? join(WORK_TMP_ROOT, "gcp-upload-checkpoint.json") : "",
+  ].filter((p) => Boolean(p) && existsSync(p));
+
+  let bestMap = new Map<string, GcpCheckpointEntry>();
+  for (const p of candidates) {
+    try {
+      const parsed = JSON.parse(readFileSync(p, "utf8")) as {
+        completed?: Record<string, GcpCheckpointEntry>;
+      };
+      const map = new Map<string, GcpCheckpointEntry>();
+      for (const entry of Object.values(parsed.completed ?? {})) {
+        if (entry.caseId) map.set(entry.caseId, entry);
+      }
+      if (map.size > bestMap.size) bestMap = map;
+    } catch {
+      // ignore transient mid-write parse errors and try backup candidate
+    }
+  }
+  if (bestMap.size === 0 && !existsSync(GCP_CHECKPOINT_PATH)) {
     throw new Error(`GCP upload checkpoint not found: ${GCP_CHECKPOINT_PATH}`);
   }
-  const parsed = JSON.parse(readFileSync(GCP_CHECKPOINT_PATH, "utf8")) as {
-    completed?: Record<string, GcpCheckpointEntry>;
-  };
-  for (const entry of Object.values(parsed.completed ?? {})) {
-    if (entry.caseId) map.set(entry.caseId, entry);
-  }
-  return map;
+  return bestMap;
 }
 
 function loadLocalCases(gcpMap: Map<string, GcpCheckpointEntry>): LocalCaseDoc[] {
-  if (!existsSync(DATA_DIR)) {
-    throw new Error(`Local app store directory not found: ${DATA_DIR}`);
-  }
-  const rows: LocalCaseDoc[] = [];
-  for (const name of readdirSync(DATA_DIR)) {
-    if (!name.startsWith("op-") || !name.endsWith(".json")) continue;
-    try {
-      const parsed = JSON.parse(
-        readFileSync(join(DATA_DIR, name), "utf8")
-      ) as LocalCaseDoc;
-      if (parsed?.id && gcpMap.has(parsed.id)) {
-        rows.push(parsed);
+  const byId = new Map<string, LocalCaseDoc>();
+  for (const dir of DATA_DIRS) {
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir)) {
+      if (!name.startsWith("op-") || !name.endsWith(".json")) continue;
+      try {
+        const parsed = JSON.parse(
+          readFileSync(join(dir, name), "utf8")
+        ) as LocalCaseDoc;
+        if (parsed?.id && gcpMap.has(parsed.id)) {
+          const prev = byId.get(parsed.id);
+          if (!prev || String(parsed.updatedAt ?? "") >= String(prev.updatedAt ?? "")) {
+            byId.set(parsed.id, parsed);
+          }
+        }
+      } catch {
+        // skip corrupt or mid-write file
       }
-    } catch {
-      // skip corrupt file
     }
   }
-  return rows;
+  return Array.from(byId.values());
 }
 
 function selectBalancedCases(
@@ -688,6 +711,24 @@ function getGcpAccessTokenSilently(): string | undefined {
   return undefined;
 }
 
+// Limit concurrent Python/NumPy renderer subprocesses to 2 so OpenBLAS never
+// spikes virtual memory during parallel builds or Drive uploads.
+let activeRenders = 0;
+const renderWaiters: Array<() => void> = [];
+async function withRenderSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeRenders >= 2) {
+    await new Promise<void>((r) => renderWaiters.push(r));
+  }
+  activeRenders += 1;
+  try {
+    return await fn();
+  } finally {
+    activeRenders -= 1;
+    const next = renderWaiters.shift();
+    if (next) next();
+  }
+}
+
 async function renderKeyframesForCase(
   caseId: string,
   outDir: string
@@ -696,25 +737,32 @@ async function renderKeyframesForCase(
   mkdirSync(outDir, { recursive: true });
   const gcpToken = getGcpAccessTokenSilently();
 
-  return new Promise((resolvePromise) => {
-    const child = spawn(
-      "python",
-      [
-        RENDERER_SCRIPT_PATH,
-        "--case-id",
-        caseId,
-        "--out-dir",
-        outDir,
-      ],
-      {
-        cwd: process.cwd(),
-        env: gcpToken
-          ? { ...process.env, GCP_ACCESS_TOKEN: gcpToken }
-          : process.env,
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-      }
-    );
+  return withRenderSlot(
+    () =>
+      new Promise((resolvePromise) => {
+        const child = spawn(
+          "python",
+          [
+            RENDERER_SCRIPT_PATH,
+            "--case-id",
+            caseId,
+            "--out-dir",
+            outDir,
+          ],
+          {
+            cwd: process.cwd(),
+            env: {
+              ...process.env,
+              OPENBLAS_NUM_THREADS: "1",
+              OMP_NUM_THREADS: "1",
+              MKL_NUM_THREADS: "1",
+              NUMEXPR_NUM_THREADS: "1",
+              ...(gcpToken ? { GCP_ACCESS_TOKEN: gcpToken } : {}),
+            },
+            stdio: ["ignore", "pipe", "pipe"],
+            windowsHide: true,
+          }
+        );
 
     let stdout = "";
     let stderr = "";
@@ -773,7 +821,8 @@ async function renderKeyframesForCase(
         resolvePromise(null);
       }
     });
-  });
+  })
+  );
 }
 
 function buildVisionPrompt(input: {
@@ -1519,10 +1568,15 @@ async function main() {
       );
 
       if (batch.length === 0) {
-        if (opts.watchGcp && idleWatchRounds < 3) {
+        if (opts.watchGcp && idleWatchRounds < 60) {
           idleWatchRounds += 1;
+          if (syncInFlight) await syncInFlight;
+          if (opts.syncEvery > 0 && sinceLastSync > 0) {
+            sinceLastSync = 0;
+            await runPeriodicMongoSync("idle watch flush");
+          }
           console.log(
-            `[watch-gcp] No newly eligible cases yet (round ${idleWatchRounds}/3); waiting 30s for more GCP uploads...`
+            `[watch-gcp] No newly eligible cases yet (idle ${idleWatchRounds}/60); waiting 30s for drive-uploader...`
           );
           await new Promise((r) => setTimeout(r, 30_000));
           continue;

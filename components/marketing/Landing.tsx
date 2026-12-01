@@ -9,9 +9,9 @@ import {
   ExternalLink,
   GraduationCap,
   Layers,
+  ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import { LandingDemoEntry } from "@/components/auth/AuthButtons";
 import { TeachMotif } from "@/components/brand/TeachMotif";
 import { Badge, Button } from "@/components/ui";
 import { cn } from "@/components/ui/cn";
@@ -66,7 +66,7 @@ function Reveal({ children, className }: { children: React.ReactNode; className?
 const HERO_HIGHLIGHTS = [
   {
     code: "01",
-    label: "Hundreds of real full-volume scans",
+    label: "Thousands of real full-volume scans",
     detail:
       "Scroll complete CT, MRI, and X-Ray studies with full windowing, zoom, and multi-series navigation — never cropped key images.",
   },
@@ -203,7 +203,7 @@ function ReplayFrames() {
   );
 }
 
-function HeroActions({ demoEntry, teachHref }: { demoEntry: boolean; teachHref: string }) {
+function HeroActions({ isSignedIn }: { isSignedIn: boolean }) {
   return (
     <div className="flex flex-col items-start gap-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -221,12 +221,32 @@ function HeroActions({ demoEntry, teachHref }: { demoEntry: boolean; teachHref: 
             variant="secondary"
             leadingIcon={<ClipboardCheck className="h-4 w-4" aria-hidden="true" />}
           >
-            Practice &amp; Exams
+            Start Practice Exam
           </Button>
         </Link>
       </div>
 
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm font-semibold">
+        {isSignedIn ? (
+          <Link
+            href="/learning"
+            className="inline-flex items-center gap-1.5 text-secondary transition-colors duration-150 ease-draw hover:text-accent"
+          >
+            My Learning
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
+        ) : (
+          <Link
+            href="/sign-up"
+            className="inline-flex items-center gap-1.5 text-secondary transition-colors duration-150 ease-draw hover:text-accent"
+          >
+            Create Free Account
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
+        )}
+        <span className="text-border-strong" aria-hidden="true">
+          ·
+        </span>
         <a
           href="https://anatomy.flowrad.ai"
           target="_blank"
@@ -236,36 +256,16 @@ function HeroActions({ demoEntry, teachHref }: { demoEntry: boolean; teachHref: 
           Normal Anatomy Atlas
           <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
         </a>
-        <span className="text-border-strong" aria-hidden="true">
-          ·
-        </span>
-        <Link
-          href={teachHref}
-          className="inline-flex items-center gap-1.5 text-secondary transition-colors duration-150 ease-draw hover:text-accent"
-        >
-          Start Teaching
-          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-        </Link>
       </div>
-
-      {demoEntry && (
-        <div className="mt-1 border-t border-subtle pt-4">
-          <p className="mb-2 text-xs font-medium text-muted">
-            Want to try a guided session immediately?
-          </p>
-          <LandingDemoEntry />
-        </div>
-      )}
     </div>
   );
 }
 
 export function Landing({
-  teachHref,
-  demoEntry = false,
+  isSignedIn = false,
 }: {
-  teachHref: string;
-  /** Signed out, and this deployment has demo auth on. Passed from the server. */
+  isSignedIn?: boolean;
+  teachHref?: string;
   demoEntry?: boolean;
 }) {
   return (
@@ -290,13 +290,14 @@ export function Landing({
             </h1>
 
             <p className="mt-5 max-w-[54ch] text-base leading-relaxed text-secondary text-pretty sm:text-lg">
-              Elevate your daily reporting and board preparation with hundreds of full-volume CT,
-              MRI, and X-Ray cases. Scroll every slice like a hospital workstation, follow guided
-              attending walkthroughs, and test your speed under timed FRCR and ABR exam conditions.
+              Elevate your daily reporting and board preparation with our growing multi-thousand-case
+              library of full-volume CT, MRI, and X-Ray studies. Scroll every slice like a hospital
+              workstation, follow guided attending walkthroughs, and test your speed under timed
+              FRCR and ABR exam conditions.
             </p>
 
             <div className="mt-7">
-              <HeroActions demoEntry={demoEntry} teachHref={teachHref} />
+              <HeroActions isSignedIn={isSignedIn} />
             </div>
 
             <p className="mt-5 text-xs font-medium text-muted">
@@ -411,7 +412,7 @@ export function Landing({
                 size="sm"
                 trailingIcon={<ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />}
               >
-                Explore full library
+                Explore Case Library
               </Button>
             </Link>
           </div>
@@ -523,7 +524,7 @@ export function Landing({
                     variant="secondary"
                     trailingIcon={<ArrowRight className="h-4 w-4" aria-hidden="true" />}
                   >
-                    Try Practice &amp; Exams
+                    Start Practice Exam
                   </Button>
                 </Link>
               </div>
@@ -535,16 +536,16 @@ export function Landing({
         </Reveal>
       </section>
 
-      {/* 6. Two Clear Paths: Trainees/Radiologists vs. Consultants/Faculty */}
+      {/* 6. Two Study Modes: Guided Walkthroughs vs. Timed Practice Exams */}
       <section className="relative border-y border-subtle bg-surface">
         <div className="mx-auto max-w-7xl px-4 py-16 sm:px-8 md:py-24">
           <Reveal>
             <div className="max-w-2xl">
               <p className="text-xs font-semibold uppercase tracking-wider text-accent">
-                Built for the whole department
+                Two ways to train
               </p>
               <h2 className="mt-2 text-3xl font-semibold tracking-tight text-primary text-balance">
-                Whether you are preparing for boards or teaching the next rotation.
+                Study methodically on rotation, or test yourself under exam pressure.
               </h2>
             </div>
 
@@ -553,19 +554,19 @@ export function Landing({
                 <div>
                   <div className="inline-flex items-center gap-2 rounded-lg bg-accent/10 px-2.5 py-1 text-xs font-semibold text-accent">
                     <GraduationCap className="h-3.5 w-3.5" aria-hidden="true" />
-                    For Residents, Registrars &amp; Radiologists
+                    Guided Walkthroughs · Daily Study
                   </div>
                   <h3 className="mt-4 text-2xl font-semibold tracking-tight text-primary">
-                    Sharpen clinical judgment at your own pace
+                    Master search patterns across every subspecialty
                   </h3>
                   <ul className="mt-5 space-y-3 text-sm text-secondary">
                     <li className="flex items-start gap-2.5">
                       <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
-                      <span>Browse hundreds of CT, MRI, and X-Ray cases by body system and difficulty.</span>
+                      <span>Browse thousands of CT, MRI, and X-Ray cases by body system and difficulty.</span>
                     </li>
                     <li className="flex items-start gap-2.5">
                       <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
-                      <span>Practice under timed blind exam conditions for FRCR, ABR, and call shifts.</span>
+                      <span>Follow step-by-step attending pearls, differential checklists, and window tips.</span>
                     </li>
                     <li className="flex items-start gap-2.5">
                       <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
@@ -579,44 +580,47 @@ export function Landing({
                       Explore Case Library
                     </Button>
                   </Link>
-                  <Link href="/practice">
-                    <Button variant="secondary">Practice &amp; Exams</Button>
-                  </Link>
                 </div>
               </div>
 
               <div className="flex flex-col justify-between rounded-2xl border border-subtle bg-canvas/60 p-7 shadow-sm">
                 <div>
                   <div className="inline-flex items-center gap-2 rounded-lg bg-overlay px-2.5 py-1 text-xs font-semibold text-primary">
-                    For Consultants &amp; Program Directors
+                    <ShieldCheck className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                    Practice Tests &amp; Blind Exams · FRCR &amp; ABR
                   </div>
                   <h3 className="mt-4 text-2xl font-semibold tracking-tight text-primary">
-                    Turn great clinical reads into lasting teaching cases
+                    Simulate timed exam reads and viva sessions
                   </h3>
                   <ul className="mt-5 space-y-3 text-sm text-secondary">
                     <li className="flex items-start gap-2.5">
                       <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
-                      <span>Upload anonymized teaching cases and narrate your walkthrough once.</span>
+                      <span>Review full scans blind against a countdown timer with only the clinical stem.</span>
                     </li>
                     <li className="flex items-start gap-2.5">
                       <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
-                      <span>Organize cases into structured rotation tracks and graded practice tests.</span>
+                      <span>Commit to your impression, localize key findings, and compare against attending pearls.</span>
                     </li>
                     <li className="flex items-start gap-2.5">
                       <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
-                      <span>Keep studies private to your fellows or publish them when ready.</span>
+                      <span>Save scores and track your progress across subspecialty tracks with a free account.</span>
                     </li>
                   </ul>
                 </div>
                 <div className="mt-7 flex flex-wrap gap-3">
-                  <Link href={teachHref}>
+                  <Link href="/practice">
                     <Button
                       variant="secondary"
                       trailingIcon={<ArrowRight className="h-4 w-4" aria-hidden="true" />}
                     >
-                      Start Teaching
+                      Start Practice Exam
                     </Button>
                   </Link>
+                  {!isSignedIn && (
+                    <Link href="/sign-up">
+                      <Button variant="ghost">Create Free Account</Button>
+                    </Link>
+                  )}
                 </div>
               </div>
             </div>
@@ -661,7 +665,8 @@ export function Landing({
             </h2>
             <p className="mt-4 max-w-[60ch] text-base leading-relaxed text-secondary text-pretty">
               Open the Case Library to start scrolling real scans across every subspecialty, test
-              yourself under timed exam conditions, or publish your own teaching cases.
+              your speed under timed exam conditions, or create a free account to track your
+              progress.
             </p>
             <div className="mt-8 flex flex-wrap items-center gap-3">
               <Link href="/library">
@@ -674,9 +679,16 @@ export function Landing({
               </Link>
               <Link href="/practice">
                 <Button size="lg" variant="secondary">
-                  Practice &amp; Exams
+                  Start Practice Exam
                 </Button>
               </Link>
+              {!isSignedIn && (
+                <Link href="/sign-up">
+                  <Button size="lg" variant="ghost">
+                    Create Free Account
+                  </Button>
+                </Link>
+              )}
               <a
                 href="https://anatomy.flowrad.ai"
                 target="_blank"
@@ -690,11 +702,6 @@ export function Landing({
                   Normal Anatomy Atlas
                 </Button>
               </a>
-              <Link href={teachHref}>
-                <Button size="lg" variant="ghost">
-                  Start Teaching
-                </Button>
-              </Link>
             </div>
           </div>
         </Reveal>

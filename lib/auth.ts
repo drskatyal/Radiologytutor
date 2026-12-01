@@ -201,7 +201,7 @@ function signupIntentFromRequest(): PublicSignupRole {
   try {
     return parseSignupIntent(cookies().get(SIGNUP_INTENT_COOKIE)?.value);
   } catch {
-    return "teacher";
+    return "student";
   }
 }
 

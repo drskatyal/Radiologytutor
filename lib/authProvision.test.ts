@@ -67,26 +67,26 @@ test("sign-up path with a student header provisions a student", async () => {
   assert.equal(memberships[0].role, "student");
 });
 
-test("sign-up path without a student choice provisions a personal-org teacher", async () => {
+test("sign-up path without a cookie/header provisions a standard student account", async () => {
   const { applyAuthUserCreate } = await provision();
   const { listMembershipsForUser, DEFAULT_ORG_ID } = await import("./cases.ts");
   const user = await applyAuthUserCreate(
-    { id: "ba_signup_teacher", email: "teacher.signup@example.com", name: "Dr. Signup" },
+    { id: "ba_signup_default", email: "default.signup@example.com", name: "Dr. Signup" },
     { request: { headers: new Headers() } }
   );
-  assert.notEqual(user.orgId, DEFAULT_ORG_ID);
+  assert.equal(user.orgId, DEFAULT_ORG_ID);
+  assert.equal(user.role, "student");
   assert.equal(user.platformRole ?? null, null);
   const memberships = await listMembershipsForUser(user.id);
   assert.equal(memberships.length, 1);
-  assert.equal(memberships[0].role, "author");
-  assert.equal(memberships[0].orgId, user.orgId);
+  assert.equal(memberships[0].role, "student");
   assert.equal(
     canAccessOrgResource({ membershipRole: memberships[0].role, need: "author" }),
-    true
+    false
   );
 });
 
-test("an admin or super_admin value on the sign-up path does not grant platform staff", async () => {
+test("teacher, admin, or super_admin values on the sign-up path still provision a student", async () => {
   const { applyAuthUserCreate } = await provision();
   const { listMembershipsForUser, DEFAULT_ORG_ID } = await import("./cases.ts");
   const user = await applyAuthUserCreate(
@@ -97,19 +97,29 @@ test("an admin or super_admin value on the sign-up path does not grant platform 
     }
   );
   assert.equal(user.platformRole ?? null, null);
-  assert.notEqual(user.orgId, DEFAULT_ORG_ID);
+  assert.equal(user.orgId, DEFAULT_ORG_ID);
   const memberships = await listMembershipsForUser(user.id);
-  assert.equal(memberships[0].role, "author");
+  assert.equal(memberships[0].role, "student");
+
+  const pretendTeacher = await applyAuthUserCreate(
+    { id: "ba_signup_teacher_pretend", email: "pretend.teacher@example.com", name: "Pretend Teacher" },
+    { headers: new Headers({ [SIGNUP_INTENT_HEADER]: "teacher" }) }
+  );
+  assert.equal(pretendTeacher.orgId, DEFAULT_ORG_ID);
+  const teacherMemberships = await listMembershipsForUser(pretendTeacher.id);
+  assert.equal(teacherMemberships[0].role, "student");
 });
 
-test("sign-up intent does not rewrite an existing membership", async () => {
+test("sign-up intent does not rewrite an existing faculty or student membership", async () => {
   const { applyAuthUserCreate } = await provision();
-  const { listMembershipsForUser } = await import("./cases.ts");
+  const { listMembershipsForUser, provisionAuthUser } = await import("./cases.ts");
 
-  const teacher = await applyAuthUserCreate(
-    { id: "ba_keep_teacher", email: "keep.teacher@example.com", name: "Keep Teacher" },
-    null
-  );
+  const teacher = await provisionAuthUser({
+    authProviderId: "ba_keep_teacher",
+    email: "keep.teacher@example.com",
+    name: "Keep Teacher",
+    intent: "teacher",
+  });
   const teacherAgain = await applyAuthUserCreate(
     { id: "ba_keep_teacher", email: "keep.teacher@example.com", name: "Keep Teacher" },
     { request: { headers: new Headers({ cookie: `${SIGNUP_INTENT_COOKIE}=student` }) } }
