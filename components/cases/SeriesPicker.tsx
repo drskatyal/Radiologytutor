@@ -22,29 +22,35 @@ export interface SeriesOption {
 }
 
 /** WADO-RS rendered cover for the series' first instance (small JPEG). */
-function thumbUrl(o: SeriesOption): string | null {
+function thumbUrl(o: SeriesOption, scaled = true): string | null {
   if (!o.studyInstanceUID || !o.firstInstanceUID) return null;
   return (
     `/api/dicomweb/studies/${encodeURIComponent(o.studyInstanceUID)}` +
     `/series/${encodeURIComponent(o.seriesInstanceUID)}` +
-    `/instances/${encodeURIComponent(o.firstInstanceUID)}/rendered?viewport=96,96`
+    `/instances/${encodeURIComponent(o.firstInstanceUID)}/rendered${scaled ? "?viewport=96,96" : ""}`
   );
 }
 
 function SeriesThumb({ option }: { option: SeriesOption }) {
-  const [errored, setErrored] = useState(false);
-  const url = thumbUrl(option);
-  const showImage = url && !errored;
+  const scaledUrl = thumbUrl(option, true);
+  const fullUrl = thumbUrl(option, false);
+  const [seenKey, setSeenKey] = useState(scaledUrl);
+  const [mode, setMode] = useState<"scaled" | "full" | "error">(scaledUrl ? "scaled" : "error");
+  if (scaledUrl !== seenKey) {
+    setSeenKey(scaledUrl);
+    setMode(scaledUrl ? "scaled" : "error");
+  }
+  const activeUrl = mode === "scaled" ? scaledUrl : mode === "full" ? fullUrl : null;
   return (
     <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-md border border-subtle bg-black">
-      {showImage ? (
+      {activeUrl ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
-          src={url}
+          src={activeUrl}
           alt=""
           loading="lazy"
           className="h-full w-full object-cover"
-          onError={() => setErrored(true)}
+          onError={() => setMode((cur) => (cur === "scaled" && fullUrl ? "full" : "error"))}
         />
       ) : (
         <ImageIcon className="h-5 w-5 text-muted" aria-hidden="true" />

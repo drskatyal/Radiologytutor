@@ -63,3 +63,79 @@ test('M9 highlight uses only a named approved annotation with exact original pix
   const malformed = { ...d, findings: [{ ...finding, annotations: [{ ...annotation, resolvedAnchor: { ...evidence, imagePoints: [evidence.imagePoints[0]] } }] }] };
   assert.throws(() => resolveTutorCommand(malformed, c, { type: 'highlight', annotationId: c.annotations[0].id }), /Unsupported/);
 });
+
+test('published grounded Codex-style cases dynamically resolve sliceIndex -> SOP/dimensions/shapes without manual approvals', async () => {
+  const { loadApprovedToolContext } = await import('../harness/approvedToolContext');
+  const seriesInstances = study.instances.filter((i: { seriesUID: string }) => i.seriesUID === instance.seriesUID);
+  // Simulate anonymized OnePACS DICOM metadata with non-placeholder PatientID and missing PixelSpacing.
+  const rawMetadata = seriesInstances.map((i: { metadata: Record<string, unknown> }) => {
+    const copy = structuredClone(i.metadata);
+    copy['00100020'] = { vr: 'LO', Value: ['OP-398042'] };
+    delete copy['00280030'];
+    return copy;
+  });
+  const codexCase = {
+    caseId: 'op-ct-malpositioned-et-tube-398042',
+    orgId: 'org_demo',
+    status: 'published',
+    title: 'Malpositioned ET Tube',
+    modality: 'CT',
+    pacsbinBaseUrl: '',
+    studyRefs: [{ studyInstanceUID: study.studyUID, seriesInstanceUIDs: [instance.seriesUID], role: 'current', order: 0 }],
+    findings: [
+      {
+        id: 'op-ct-malpositioned-et-tube-398042_f_1',
+        order: 0,
+        label: 'Right mainstem ET tube',
+        description: 'Endotracheal tube tip extends into the right mainstem bronchus.',
+        teachingPoints: ['Optimal tip sits 3–5 cm above the carina.'],
+        state: '{}',
+        studyInstanceUID: study.studyUID,
+        seriesInstanceUID: instance.seriesUID,
+        sliceIndex: 1,
+        windowWidth: 1500,
+        windowCenter: -600,
+        marker: { shape: 'circle', x_pct: 0.45, y_pct: 0.35 },
+        anchors: [{
+          studyInstanceUID: study.studyUID,
+          seriesInstanceUID: instance.seriesUID,
+          sliceIndex: 1,
+          windowWidth: 1500,
+          windowCenter: -600,
+          zoom: 1.5,
+          pan: [0, 0],
+          marker: { shape: 'circle', x_pct: 0.45, y_pct: 0.35 },
+          viewportRole: 'primary',
+        }],
+      },
+    ],
+  } as unknown as Case;
+
+  const ctx = await loadApprovedToolContext(codexCase, async () => rawMetadata);
+  assert.equal(ctx.anchors.length, 1);
+  assert.equal(ctx.series.length, 1);
+  assert.equal(ctx.series[0].frameCount, rawMetadata.length);
+  const ctx2 = await loadApprovedToolContext(codexCase, async () => rawMetadata);
+  assert.equal(ctx2.anchors[0].id, ctx.anchors[0].id, 'grounded anchor IDs are deterministic');
+
+  const shown = resolveTutorCommand(codexCase, ctx, { type: 'show_finding', findingId: 'op-ct-malpositioned-et-tube-398042_f_1' }, undefined, snapshot);
+  assert.equal(shown.snapshot.sopUID, ctx.anchors[0].target.sopUID);
+  assert.deepEqual(shown.snapshot.voi, { ww: 1500, wc: -600 });
+  assert.equal(shown.snapshot.camera.zoom, 1.5);
+  assert.equal(shown.shapes?.length, 1);
+  assert.deepEqual(shown.shapes![0].dimensions, [64, 64]);
+  assert.ok(Math.abs(shown.shapes![0].imagePoints[0].x - 0.45 * 63) < 1e-6);
+  assert.equal(shown.shapes![0].geometry.calibration, 'uncalibrated');
+
+  // Window and zoom commands work even when the learner scrolled to another valid slice in the series.
+  const otherSliceView = { ...snapshot, sopUID: ctx.series[0].frames[0].sopUID, frame: 1 };
+  const windowed = resolveTutorCommand(codexCase, ctx, { type: 'set_window', ww: 2000, wc: 300 }, 'op-ct-malpositioned-et-tube-398042_f_1', otherSliceView);
+  assert.equal(windowed.snapshot.sopUID, otherSliceView.sopUID);
+  assert.deepEqual(windowed.snapshot.voi, { ww: 2000, wc: 300 });
+  const zoomed = resolveTutorCommand(codexCase, ctx, { type: 'zoom', zoom: 2.2 }, 'op-ct-malpositioned-et-tube-398042_f_1', windowed.snapshot);
+  assert.equal(zoomed.snapshot.camera.zoom, 2.2);
+
+  // Draft cases remain excluded.
+  const draftCtx = await loadApprovedToolContext({ ...codexCase, status: 'draft' }, async () => rawMetadata);
+  assert.equal(draftCtx.anchors.length, 0);
+});

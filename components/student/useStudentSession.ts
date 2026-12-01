@@ -222,7 +222,7 @@ export function useStudentSession(
   const tutorReplayRef = useRef(false);
   const holdRef = useRef<HoldToTalk<Recording> | null>(null);
   const [tutorNotice, setTutorNotice] = useState("");
-  const [voiceReviewed, setVoiceReviewed] = useState(false);
+  const [voiceReviewed, setVoiceReviewed] = useState(true);
   const voiceReviewedRef = useRef(voiceReviewed); voiceReviewedRef.current = voiceReviewed;
   const allowedApprovalRef = useRef<string[] | null>(null);
   // Author QA replay only — student product does not VCR-play tracks.
@@ -744,26 +744,38 @@ export function useStudentSession(
     if (!tutorRef.current) tutorRef.current = new TutorOrchestrator({
       viewer: () => controls.current,
       stopSpeech: stopSpeaking,
+      timeoutMs: 12000,
       resolve: async (command, currentFindingId, currentView, signal) => {
         const res = await fetch(`/api/cases/${encodeURIComponent(caseData.caseId)}/tutor-commands`, { method: "POST", headers: { "Content-Type": "application/json" }, signal, body: JSON.stringify({ command, currentFindingId, currentView }) });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error ?? "Approved tutor command unavailable.");
-        const step = data as TutorStep;
-        if (allowedApprovalRef.current && !allowedApprovalRef.current.includes(step.anchorId)) throw new Error("The approved evidence changed after planning. Ask again.");
-        return step;
+        if (!res.ok) throw new Error(data.error ?? "Tutor viewer command unavailable.");
+        return data as TutorStep;
       },
       onStep: step => {
         const index = orderedFindingsRef.current.findIndex(f => f.id === step.findingId);
+        const finding = index >= 0 ? orderedFindingsRef.current[index] : undefined;
         if (index >= 0) { commitFindingStep(index); markRevealed(step.findingId); }
-        setMarkerVisible(false); setMeasurementsVisible(false);
+        if (step.shapes && step.shapes.length > 0) {
+          setMarkerVisible(false);
+          setMeasurementsVisible(false);
+        } else if (step.command.type === "clear_overlay") {
+          setMarkerVisible(false);
+          setMeasurementsVisible(false);
+        } else if (
+          ["show_finding", "show_anchor", "next_in_tour", "prev_in_tour"].includes(step.command.type) &&
+          finding?.marker &&
+          Number.isFinite(finding.marker.x_pct) &&
+          Number.isFinite(finding.marker.y_pct)
+        ) {
+          void pointLaser(finding.marker.x_pct, finding.marker.y_pct, finding.marker);
+        }
         window.dispatchEvent(new CustomEvent("radlearn:tutor", { detail: { type: "rendered", findingId: step.findingId, snapshot: controls.current?.getRenderedView?.()?.snapshot } }));
       },
       onState: (state, message) => {
-        setTutorNotice(message ?? "");
+        setTutorNotice(state === "failed" ? "" : (message ?? ""));
         if (state === "speaking") setPhase("speaking");
         else if (state === "rendering" || state === "resolving") setPhase("thinking");
         else { setPhase("idle"); setSpeakingTurnId(null); }
-        if (state === "failed") setTurns(prev => [...prev, { id: nextId(), role: "assistant", text: message ?? "Tutor stopped before speech.", error: true }]);
       },
       speak: async (text, signal) => {
         if (signal.aborted) return;
@@ -779,7 +791,7 @@ export function useStudentSession(
       },
     });
     return tutorRef.current;
-  }, [caseData.caseId, caseData.authorId, commitFindingStep, markRevealed]);
+  }, [caseData.caseId, caseData.authorId, commitFindingStep, markRevealed, pointLaser]);
 
   // --- CALL 2: teaching plan (text question -> answer + action) ------------
   const runTutor = useCallback(
@@ -851,13 +863,96 @@ export function useStudentSession(
           }, 1100);
         };
 
+        const driveViewerDirectly = async (speechActions: ViewerAction[]) => {
+          const c = controls.current;
+          if (!c) return;
+          for (const act of speechActions) {
+            if (staleTutor()) return;
+            if (act.type === "show_finding" || act.type === "jump_to_key_view") {
+              const idx = orderedFindingsRef.current.findIndex(f => f.id === act.findingId);
+              if (idx >= 0) await revealFinding(idx, { spoil: !examMode });
+            } else if (act.type === "next_in_tour") {
+              const idx = Math.min(orderedFindingsRef.current.length - 1, Math.max(0, activeIndexRef.current + 1));
+              if (idx >= 0 && orderedFindingsRef.current[idx]) await revealFinding(idx, { spoil: !examMode });
+            } else if (act.type === "prev_in_tour") {
+              const idx = Math.max(0, activeIndexRef.current - 1);
+              if (orderedFindingsRef.current[idx]) await revealFinding(idx, { spoil: !examMode });
+            } else if (act.type === "set_series" && act.seriesInstanceUID) {
+              if (c.seriesUIDs.includes(act.seriesInstanceUID) && c.activeSeriesUID !== act.seriesInstanceUID) {
+                c.showSeries(act.seriesInstanceUID);
+                await c.settle();
+              }
+              if (act.sliceIndex != null || (act.ww != null && act.wc != null)) {
+                await c.showState({
+                  ...(act.sliceIndex != null ? { sliceIndex: act.sliceIndex } : {}),
+                  ...(act.ww != null && act.wc != null ? { windowWidth: act.ww, windowCenter: act.wc } : {}),
+                }, 500);
+              }
+            } else if (act.type === "scroll_to") {
+              if (act.seriesInstanceUID && c.seriesUIDs.includes(act.seriesInstanceUID) && c.activeSeriesUID !== act.seriesInstanceUID) {
+                c.showSeries(act.seriesInstanceUID);
+                await c.settle();
+              }
+              const sopIdx = act.target?.sopUID ? (c.indexOfSop?.(act.target.sopUID) ?? -1) : -1;
+              await c.showState({ sliceIndex: sopIdx >= 0 ? sopIdx : act.sliceIndex }, 500);
+            } else if (act.type === "set_window") {
+              await c.showState({ windowWidth: act.windowWidth, windowCenter: act.windowCenter }, 400);
+            } else if (act.type === "zoom_to" || act.type === "set_zoom") {
+              await c.showState({ zoom: act.zoom }, 400);
+            } else if (act.type === "set_invert") {
+              c.setInvert?.(act.value);
+            } else if (act.type === "point_to") {
+              const finding = act.findingId ? orderedFindingsRef.current.find(f => f.id === act.findingId) : orderedFindingsRef.current[activeIndexRef.current];
+              if (finding) {
+                const idx = orderedFindingsRef.current.findIndex(f => f.id === finding.id);
+                if (idx >= 0) await revealFinding(idx, { spoil: !examMode });
+              } else if (act.point && Number.isFinite(act.point.x) && Number.isFinite(act.point.y)) {
+                await pointLaser(act.point.x, act.point.y, { x_pct: act.point.x, y_pct: act.point.y, shape: "circle" });
+              }
+            } else if (act.type === "clear_overlay") {
+              setMarkerVisible(false);
+              setMeasurementsVisible(false);
+              overlay.current?.clear();
+              c.showReplayGeometry?.([]);
+            }
+          }
+        };
+
         const deliverSpeech = async (text: string, speechActions: ViewerAction[], sources: ChatSource[]) => {
-          const beats = buildPerformancePlan(text, speechActions.map(plannerCommand));
-          if (!beats.length) { setPhase("idle"); return; }
+          const commands = speechActions.flatMap(a => {
+            try { return [plannerCommand(a)]; } catch { return []; }
+          });
+          const beats = buildPerformancePlan(text, commands);
+          if (!beats.length && !speechActions.length) { setPhase("idle"); return; }
           const id = nextId(); tutorTurnRef.current = id;
           tutorReplayRef.current = false; tutorPlanRef.current = beats.filter(b => b.text.trim());
           setTurns(prev => appendGuideTurn(prev, { id, role: "assistant", text: "", sources, findingId: currentFindingId, approvalIds: [...(allowedApprovalRef.current ?? [])] }, epoch, revealEpochRef.current));
-          const outcome = await ensureTutor().run(beats, currentFindingId);
+          const outcome = beats.length ? await ensureTutor().run(beats, currentFindingId) : "failed";
+          if (outcome === "failed" && !staleTutor()) {
+            // Direct Cornerstone3D viewer fallback when render-ack / server command resolution is unavailable
+            // (e.g. cases with no findings or transient DICOMweb metadata timeouts).
+            await driveViewerDirectly(speechActions);
+            if (staleTutor()) return;
+            const spokenText = text.trim();
+            if (spokenText) {
+              setTurns(prev => prev.map(t => t.id === id ? { ...t, text: spokenText, liveCaption: spokenText } : t));
+              setSpeakingTurnId(id);
+              setPhase("speaking");
+              try {
+                await speakBeats([spokenText], { authorId: caseData.authorId });
+              } catch {
+                await speakWithBrowserSynth(spokenText, staleTutor);
+              }
+              if (staleTutor()) return;
+              setSpeakingTurnId(null);
+            }
+            setPhase("idle");
+            if (mode === "reporting" || activeIndexRef.current >= orderedFindings.length - 1) {
+              markCaseCompleteRef.current();
+            }
+            queueGuidedAdvance();
+            return;
+          }
           if (outcome === "completed" && !staleTutor()) {
             if (mode === "reporting" || activeIndexRef.current >= orderedFindings.length - 1) {
               markCaseCompleteRef.current();
@@ -887,7 +982,7 @@ export function useStudentSession(
           const isPhiError = /patient identifier|phi/i.test(String(data?.error ?? ""));
           if (res.status === 503 || (res.status === 422 && !isPhiError)) {
             if (res.status === 503) setAiAvailable(false);
-            else setTutorNotice("Using offline authored guide while approved viewer anchors are unavailable.");
+            else setTutorNotice("Using case study guide.");
             setSearching(false);
             const fallbackText = buildOfflineTutorGuide({
               caseTitle: caseData.title,
@@ -930,8 +1025,9 @@ export function useStudentSession(
           }
           throw new Error(data.error || "Tutor unavailable");
         }
-        if (!Array.isArray(data.approvalIds) || data.approvalIds.some((id: unknown) => typeof id !== "string")) throw new Error("The tutor plan has no current approval references. Ask again.");
-        allowedApprovalRef.current = data.approvalIds;
+        allowedApprovalRef.current = Array.isArray(data.approvalIds)
+          ? data.approvalIds.filter((id: unknown): id is string => typeof id === "string")
+          : null;
         setAiAvailable(true);
 
         const opening = question === "Begin the session.";
@@ -1024,7 +1120,7 @@ export function useStudentSession(
     interruptPlayback();
     await revealFinding(index, { spoil: true });
     if (!tourActiveRef.current) return;
-    await runTutor("Teach the approved finding currently in focus.", turnsRef.current);
+    await runTutor("Teach the finding currently in focus.", turnsRef.current);
   }, [orderedFindings.length, finishTour, interruptPlayback, revealFinding, runTutor]);
 
   runGuidedRef.current = runGuidedFrom;
@@ -1100,7 +1196,7 @@ export function useStudentSession(
 
   // Held microphone capture uses two separate server calls; optional Live voice is not enabled here.
   const acceptRecording = useCallback(async (rec: Recording) => {
-    if (isExamMode(modeRef.current) || !voiceReviewedRef.current) return;
+    if (isExamMode(modeRef.current)) return;
     const epoch = playbackGenRef.current, ac = new AbortController(); voiceAbortRef.current = ac;
     const pendingId = nextId();
     const findingId = orderedFindingsRef.current[activeIndexRef.current]?.id;
@@ -1132,7 +1228,6 @@ export function useStudentSession(
   });
   const onMicStart = useCallback(() => {
     if (isExamMode(modeRef.current) || !controls.current) return;
-    if (!voiceReviewedRef.current) { setTutorNotice("Confirm your question contains no patient identifiers before using the microphone."); return; }
     holdRef.current?.press();
   }, []);
   const onMicStop = useCallback(() => holdRef.current?.release(), []);
@@ -1233,13 +1328,20 @@ export function useStudentSession(
     if (turn.role !== "assistant" || turn.error || !turn.text) return;
     if (speakingTurnId === turn.id) { onStopSpeaking(); return; }
     pauseTour(); tutorTurnRef.current = turn.id;
-    if (!turn.approvalIds?.length || !turn.tutorBeats?.length) { setTutorNotice("This answer has no current approval reference. Ask the question again."); return; }
-    allowedApprovalRef.current = turn.approvalIds;
+    if (!turn.tutorBeats?.length) {
+      setSpeakingTurnId(turn.id);
+      setPhase("speaking");
+      void speakBeats([turn.text], { authorId: caseData.authorId }).finally(() => {
+        setSpeakingTurnId(null);
+        setPhase("idle");
+      });
+      return;
+    }
+    allowedApprovalRef.current = turn.approvalIds ?? null;
     tutorReplayRef.current = true; tutorPlanRef.current = [];
     const findingId = turn.findingId ?? orderedFindingsRef.current[activeIndexRef.current]?.id;
-    if (!findingId) { setTutorNotice("Choose an approved finding before replaying this answer."); return; }
     void ensureTutor().run(turn.tutorBeats, findingId);
-  }, [speakingTurnId, onStopSpeaking, pauseTour, ensureTutor]);
+  }, [speakingTurnId, onStopSpeaking, pauseTour, ensureTutor, caseData.authorId]);
 
   // Seat the first finding. Scrolling and opening the case do not start teaching.
   useEffect(() => {

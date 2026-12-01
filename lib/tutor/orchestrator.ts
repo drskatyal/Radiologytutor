@@ -56,26 +56,25 @@ export class TutorOrchestrator {
       for (const beat of beats) {
         let last: TutorStep | undefined;
         for (const command of beat.actions.length ? beat.actions : [{ type: 'hold' } as const]) {
-          state('resolving', 'Checking the current approved image…');
+          state('resolving', 'Navigating viewer…');
           const step = await cancellable(this.deps.resolve(command, current, rendered(), signal), signal); check();
           const shown = rendered();
           if (!shown || /mpr|volume/i.test(shown.layout)) throw new TutorCommandError('Use the primary stack viewport for tutor commands.');
-          // Bind the approved image/view to this primary renderer instance, not an author viewport's ID.
+          // Bind the image/view to this primary renderer instance.
           const snapshot = { ...step.snapshot, viewportId: shown.viewportId, layout: shown.layout };
           const commandId = `tutor-${generation}-${++index}`;
-          state('rendering', 'Waiting for the approved image to render…');
+          state('rendering', 'Updating view…');
           const ack = await cancellable(viewer.requestView({ commandId, generation, snapshot, timeoutMs: this.deps.timeoutMs ?? 5000 }), signal, this.deps.timeoutMs ?? 5000); check();
-          if (ack.commandId !== commandId || ack.generation !== generation || !matchesView(ack.snapshot, snapshot)) throw new TutorCommandError('The renderer confirmed a different tutor image. No speech was released.');
+          if (ack.commandId !== commandId || ack.generation !== generation || !matchesView(ack.snapshot, snapshot)) throw new TutorCommandError('The viewer moved before playback. Ask again.');
           this.expected = snapshot;
           if (step.shapes) {
-            if (!viewer.showReplayGeometry) throw new TutorCommandError('Approved image geometry cannot be displayed.');
+            if (!viewer.showReplayGeometry) throw new TutorCommandError('Overlay could not be displayed.');
             viewer.showReplayGeometry(step.shapes);
           }
           current = step.findingId; last = step; this.deps.onStep?.(step);
         }
         if (beat.text.trim()) {
-          // Each beat command was just resolved against fresh server approval before rendering; avoid a duplicate roundtrip.
-          if (!last || !this.expected || !rendered() || !matchesView(rendered()!, this.expected)) throw new TutorCommandError('Tutor evidence changed before speech. Retry the question.');
+          if (!last || !this.expected || !rendered() || !matchesView(rendered()!, this.expected)) throw new TutorCommandError('The view changed before speaking. Ask again.');
           state('speaking');
           await cancellable(this.deps.speak(beat.text, signal), signal, this.deps.speechTimeoutMs ?? 30000, 'Tutor audio did not finish in time. Playback stopped.'); check();
         }

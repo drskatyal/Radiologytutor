@@ -16,7 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { Badge, Button, Card, EmptyState, PageContainer } from "@/components/ui";
-import { FilmPlane } from "@/components/brand/FilmPlane";
+import { CaseThumbnail } from "@/components/catalog/CaseCard";
 import { difficultyBadgeVariant, difficultyLabel, SYSTEM_CAPTION } from "@/lib/taxonomy";
 import type { BodySystem, Difficulty } from "@/lib/types";
 
@@ -49,12 +49,6 @@ export interface PracticeCaseRow {
 
 const EXAM_PAGE_SIZE = 12;
 
-function modLabel(mod: string): string {
-  if (mod === "MR") return "MRI";
-  if (mod === "CR" || mod === "DX") return "X-Ray";
-  return mod;
-}
-
 export function PracticeHub({
   courses,
   cases,
@@ -77,16 +71,14 @@ export function PracticeHub({
     const byMod = { CT: 0, MR: 0, CR: 0 };
     const byDiff = { beginner: 0, intermediate: 0, advanced: 0 };
     const bySys = new Map<BodySystem, number>();
-    let examReadyTotal = 0;
     for (const c of cases) {
-      if (c.examReady) examReadyTotal += 1;
       if (c.modality === "CT") byMod.CT += 1;
       else if (c.modality === "MR") byMod.MR += 1;
       else if (c.modality === "CR" || c.modality === "DX") byMod.CR += 1;
       if (c.difficulty && c.difficulty in byDiff) byDiff[c.difficulty] += 1;
       if (c.system) bySys.set(c.system, (bySys.get(c.system) ?? 0) + 1);
     }
-    return { byMod, byDiff, bySys, examReadyTotal };
+    return { byMod, byDiff, bySys };
   }, [cases]);
 
   const filteredCourses = useMemo(
@@ -138,7 +130,7 @@ export function PracticeHub({
         <Card className="space-y-3 lg:col-span-6">
           <div className="flex items-center justify-between">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-muted">
-              Filter by modality
+              Modality
             </h2>
             {modality && (
               <button
@@ -186,7 +178,7 @@ export function PracticeHub({
         <Card className="space-y-3 lg:col-span-6">
           <div className="flex items-center justify-between">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-muted">
-              Filter by difficulty
+              Difficulty
             </h2>
             {difficulty && (
               <button
@@ -302,7 +294,7 @@ export function PracticeHub({
               Practice Tests &amp; Study Tracks
             </h2>
             <p className="mt-0.5 text-sm text-secondary">
-              Graded diagnosis questions, concise reporting checks, and image-localization drills
+              Graded diagnosis questions, concise reporting checks, and localization drills
               organized by modality, body system, and training level.
             </p>
           </div>
@@ -315,7 +307,7 @@ export function PracticeHub({
           <EmptyState
             icon={<BookOpen aria-hidden="true" />}
             title="No practice tracks match these filters"
-            description="Clear one of the modality, difficulty, or body-system filters above to see all available tracks."
+            description="Clear one of the modality, difficulty, or body-system filters above to see all tracks."
             action={
               <Button variant="secondary" onClick={clearAllFilters}>
                 Reset filters
@@ -327,7 +319,7 @@ export function PracticeHub({
             {filteredCourses.map((course) => (
               <Card
                 key={course.id}
-                className="flex flex-col justify-between gap-4 transition-[border-color,box-shadow] duration-150 hover:border-strong hover:shadow-md"
+                className="flex flex-col justify-between gap-4 transition-[border-color,box-shadow] duration-150 hover:border-accent/45 hover:shadow-md"
               >
                 <div>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -371,7 +363,7 @@ export function PracticeHub({
                       size="sm"
                       trailingIcon={<ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />}
                     >
-                      {course.questionCount > 0 ? "Start practice test" : "Open track"}
+                      {course.questionCount > 0 ? "Start Practice Test" : "Open Track"}
                     </Button>
                   </Link>
                 </div>
@@ -390,9 +382,9 @@ export function PracticeHub({
               Timed Blind Exam &amp; Viva Mode
             </h2>
             <p className="mt-0.5 max-w-[70ch] text-sm text-secondary">
-              Review a full real scan against a countdown timer, dictate or type your impression,
-              mark the key abnormality, and compare your read with the attending&apos;s walkthrough
-              only after you submit.
+              Read a full real scan against a countdown timer, dictate or type your impression,
+              mark the primary finding, and compare your read with the attending&apos;s walkthrough
+              immediately after submission.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -402,7 +394,7 @@ export function PracticeHub({
             {!isSignedIn && (
               <Link href="/sign-in?next=/practice">
                 <Button size="sm" variant="secondary">
-                  Sign in to save exam scores
+                  Sign in to save scores
                 </Button>
               </Link>
             )}
@@ -424,40 +416,46 @@ export function PracticeHub({
           />
         ) : (
           <>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
               {shownExamCases.map((c) => (
                 <Card
                   key={c.caseId}
                   padded={false}
-                  className="flex flex-col overflow-hidden transition-[border-color,box-shadow] duration-150 hover:border-strong hover:shadow-md"
+                  className="group flex flex-col overflow-hidden transition-[border-color,box-shadow,transform] duration-200 ease-draw hover:-translate-y-0.5 hover:border-accent/50 hover:shadow-md"
                 >
-                  <div className="relative h-24 w-full border-b border-subtle bg-imaging">
-                    <FilmPlane
+                  <Link href={`/case/${encodeURIComponent(c.caseId)}?mode=exam`} className="block">
+                    <CaseThumbnail
+                      caseId={c.caseId}
+                      title={c.title}
                       modality={c.modality}
                       system={c.system}
-                      className="h-full w-full rounded-none border-0"
-                    >
-                      <span className="pointer-events-none absolute right-2 top-2 rounded bg-black/80 px-2 py-0.5 font-mono text-[10px] font-semibold text-white ring-1 ring-white/15">
-                        {modLabel(c.modality)}
-                      </span>
-                    </FilmPlane>
-                  </div>
+                      difficulty={c.difficulty}
+                    />
+                  </Link>
                   <div className="flex flex-1 flex-col gap-2.5 p-4">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {c.difficulty && (
-                        <Badge variant={difficultyBadgeVariant(c.difficulty)}>
-                          {difficultyLabel(c.difficulty)}
-                        </Badge>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+                      {c.system && (
+                        <span className="rounded-md bg-overlay px-2 py-0.5 text-[11px] font-semibold text-primary">
+                          {c.system}
+                        </span>
                       )}
-                      {c.system && <Badge variant="neutral">{c.system}</Badge>}
+                      {c.findingCount > 0 && (
+                        <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-secondary">
+                          <Layers className="h-3 w-3 text-muted" aria-hidden="true" />
+                          {c.findingCount} finding{c.findingCount === 1 ? "" : "s"}
+                        </span>
+                      )}
                     </div>
-                    <h3 className="line-clamp-2 text-sm font-semibold leading-snug text-primary">
+                    <Link
+                      href={`/case/${encodeURIComponent(c.caseId)}`}
+                      className="line-clamp-2 text-[15px] font-semibold leading-snug tracking-tight text-primary transition-colors group-hover:text-accent"
+                    >
                       {c.title}
-                    </h3>
-                    <div className="mt-auto flex items-center gap-2 border-t border-subtle pt-3">
+                    </Link>
+                    <div className="mt-auto flex items-center gap-2 border-t border-subtle/80 pt-3">
                       <Link href={`/case/${encodeURIComponent(c.caseId)}`} className="flex-1">
                         <Button size="sm" variant="secondary" className="w-full">
-                          Guided study
+                          Guided Study
                         </Button>
                       </Link>
                       {c.examReady && (
@@ -465,8 +463,12 @@ export function PracticeHub({
                           href={`/case/${encodeURIComponent(c.caseId)}?mode=exam`}
                           className="flex-1"
                         >
-                          <Button size="sm" className="w-full">
-                            Timed exam
+                          <Button
+                            size="sm"
+                            className="w-full"
+                            trailingIcon={<ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />}
+                          >
+                            Timed Exam
                           </Button>
                         </Link>
                       )}

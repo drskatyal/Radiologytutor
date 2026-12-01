@@ -112,6 +112,13 @@ test("merging the rail keeps the open series in place and prefers a positive cou
   assert.equal(merged[0]?.instanceCount, 1000);
   assert.equal(merged[0]?.description, "Active");
   assert.equal(merged[1]?.instanceCount, undefined);
+
+  // Undefined incoming metadata must not clobber already-known clinical labels.
+  const preserved = mergeSeriesRail(merged, [
+    { seriesInstanceUID: "open", studyInstanceUID: "study", wadoRsRoot: "/api/dicomweb" },
+  ]);
+  assert.equal(preserved[0]?.description, "Active");
+  assert.equal(preserved[0]?.instanceCount, 1000);
 });
 
 test("firstTeacherSlice opens a reader on the first finding, not the last (the LIDC chest case's slice 64 is upper abdomen)", async () => {

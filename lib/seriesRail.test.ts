@@ -3,13 +3,17 @@ import { test } from "node:test";
 
 import { stackOpenIndex } from "./stackIndex.ts";
 import {
+  caseSeriesFromStudyQido,
   fetchSeriesRailStats,
+  fetchStudySeries,
   presentSeriesRail,
   railStatsBySeries,
   railStatsFromDicomJson,
   railStatsFromInstances,
   seriesInstanceSearchUrl,
+  seriesThumbFallbackUrl,
   seriesThumbUrl,
+  studySeriesSearchUrl,
   type RailStats,
 } from "./seriesRail.ts";
 import type { CaseSeries } from "./viewerSource.ts";
@@ -179,4 +183,62 @@ test("a populated instance QIDO does not download series metadata", async () => 
   assert.equal(calls.length, 1);
   assert.equal(stats.instanceCount, 1);
   assert.equal(stats.thumbnailInstanceUID, "1.2.only");
+});
+
+test("study QIDO-RS parser discovers every series sorted by seriesNumber with clean labels", () => {
+  const rows = [
+    {
+      "0020000E": { Value: ["1.2.s2"] },
+      "00080060": { Value: ["MR"] },
+      "0008103E": { Value: ["AX T2 FS"] },
+      "00200011": { Value: ["5"] },
+      "00201209": { Value: ["0"] },
+    },
+    {
+      "0020000E": { Value: ["1.2.s1"] },
+      "00080060": { Value: ["MR"] },
+      "0008103E": { Value: ["AX T2"] },
+      "00200011": { Value: ["2"] },
+      "00201209": { Value: ["34"] },
+    },
+    { "00080060": { Value: ["MR"] } }, // missing SeriesInstanceUID -> skipped
+  ];
+  const parsed = caseSeriesFromStudyQido(rows, study, "/api/dicomweb", "MR");
+  assert.deepEqual(
+    parsed.map((s) => ({ uid: s.seriesInstanceUID, num: s.seriesNumber, desc: s.description, count: s.instanceCount })),
+    [
+      { uid: "1.2.s1", num: 2, desc: "AX T2", count: 34 },
+      { uid: "1.2.s2", num: 5, desc: "AX T2 FS", count: undefined },
+    ]
+  );
+  assert.match(studySeriesSearchUrl("/api/dicomweb", study), /\/studies\/.*\/series\?includefield=/);
+  assert.match(
+    seriesThumbFallbackUrl(series("1.2.s1", 34, "1.2.mid")) ?? "",
+    /\/instances\/1\.2\.mid\/rendered$/
+  );
+});
+
+test("fetchStudySeries fetches QIDO-RS study series and handles 204 empty responses", async () => {
+  const urls: string[] = [];
+  const fetchOk = (async (url: string) => {
+    urls.push(url);
+    return new Response(
+      JSON.stringify([
+        { "0020000E": { Value: ["1.2.a"] }, "0008103E": { Value: ["3D Ax eSWAN"] }, "00200011": { Value: ["1"] } },
+        { "0020000E": { Value: ["1.2.b"] }, "0008103E": { Value: ["AX DWI"] }, "00200011": { Value: ["3"] } },
+      ]),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+  const list = await fetchStudySeries(study, "/api/dicomweb", { fallbackModality: "MR", fetchImpl: fetchOk });
+  assert.equal(urls.length, 1);
+  assert.equal(list.length, 2);
+  assert.equal(list[0]?.description, "3D Ax eSWAN");
+  assert.equal(list[0]?.modality, "MR");
+  assert.equal(list[1]?.description, "AX DWI");
+
+  const empty = await fetchStudySeries(study, "/api/dicomweb", {
+    fetchImpl: (async () => new Response(null, { status: 204 })) as typeof fetch,
+  });
+  assert.deepEqual(empty, []);
 });

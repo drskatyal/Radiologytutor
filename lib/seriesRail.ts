@@ -123,10 +123,75 @@ export function seriesThumbUrl(
   series: Pick<CaseSeries, "wadoRsRoot" | "studyInstanceUID" | "seriesInstanceUID" | "thumbnailInstanceUID">
 ): string | null {
   if (!series.thumbnailInstanceUID) return null;
+  const base = series.wadoRsRoot.replace(/\/$/, "");
   return (
-    `${series.wadoRsRoot}/studies/${encodeURIComponent(series.studyInstanceUID)}` +
+    `${base}/studies/${encodeURIComponent(series.studyInstanceUID)}` +
     `/series/${encodeURIComponent(series.seriesInstanceUID)}` +
     `/instances/${encodeURIComponent(series.thumbnailInstanceUID)}/rendered?viewport=96,96`
+  );
+}
+
+/** Fallback rendered JPEG without viewport scaling, for archives that reject ?viewport=. */
+export function seriesThumbFallbackUrl(
+  series: Pick<CaseSeries, "wadoRsRoot" | "studyInstanceUID" | "seriesInstanceUID" | "thumbnailInstanceUID">
+): string | null {
+  if (!series.thumbnailInstanceUID) return null;
+  const base = series.wadoRsRoot.replace(/\/$/, "");
+  return (
+    `${base}/studies/${encodeURIComponent(series.studyInstanceUID)}` +
+    `/series/${encodeURIComponent(series.seriesInstanceUID)}` +
+    `/instances/${encodeURIComponent(series.thumbnailInstanceUID)}/rendered`
+  );
+}
+
+/** QIDO-RS study-level series search (all uploaded series in a study). */
+export function studySeriesSearchUrl(
+  wadoRsRoot: string,
+  studyInstanceUID: string,
+  limit = 500
+): string {
+  const base = wadoRsRoot.replace(/\/$/, "");
+  const query = new URLSearchParams({
+    includefield: "00200011,00201209,0008103E,00080060",
+    limit: String(limit),
+  });
+  return `${base}/studies/${encodeURIComponent(studyInstanceUID)}/series?${query}`;
+}
+
+/** Parse DICOM JSON rows from QIDO-RS `/studies/{studyUID}/series` into ordered CaseSeries. */
+export function caseSeriesFromStudyQido(
+  rows: unknown,
+  studyInstanceUID: string,
+  wadoRsRoot: string,
+  fallbackModality?: string
+): CaseSeries[] {
+  if (!Array.isArray(rows)) return [];
+  const out: CaseSeries[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const seriesUid = tagString(row, "0020000E");
+    if (!seriesUid || seen.has(seriesUid)) continue;
+    seen.add(seriesUid);
+    const studyUid = tagString(row, "0020000D") || studyInstanceUID;
+    const modality = tagString(row, "00080060") || fallbackModality;
+    const description = tagString(row, "0008103E");
+    const seriesNumber = tagNumber(row, "00200011");
+    const rawCount = tagNumber(row, "00201209");
+    const instanceCount = rawCount != null && rawCount > 0 ? Math.round(rawCount) : undefined;
+    out.push({
+      seriesInstanceUID: seriesUid,
+      studyInstanceUID: studyUid,
+      ...(modality ? { modality } : {}),
+      ...(description ? { description } : {}),
+      ...(seriesNumber != null ? { seriesNumber } : {}),
+      ...(instanceCount != null ? { instanceCount } : {}),
+      wadoRsRoot,
+    });
+  }
+  return out.sort(
+    (a, b) =>
+      (a.seriesNumber ?? Number.MAX_SAFE_INTEGER) - (b.seriesNumber ?? Number.MAX_SAFE_INTEGER) ||
+      a.seriesInstanceUID.localeCompare(b.seriesInstanceUID)
   );
 }
 
@@ -203,6 +268,7 @@ export function presentSeriesRail(args: {
 const INSTANCE_PAGE = 2000;
 
 async function readJson(res: Response): Promise<unknown> {
+  if (res.status === 204) return [];
   if (!res.ok) throw new Error(`series rail ${res.status}`);
   return res.json();
 }
@@ -256,4 +322,48 @@ async function fetchSeriesRailStatsUncached(
 
   const metadata = await fetchImpl(seriesMetadataUrl(series), init);
   return railStatsFromDicomJson(await readJson(metadata));
+}
+
+const studySeriesMemo = new Map<string, { at: number; promise: Promise<CaseSeries[]> }>();
+
+/**
+ * List every series uploaded under `studyInstanceUID` via QIDO-RS.
+ * Memoized per study for RAIL_MEMO_MS so re-renders never spam the proxy.
+ */
+export function fetchStudySeries(
+  studyInstanceUID: string,
+  wadoRsRoot: string,
+  options: { fallbackModality?: string; fetchImpl?: typeof fetch; signal?: AbortSignal } = {}
+): Promise<CaseSeries[]> {
+  const uid = studyInstanceUID.trim();
+  if (!uid || uid === BUNDLED_STUDY_UID) return Promise.resolve([]);
+  const fetchImpl = options.fetchImpl ?? fetch;
+  if (fetchImpl !== fetch) {
+    return fetchStudySeriesUncached(uid, wadoRsRoot, options.fallbackModality, fetchImpl, options.signal);
+  }
+  const key = studySeriesSearchUrl(wadoRsRoot, uid);
+  const hit = studySeriesMemo.get(key);
+  if (hit && Date.now() - hit.at < RAIL_MEMO_MS) return hit.promise;
+  // Do not bind a single component's AbortSignal into the shared memoized fetch,
+  // or StrictMode's unmount-remount aborts the shared promise.
+  const promise = fetchStudySeriesUncached(uid, wadoRsRoot, options.fallbackModality, fetchImpl);
+  studySeriesMemo.set(key, { at: Date.now(), promise });
+  promise.catch(() => studySeriesMemo.delete(key));
+  return promise;
+}
+
+async function fetchStudySeriesUncached(
+  studyInstanceUID: string,
+  wadoRsRoot: string,
+  fallbackModality: string | undefined,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal
+): Promise<CaseSeries[]> {
+  const res = await fetchImpl(studySeriesSearchUrl(wadoRsRoot, studyInstanceUID), {
+    credentials: "same-origin",
+    headers: { Accept: "application/dicom+json" },
+    signal,
+  });
+  const body = await readJson(res);
+  return caseSeriesFromStudyQido(body, studyInstanceUID, wadoRsRoot, fallbackModality);
 }

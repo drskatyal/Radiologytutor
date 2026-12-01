@@ -22,7 +22,7 @@
 
 import { FREE_VIEWER_FEATURES } from "@/lib/viewerFeatures";
 import { frameFeatures, isPaneClick, teachingViewer, type TeachingLayer, type TeachingPane } from "@/lib/teachingLayer";
-import type { OpenSlice } from "@/lib/viewerLoad";
+import { mergeSeriesRail, type OpenSlice } from "@/lib/viewerLoad";
 import { useViewerBindings } from "./useViewerBindings";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { ImagingStageContext, type ImagingStage } from "@/components/viewer/stageContext";
@@ -122,8 +122,15 @@ import { loadScrollPreferences } from "@/lib/scrollPreferencesStore";
 import { getRecentStudiesEnabled, setRecentStudiesEnabled, useRecentStudiesEnabled } from "@/lib/recentStudiesSetting";
 import { readSeriesListCompact, writeSeriesListCompact } from "@flowrad/viewer-core/seriesPanel";
 import { RecentStudies } from "./RecentStudies";
-import { useLazySeriesRail } from "./useLazySeriesRail";
-import { seriesThumbUrl } from "@/lib/seriesRail";
+import {
+  fetchSeriesRailStats,
+  fetchStudySeries,
+  isBundledSeries,
+  presentSeriesRail,
+  seriesThumbFallbackUrl,
+  seriesThumbUrl,
+  type RailStats,
+} from "@/lib/seriesRail";
 
 /** Raised when the viewer's own code could not be fetched (after retries). */
 const VIEWER_CHUNK_ERROR_EVENT = "flowrad:viewer-chunk-error";
@@ -297,6 +304,15 @@ function cloudOpenResult(studies: readonly LocalStudy[]): LocalIngestResult {
  * `teaching` layer (lib/teachingLayer.ts) for its markers, tour and tutor.
  */
 const NO_SERIES: readonly CaseSeries[] = [];
+const EMPTY_RAIL_STATS: Readonly<Record<string, RailStats>> = {};
+const EMPTY_UID_SET: ReadonlySet<string> = new Set();
+
+interface CloudSeriesUiMeta {
+  thumbUrl: string | null;
+  fallbackThumbUrl: string | null;
+  thumbPending: boolean;
+  countPending: boolean;
+}
 
 export function ViewerFrame({
   tone = "page",
@@ -345,8 +361,147 @@ export function ViewerFrame({
   // Archive series open straight into the reading room (no dropzone), and
   // stay open: closing the study re-hangs the case's series.
   // Keyed on content, not object identity: a page may rebuild the descriptor.
-  const cloudSeries = frameSource.kind === "cloud" ? frameSource.series : null;
+  const rawCloudSeries = frameSource.kind === "cloud" ? frameSource.series : null;
   const cloudLabel = frameSource.kind === "cloud" ? frameSource.label : undefined;
+  /** The first image of the open study is on screen (thumbnails may start). */
+  const [firstImageUp, setFirstImageUp] = useState(false);
+
+  // Discover all series uploaded under each cloud study via QIDO-RS
+  // `/api/dicomweb/studies/{studyUID}/series` so multi-series studies whose
+  // case metadata only listed 1 stub series still show every uploaded series
+  // with real descriptions, modalities, and series numbers.
+  const cloudStudyTargets = useMemo(() => {
+    if (!rawCloudSeries || rawCloudSeries.length === 0) return [] as Array<{ wadoRsRoot: string; studyInstanceUID: string; modality?: string }>;
+    const seen = new Set<string>();
+    const out: Array<{ wadoRsRoot: string; studyInstanceUID: string; modality?: string }> = [];
+    for (const item of rawCloudSeries) {
+      if (!item.studyInstanceUID || isBundledSeries(item)) continue;
+      const key = `${item.wadoRsRoot}\0${item.studyInstanceUID}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ wadoRsRoot: item.wadoRsRoot, studyInstanceUID: item.studyInstanceUID, modality: item.modality });
+    }
+    return out;
+  }, [rawCloudSeries]);
+  const cloudStudyKey = useMemo(
+    () => cloudStudyTargets.map((t) => `${t.wadoRsRoot}\0${t.studyInstanceUID}`).join("\n"),
+    [cloudStudyTargets]
+  );
+  const cloudStudyTargetsRef = useRef(cloudStudyTargets);
+  cloudStudyTargetsRef.current = cloudStudyTargets;
+
+  const [discoveredSeries, setDiscoveredSeries] = useState<CaseSeries[]>([]);
+  const [cloudRailStats, setCloudRailStats] = useState<Record<string, RailStats>>({});
+  const [cloudRailFailed, setCloudRailFailed] = useState<ReadonlySet<string>>(EMPTY_UID_SET);
+
+  useEffect(() => {
+    setDiscoveredSeries([]);
+    setCloudRailStats({});
+    setCloudRailFailed(EMPTY_UID_SET);
+    if (!cloudStudyKey) return;
+    const targets = cloudStudyTargetsRef.current;
+    if (targets.length === 0) return;
+    let alive = true;
+    void Promise.all(
+      targets.map((target) =>
+        fetchStudySeries(target.studyInstanceUID, target.wadoRsRoot, {
+          fallbackModality: target.modality,
+        }).catch(() => [] as CaseSeries[])
+      )
+    ).then((groups) => {
+      if (!alive) return;
+      const flatDiscovered = groups.flat();
+      if (flatDiscovered.length > 0) setDiscoveredSeries(flatDiscovered);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [cloudStudyKey]);
+
+  const mergedCloudSeries = useMemo(() => {
+    if (!rawCloudSeries) return null;
+    if (discoveredSeries.length === 0) return rawCloudSeries;
+    return mergeSeriesRail(rawCloudSeries, discoveredSeries);
+  }, [rawCloudSeries, discoveredSeries]);
+
+  // Fetch real instance counts and middle-slice cover SOPs for EVERY cloud
+  // series (including 1-series studies!) once the first image has painted.
+  const cloudStatsMissingKey = useMemo(() => {
+    if (!mergedCloudSeries || mergedCloudSeries.length === 0) return "";
+    return mergedCloudSeries
+      .filter((item) => {
+        if (isBundledSeries(item)) return false;
+        if (cloudRailStats[item.seriesInstanceUID] || cloudRailFailed.has(item.seriesInstanceUID)) return false;
+        if (item.instanceCount != null && item.instanceCount > 0 && item.thumbnailInstanceUID) return false;
+        return true;
+      })
+      .map((item) => item.seriesInstanceUID)
+      .join("\0");
+  }, [mergedCloudSeries, cloudRailStats, cloudRailFailed]);
+  const mergedCloudSeriesRef = useRef(mergedCloudSeries);
+  mergedCloudSeriesRef.current = mergedCloudSeries;
+
+  useEffect(() => {
+    if (!firstImageUp || !cloudStatsMissingKey) return;
+    const wanted = new Set(cloudStatsMissingKey.split("\0"));
+    const pending = (mergedCloudSeriesRef.current ?? []).filter((item) => wanted.has(item.seriesInstanceUID));
+    if (pending.length === 0) return;
+    let cancelled = false;
+    void (async () => {
+      for (const item of pending) {
+        if (cancelled) return;
+        try {
+          const stats = await fetchSeriesRailStats(item);
+          if (cancelled) return;
+          setCloudRailStats((prev) => ({ ...prev, [item.seriesInstanceUID]: stats }));
+          setCloudRailFailed((prev) => {
+            if (!prev.has(item.seriesInstanceUID)) return prev;
+            const next = new Set(prev);
+            next.delete(item.seriesInstanceUID);
+            return next;
+          });
+        } catch {
+          if (cancelled) return;
+          setCloudRailFailed((prev) => {
+            const next = new Set(prev);
+            next.add(item.seriesInstanceUID);
+            return next;
+          });
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [firstImageUp, cloudStatsMissingKey]);
+
+  const cloudRail = useMemo(
+    () =>
+      presentSeriesRail({
+        series: mergedCloudSeries ?? NO_SERIES,
+        mainImageReady: mergedCloudSeries ? firstImageUp : undefined,
+        known: EMPTY_RAIL_STATS,
+        fetched: cloudRailStats,
+        failed: cloudRailFailed,
+      }),
+    [mergedCloudSeries, firstImageUp, cloudRailStats, cloudRailFailed]
+  );
+
+  const cloudSeries = useMemo(() => {
+    if (!mergedCloudSeries) return null;
+    if (Object.keys(cloudRailStats).length === 0) return mergedCloudSeries;
+    return mergedCloudSeries.map((item) => {
+      const stats = cloudRailStats[item.seriesInstanceUID];
+      if (!stats) return item;
+      const count = stats.instanceCount > 0 ? stats.instanceCount : item.instanceCount;
+      return {
+        ...item,
+        ...(count != null && count > 0 ? { instanceCount: count } : {}),
+        thumbnailInstanceUID: stats.thumbnailInstanceUID || item.thumbnailInstanceUID,
+      };
+    });
+  }, [mergedCloudSeries, cloudRailStats]);
+
   const cloudStudies = useMemo(
     () => (cloudSeries ? cloudStudySource(cloudSeries, { label: cloudLabel }).studies : null),
     [cloudSeries, cloudLabel]
@@ -382,8 +537,6 @@ export function ViewerFrame({
   useEffect(() => {
     if (/Mac|iPhone|iPad/.test(navigator.platform)) setModKey("⌘");
   }, []);
-  /** The first image of the open study is on screen (thumbnails may start). */
-  const [firstImageUp, setFirstImageUp] = useState(false);
   const [activeStudy, setActiveStudy] = useState(0);
   const [activeSeries, setActiveSeries] = useState(0);
   // Hanging layout (the desktop's seven: 1 up to 3×3). Pane 0 is the main
@@ -1294,10 +1447,13 @@ export function ViewerFrame({
   const multi = !!result && panesNow > 1;
   multiRef.current = multi;
   const offeredLayouts = layoutsForSeriesCount(flat.length, READING_LAYOUTS);
-  // An archive case with a single series: no series to pick and no layout to
-  // offer, so no series panel (the RadLearn case viewer never showed a rail
-  // for one series). A drop of local files always keeps its panel.
-  const nothingToPick = cloud && flat.length <= 1;
+  // Only hide the series panel when an archive case truly has zero series.
+  // Single-series studies still show their thumbnail, modality, description,
+  // and slice count in the reading room rail.
+  const nothingToPick = cloud && flat.length === 0;
+  // Reset pane/focus UI only when a genuinely new study opens (not when
+  // background QIDO discovery or slice counts enrich the active cloud study).
+  const studyResetKey = cloud ? cloudStudyKey : result;
   // Re-hang when the layout or the study changes; keeps what is already hung.
   const mainPaneRef = useRef<PaneSeries>({ study: 0, series: 0 });
   mainPaneRef.current = { study: activeStudy, series: activeSeries };
@@ -1310,7 +1466,7 @@ export function ViewerFrame({
     setActivePane((p) => Math.min(p, Math.max(0, panesNow - 1)));
   }, [layout, panesNow, flat]);
   // A new study starts in its first pane.
-  useEffect(() => setActivePane(0), [result]);
+  useEffect(() => setActivePane(0), [studyResetKey]);
   // The current-vs-prior label, while the panes still show what the protocol hung.
   const comparisonShown =
     !!comparison &&
@@ -1324,10 +1480,10 @@ export function ViewerFrame({
   useEffect(() => {
     setHiddenSeries(new Set());
     setSeriesInfoFor(null);
-  }, [result]);
+  }, [studyResetKey]);
   // Another layout or study shows the whole grid again.
-  useEffect(() => setMaximized(null), [layoutId, result]);
-  useEffect(() => setFocusMode(false), [result]);
+  useEffect(() => setMaximized(null), [layoutId, studyResetKey]);
+  useEffect(() => setFocusMode(false), [studyResetKey]);
   const shown = multi && maximized != null && maximized < panesNow ? maximized : null;
   const toggleMaximize = useCallback((pane: number) => {
     setActivePane(pane);
@@ -1626,21 +1782,23 @@ export function ViewerFrame({
     (item: LocalSeries) => studySource?.imageIds(item) ?? [],
     [studySource]
   );
-  // Archive covers: a case's stored series list names no instance, so look
-  // each series up once the first image is up (QIDO, else the metadata the
-  // viewer already read) — the same lazy rail the older layout used.
-  const cloudRail = useLazySeriesRail((cloudSeries as readonly CaseSeries[] | null) ?? NO_SERIES, cloudSeries ? firstImageUp : undefined);
-  const cloudThumbs = useMemo(() => {
-    const byUid = new Map<string, string>();
+  // Archive covers + pending state: computed from cloudRail (which covers both
+  // single-series and multi-series cloud studies once firstImageUp is true).
+  const cloudMetaByUid = useMemo(() => {
+    const byUid = new Map<string, CloudSeriesUiMeta>();
     for (const entry of cloudRail) {
-      const url = seriesThumbUrl(entry);
-      if (url) byUid.set(entry.seriesInstanceUID, url);
+      byUid.set(entry.seriesInstanceUID, {
+        thumbUrl: seriesThumbUrl(entry),
+        fallbackThumbUrl: seriesThumbFallbackUrl(entry),
+        thumbPending: Boolean(entry.thumbPending),
+        countPending: Boolean(entry.countPending),
+      });
     }
     return byUid;
   }, [cloudRail]);
   const thumbUrlFor = useCallback(
-    (item: LocalSeries) => studySource?.thumbnailUrl(item) ?? cloudThumbs.get(item.seriesInstanceUID) ?? null,
-    [studySource, cloudThumbs]
+    (item: LocalSeries) => studySource?.thumbnailUrl(item) ?? cloudMetaByUid.get(item.seriesInstanceUID)?.thumbUrl ?? null,
+    [studySource, cloudMetaByUid]
   );
   const pinned = phase.state === "open" || phase.state === "reading" ? phase.pinned : null;
   const study: LocalStudy | null = result?.studies[activeStudy] ?? null;
@@ -1969,6 +2127,8 @@ export function ViewerFrame({
           compact={reading && compactSeries}
           onToggleCompact={reading ? toggleCompactSeries : undefined}
           dark={reading}
+          cloud={cloud}
+          cloudMetaByUid={cloud ? cloudMetaByUid : undefined}
           thumbs={thumbs}
           imageIdsFor={imageIdsFor}
           thumbUrlFor={thumbUrlFor}
@@ -2092,7 +2252,7 @@ export function ViewerFrame({
               collapsed={seriesPanel.collapsed}
               onToggle={seriesPanel.toggle}
               shortcut={[modKey, "B"]}
-              widthClassName="w-72"
+              widthClassName={cloud ? "w-60" : "w-72"}
               className="hidden lg:flex"
             >
               <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-3">{sidePanel}</div>
@@ -2179,7 +2339,7 @@ export function ViewerFrame({
               className={cn(
                 "mb-2 flex items-center gap-2 lg:hidden",
                 nothingToPick && stageClaims > 0 && "hidden",
-                (expanded || reading) && "mb-0 bg-imaging px-2 py-1 text-white",
+                (expanded || reading) && "mb-0 border-b border-white/10 bg-imaging px-2 py-1.5 text-white",
                 expanded && "lg:flex"
               )}
             >
@@ -2192,12 +2352,12 @@ export function ViewerFrame({
                 className="shrink-0 whitespace-nowrap"
               >
                 Series
-                {study && <span className="tabular-nums opacity-70">{formatCount(study.series.length)}</span>}
+                {study && <span className="tabular-nums opacity-80">{formatCount(study.series.length)}</span>}
               </Button>
               <span
                 className={cn(
                   "min-w-0 flex-1 truncate text-xs tabular-nums",
-                  expanded || reading ? "text-white/70" : "text-secondary"
+                  expanded || reading ? "text-white/80" : "text-secondary"
                 )}
               >
                 {series
@@ -2446,7 +2606,8 @@ export function ViewerFrame({
           <Sheet
             open={drawerOpen}
             onClose={() => setDrawerOpen(false)}
-            title={study?.description?.trim() || "Local study"}
+            tone={reading ? "imaging" : "default"}
+            title={study?.description?.trim() || (cloud ? "Study series" : "Local study")}
             description={
               study
                 ? `${formatCount(study.series.length)} series${study.imageCount > 0 ? ` · ${formatCount(study.imageCount)} images` : ""}`
@@ -2464,6 +2625,9 @@ export function ViewerFrame({
                   setOpenReport(doc);
                 }}
                 hideHeading
+                dark={reading}
+                cloud={cloud}
+                cloudMetaByUid={cloud ? cloudMetaByUid : undefined}
                 thumbs={thumbs}
                 imageIdsFor={imageIdsFor}
                 thumbUrlFor={thumbUrlFor}
@@ -2963,6 +3127,82 @@ const PANE_LINKS: { id: PaneLink; label: string; aria: string; hint: string }[] 
   { id: "lines", label: "Lines", aria: "Reference lines", hint: "Where each other pane's image cuts this one (same study, crossing planes)" },
 ];
 
+/** Rendered cover for an archive (cloud) series: skeleton while pending, JPEG with fallback, never broken. */
+function CloudSeriesThumb({
+  src,
+  fallbackSrc,
+  pending,
+  modality,
+  dark = true,
+}: {
+  src: string | null;
+  fallbackSrc: string | null;
+  pending: boolean;
+  modality?: string;
+  dark?: boolean;
+}) {
+  const [seenSrc, setSeenSrc] = useState(src);
+  const [phase, setPhase] = useState<"loading" | "ready" | "error">(src ? "loading" : "loading");
+  const [useFallback, setUseFallback] = useState(false);
+
+  if (src !== seenSrc) {
+    setSeenSrc(src);
+    setPhase("loading");
+    setUseFallback(false);
+  }
+
+  const activeUrl = useFallback ? fallbackSrc : src;
+  const thumbState = activeUrl
+    ? phase
+    : pending
+      ? "loading"
+      : "error";
+
+  return (
+    <div
+      data-thumb-state={thumbState}
+      className={cn(
+        "relative aspect-square w-full overflow-hidden rounded-md bg-imaging",
+        dark ? "ring-1 ring-white/15" : "ring-1 ring-subtle"
+      )}
+    >
+      {activeUrl && phase !== "error" ? (
+        <>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={activeUrl}
+            alt=""
+            draggable={false}
+            loading="eager"
+            onLoad={() => setPhase("ready")}
+            onError={() => {
+              if (!useFallback && fallbackSrc && fallbackSrc !== activeUrl) {
+                setUseFallback(true);
+              } else {
+                setPhase("error");
+              }
+            }}
+            className={cn(
+              "h-full w-full object-contain transition-opacity duration-150",
+              phase === "ready" ? "opacity-100" : "opacity-0"
+            )}
+          />
+          {phase === "loading" && (
+            <div className="pointer-events-none absolute inset-0 animate-pulse bg-gradient-to-b from-white/[0.04] to-white/[0.10]" aria-hidden />
+          )}
+        </>
+      ) : thumbState === "loading" ? (
+        <div className="absolute inset-0 animate-pulse bg-gradient-to-b from-white/[0.04] to-white/[0.10]" aria-hidden />
+      ) : (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-white/[0.03] text-white/60">
+          <Layers className="h-5 w-5" aria-hidden />
+          {modality && <span className="text-[10px] font-semibold uppercase tracking-wider">{modality}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Study picker + series buttons, shared by the desktop panel and the phone drawer. */
 function SeriesList({
   result,
@@ -2972,6 +3212,8 @@ function SeriesList({
   onOpenReport,
   hideHeading = false,
   dark = false,
+  cloud = false,
+  cloudMetaByUid,
   thumbs,
   imageIdsFor,
   thumbUrlFor,
@@ -3007,6 +3249,9 @@ function SeriesList({
   onOpenReport: (report: DicomDocument) => void;
   hideHeading?: boolean;
   dark?: boolean;
+  /** True for archive/cloud cases (hides local-only wording, renders CloudSeriesThumb). */
+  cloud?: boolean;
+  cloudMetaByUid?: ReadonlyMap<string, CloudSeriesUiMeta>;
   thumbs: LocalThumbnailer | null;
   imageIdsFor: (series: LocalSeries) => string[];
   /** A cover the source serves itself (cloud); null → decode on device. */
@@ -3021,6 +3266,7 @@ function SeriesList({
   const seriesTotal = studies.reduce((n, s) => n + s.series.length, 0);
   const imageTotal = studies.reduce((n, s) => n + s.imageCount, 0);
   const only = studies[0];
+  const defaultStudyHeading = cloud ? "Study series" : "Local study";
   return (
     <div className="flex flex-col gap-3">
       {!hideHeading && (
@@ -3028,12 +3274,12 @@ function SeriesList({
           {/* With the toggle: heading and toggle on one row. Without: the heading alone, as before. */}
           {!onToggleCompact ? (
             <h2 className={cn("text-sm font-medium", dark ? "text-white" : "text-primary")}>
-              {many ? `${formatCount(studies.length)} studies` : only?.description?.trim() || "Local study"}
+              {many ? `${formatCount(studies.length)} studies` : only?.description?.trim() || defaultStudyHeading}
             </h2>
           ) : (
           <div className="flex items-start justify-between gap-2">
             <h2 className={cn("min-w-0 text-sm font-medium", dark ? "text-white" : "text-primary")}>
-              {many ? `${formatCount(studies.length)} studies` : only?.description?.trim() || "Local study"}
+              {many ? `${formatCount(studies.length)} studies` : only?.description?.trim() || defaultStudyHeading}
             </h2>
             {(
               <Tooltip label={compact ? "Show thumbnails" : "Compact list: one line per series"} side="bottom">
@@ -3042,7 +3288,7 @@ function SeriesList({
                   aria-label="Compact series list"
                   aria-pressed={compact}
                   onClick={onToggleCompact}
-                  className={cn("-mr-1 -mt-1 shrink-0", dark && "text-white/60 hover:bg-white/10 hover:text-white")}
+                  className={cn("-mr-1 -mt-1 shrink-0", dark && "text-white/70 hover:bg-white/10 hover:text-white")}
                 >
                   {compact ? <LayoutGrid aria-hidden /> : <List aria-hidden />}
                 </IconButton>
@@ -3050,14 +3296,14 @@ function SeriesList({
             )}
           </div>
           )}
-          <p className={cn("text-xs tabular-nums", dark ? "text-white/60" : "text-secondary")}>
+          <p className={cn("text-xs tabular-nums", dark ? "text-white/70" : "text-secondary")}>
             {formatCount(seriesTotal)} series{imageTotal > 0 ? ` · ${formatCount(imageTotal)} images` : ""}
             {!many && only?.studyDate ? ` · ${only.studyDate}` : ""}
           </p>
         </div>
       )}
       {hidden && hidden.size > 0 && (
-        <div className={cn("flex items-center justify-between gap-2 text-xs", dark ? "text-white/60" : "text-secondary")} data-testid="hidden-series">
+        <div className={cn("flex items-center justify-between gap-2 text-xs", dark ? "text-white/70" : "text-secondary")} data-testid="hidden-series">
           <span className="tabular-nums">
             {hidden.size} hidden series
           </span>
@@ -3072,21 +3318,41 @@ function SeriesList({
             <h3
               className={cn(
                 "flex items-baseline gap-1.5 border-t pt-2 text-xs font-medium",
-                dark ? "border-white/10 text-white/80" : "border-subtle text-primary"
+                dark ? "border-white/10 text-white/85" : "border-subtle text-primary"
               )}
             >
               <span className="truncate">{studyLabel(study, studyIndex)}</span>
-              <span className={cn("ml-auto shrink-0 font-normal tabular-nums", dark ? "text-white/50" : "text-muted")}>
+              <span className={cn("ml-auto shrink-0 font-normal tabular-nums", dark ? "text-white/60" : "text-muted")}>
                 {[...new Set(study.series.map((s) => s.modality).filter(Boolean))].join(", ")}
                 {study.studyDate ? ` · ${study.studyDate}` : ""}
               </span>
             </h3>
           )}
-          <ul className={compact ? "flex flex-col gap-0.5" : "grid grid-cols-2 gap-2"} aria-label="Series" data-compact={compact}>
+          <ul
+            className={
+              compact
+                ? "flex flex-col gap-0.5"
+                : cloud && study.series.length === 1
+                  ? "grid grid-cols-1 gap-2"
+                  : "grid grid-cols-2 gap-2"
+            }
+            aria-label="Series"
+            data-compact={compact}
+          >
             {study.series.map((item, index) => {
               if (hidden?.has(item.seriesInstanceUID)) return null;
               const ids = imageIdsFor(item);
               const selected = studyIndex === activeStudy && index === activeSeries;
+              const cloudMeta = cloudMetaByUid?.get(item.seriesInstanceUID);
+              const clinicalLabel =
+                item.description?.trim() ||
+                (cloud
+                  ? item.modality
+                    ? `${item.modality} Series${item.seriesNumber != null ? ` ${item.seriesNumber}` : ""}`
+                    : item.seriesNumber != null
+                      ? `Series ${item.seriesNumber}`
+                      : "Series"
+                  : "No description");
               const inPanes = (panes ?? [])
                 .map((p, pane) => (p.study === studyIndex && p.series === index ? pane + 1 : 0))
                 .filter((n) => n > 0);
@@ -3123,15 +3389,15 @@ function SeriesList({
                     className={cn(
                       compact
                         ? "group flex min-h-8 w-full items-center gap-2 rounded-md border px-2 py-1 text-left text-[11px] transition-colors"
-                        : "group flex w-full flex-col gap-1 rounded-lg border p-1 text-left text-[11px] transition-colors",
+                        : "group flex w-full flex-col gap-1.5 rounded-lg border p-1.5 text-left text-[11px] transition-colors",
                       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
                       dark
                         ? selected
-                          ? "border-accent bg-white/[0.10] text-white"
-                          : "border-transparent text-white/70 hover:border-white/15 hover:bg-white/[0.05] hover:text-white"
+                          ? "border-accent bg-accent/15 text-white"
+                          : "border-white/10 bg-white/[0.03] text-white/85 hover:border-white/25 hover:bg-white/[0.08] hover:text-white"
                         : selected
                           ? "border-accent bg-accent-muted/40 text-primary"
-                          : "border-transparent text-secondary hover:border-strong hover:bg-elevated/60 hover:text-primary"
+                          : "border-subtle bg-surface text-secondary hover:border-strong hover:bg-elevated/60 hover:text-primary"
                     )}
                   >
                     {compact ? (
@@ -3140,39 +3406,57 @@ function SeriesList({
                           {item.modality || "DICOM"}
                           {item.seriesNumber != null ? ` ${item.seriesNumber}` : ""}
                         </span>
-                        <span className="min-w-0 flex-1 truncate">{item.description?.trim() || "No description"}</span>
+                        <span className="min-w-0 flex-1 truncate">{clinicalLabel}</span>
                         {paneBadge}
-                        {item.imageCount > 0 && <span className={cn("shrink-0 tabular-nums", dark ? "text-white/50" : "text-muted")}>{formatCount(item.imageCount)}</span>}
+                        {item.imageCount > 0 ? (
+                          <span className={cn("shrink-0 tabular-nums", dark ? "text-white/75" : "text-muted")}>
+                            {formatCount(item.imageCount)}
+                          </span>
+                        ) : cloudMeta?.countPending ? (
+                          <span className="h-2.5 w-6 shrink-0 animate-pulse rounded bg-white/15" aria-hidden />
+                        ) : null}
                       </>
                     ) : (
                     <>
-                    <LocalSeriesThumb
-                      thumbs={thumbs}
-                      seriesKey={item.seriesInstanceUID}
-                      imageId={thumbnailImageId(ids)}
-                      src={thumbUrlFor?.(item) ?? null}
-                      dark={dark}
-                    />
-                    <span className="flex items-baseline gap-1 px-0.5 font-medium tabular-nums">
-                      <span className="truncate">
+                    {cloud ? (
+                      <CloudSeriesThumb
+                        src={thumbUrlFor?.(item) ?? cloudMeta?.thumbUrl ?? null}
+                        fallbackSrc={cloudMeta?.fallbackThumbUrl ?? null}
+                        pending={cloudMeta?.thumbPending ?? false}
+                        modality={item.modality}
+                        dark={dark}
+                      />
+                    ) : (
+                      <LocalSeriesThumb
+                        thumbs={thumbs}
+                        seriesKey={item.seriesInstanceUID}
+                        imageId={thumbnailImageId(ids)}
+                        src={thumbUrlFor?.(item) ?? null}
+                        dark={dark}
+                      />
+                    )}
+                    <span className="flex items-baseline gap-1 px-0.5 font-semibold tabular-nums">
+                      <span className={cn("truncate", dark ? "text-white" : "text-primary")}>
                         {item.seriesNumber != null ? `#${item.seriesNumber} · ` : ""}
                         {item.modality || "DICOM"}
                       </span>
                       {paneBadge}
                       {/* An archive often omits the count: no number beats a false 0. */}
-                      {item.imageCount > 0 && (
-                        <span className={cn("ml-auto shrink-0 font-normal", dark ? "text-white/50" : "text-muted")}>
+                      {item.imageCount > 0 ? (
+                        <span className={cn("ml-auto shrink-0 font-normal", dark ? "text-white/75" : "text-muted")}>
                           {formatCount(item.imageCount)} im
                         </span>
-                      )}
+                      ) : cloudMeta?.countPending ? (
+                        <span className="ml-auto h-2.5 w-8 shrink-0 animate-pulse rounded bg-white/15" aria-hidden />
+                      ) : null}
                     </span>
                     <span
                       className={cn(
                         "line-clamp-2 min-h-[2lh] px-0.5 leading-tight",
-                        dark ? "text-white/60 group-hover:text-white/80" : "text-secondary group-hover:text-primary"
+                        dark ? "text-white/85 group-hover:text-white" : "text-secondary group-hover:text-primary"
                       )}
                     >
-                      {item.description?.trim() || "No description"}
+                      {clinicalLabel}
                     </span>
                     </>
                     )}

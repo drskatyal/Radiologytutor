@@ -21,7 +21,8 @@
 //   MONGODB_URI="mongodb+srv://..." MONGODB_DB="radlearn" npx tsx scripts/sync-local-store-to-mongo.ts
 // ============================================================================
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { MongoClient } from "mongodb";
 import { organizeCurriculumAndPracticeTests } from "../lib/onepacsIngest";
@@ -71,6 +72,190 @@ const MONGODB_URI = process.env.MONGODB_URI?.trim();
 const MONGODB_DB = process.env.MONGODB_DB?.trim() || "radlearn";
 const INCLUDE_ALL_LOCAL = process.argv.includes("--all");
 const KEEP_DRAFT = process.argv.includes("--keep-draft");
+const SKIP_SOPS = process.argv.includes("--skip-sops");
+const HEALTHCARE_ROOT = (
+  process.env.HEALTHCARE_DICOMWEB_URL ??
+  "https://healthcare.googleapis.com/v1/projects/radlearn-app/locations/europe-west2/datasets/radlearn/dicomStores/radlearn-dicom/dicomWeb"
+).replace(/\/+$/, "");
+const SOP_CACHE_PATH = resolve(
+  process.env.GCP_SOP_CACHE_PATH ??
+    (process.platform === "win32" && existsSync("D:\\")
+      ? "D:\\flowrad-codex-work\\gcp-series-sops-cache.json"
+      : join(process.cwd(), ".local-data", "gcp-series-sops-cache.json"))
+);
+
+function getGcpTokenSilently(): string | null {
+  const fromEnv = process.env.GCP_ACCESS_TOKEN?.trim();
+  if (fromEnv) return fromEnv;
+  try {
+    const cmd = process.platform === "win32" ? "gcloud.cmd" : "gcloud";
+    const tok = execFileSync(cmd, ["auth", "print-access-token"], {
+      encoding: "utf8",
+      shell: process.platform === "win32",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    }).trim();
+    return tok || null;
+  } catch {
+    return null;
+  }
+}
+
+function loadSopCache(): Record<string, string[]> {
+  if (!existsSync(SOP_CACHE_PATH)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(SOP_CACHE_PATH, "utf8")) as Record<string, string[]>;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveSopCache(cache: Record<string, string[]>): void {
+  try {
+    const dir = resolve(SOP_CACHE_PATH, "..");
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    const tmp = `${SOP_CACHE_PATH}.tmp.${process.pid}.${Date.now()}`;
+    writeFileSync(tmp, JSON.stringify(cache), "utf8");
+    renameSync(tmp, SOP_CACHE_PATH);
+  } catch {
+    // non-fatal cache save
+  }
+}
+
+async function resolveSeriesSopsFromGcp(
+  pairs: Array<{ studyUID: string; seriesUID: string }>
+): Promise<Map<string, string[]>> {
+  const sopBySeries = new Map<string, string[]>();
+  if (SKIP_SOPS || pairs.length === 0) return sopBySeries;
+
+  const cache = loadSopCache();
+  const missing: Array<{ key: string; studyUID: string; seriesUID: string }> = [];
+  const seen = new Set<string>();
+  for (const { studyUID, seriesUID } of pairs) {
+    if (!studyUID || !seriesUID) continue;
+    const key = `${studyUID}|${seriesUID}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const cached = cache[key];
+    if (Array.isArray(cached) && cached.length > 0) {
+      sopBySeries.set(seriesUID, cached);
+    } else {
+      missing.push({ key, studyUID, seriesUID });
+    }
+  }
+
+  if (missing.length === 0) {
+    console.log(`SOP cache hit 100% (${sopBySeries.size} series ready from ${SOP_CACHE_PATH})`);
+    return sopBySeries;
+  }
+
+  const token = getGcpTokenSilently();
+  if (!token) {
+    console.warn(`Skipping QIDO-RS SOP lookup for ${missing.length} series (no gcloud token)`);
+    return sopBySeries;
+  }
+
+  console.log(`Resolving SOPInstanceUIDs via GCP QIDO-RS for ${missing.length} uncached series (${sopBySeries.size} cached)...`);
+  let cursor = 0;
+  let fetched = 0;
+  const worker = async () => {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= missing.length) return;
+      const { key, studyUID, seriesUID } = missing[idx];
+      try {
+        const url = `${HEALTHCARE_ROOT}/studies/${encodeURIComponent(studyUID)}/series/${encodeURIComponent(seriesUID)}/instances?includefield=00080018&includefield=00200013&includefield=00201041&limit=500`;
+        const res = await fetch(url, {
+          headers: { Authorization: `Bearer ${token}`, Accept: "application/dicom+json" },
+        });
+        if (!res.ok) continue;
+        const text = await res.text();
+        if (!text.trim()) continue;
+        const rows = JSON.parse(text) as Array<Record<string, { Value?: unknown[] }>>;
+        const items = rows
+          .map((r) => {
+            const sop = String(r["00080018"]?.Value?.[0] ?? "").trim();
+            const instNum = Number(r["00200013"]?.Value?.[0]);
+            const sliceLoc = Number(r["00201041"]?.Value?.[0]);
+            return {
+              sop,
+              instNum: Number.isFinite(instNum) ? instNum : Number.MAX_SAFE_INTEGER,
+              sliceLoc: Number.isFinite(sliceLoc) ? sliceLoc : Number.MAX_SAFE_INTEGER,
+            };
+          })
+          .filter((x) => Boolean(x.sop))
+          .sort((a, b) => a.instNum - b.instNum || a.sliceLoc - b.sliceLoc || a.sop.localeCompare(b.sop));
+        const sops = items.map((x) => x.sop);
+        if (sops.length > 0) {
+          cache[key] = sops;
+          sopBySeries.set(seriesUID, sops);
+          fetched += 1;
+        }
+      } catch {
+        // non-fatal per-series QIDO failure
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(16, missing.length) }, () => worker()));
+  if (fetched > 0) saveSopCache(cache);
+  console.log(`Resolved SOPInstanceUIDs for ${fetched}/${missing.length} new series (total cached: ${sopBySeries.size})`);
+  return sopBySeries;
+}
+
+function attachSopsToFindings(
+  findings: Finding[],
+  sopBySeries: Map<string, string[]>,
+  fallbackStudyUID?: string,
+  fallbackSeriesUID?: string
+): Finding[] {
+  return findings.map((f) => {
+    const seriesUID = f.seriesInstanceUID || f.anchors?.[0]?.seriesInstanceUID || fallbackSeriesUID;
+    const studyUID = f.studyInstanceUID || f.anchors?.[0]?.studyInstanceUID || fallbackStudyUID;
+    const sops = seriesUID ? sopBySeries.get(seriesUID) : undefined;
+    const updatedAnchors = (f.anchors ?? []).map((a) => {
+      const aSeries = a.seriesInstanceUID || seriesUID;
+      const aSops = aSeries ? sopBySeries.get(aSeries) : undefined;
+      if (a.sopInstanceUID || !aSops?.length) return a;
+      const idx = Math.max(0, Math.min(aSops.length - 1, Math.round(a.sliceIndex ?? 0)));
+      return { ...a, sopInstanceUID: aSops[idx], frameNumber: a.frameNumber ?? 1 };
+    });
+    const primarySop =
+      f.sopInstanceUID ||
+      updatedAnchors[0]?.sopInstanceUID ||
+      (sops?.length
+        ? sops[Math.max(0, Math.min(sops.length - 1, Math.round(f.sliceIndex ?? 0)))]
+        : undefined);
+    const sopSet = Array.from(
+      new Set(
+        [primarySop, ...updatedAnchors.map((a) => a.sopInstanceUID)].filter((u): u is string => Boolean(u))
+      )
+    );
+    return {
+      ...f,
+      ...(primarySop ? { sopInstanceUID: primarySop } : {}),
+      ...(sopSet.length > 0 ? { sopInstanceUIDs: sopSet } : {}),
+      ...(updatedAnchors.length > 0 ? { anchors: updatedAnchors } : {}),
+      ...(studyUID && seriesUID && primarySop && !f.anchor
+        ? {
+            anchor: {
+              studyUID,
+              seriesUID,
+              sopUID: primarySop,
+              frame: 1,
+              view: {
+                ww: f.windowWidth,
+                wc: f.windowCenter,
+                zoom: updatedAnchors[0]?.zoom,
+                pan: updatedAnchors[0]?.pan,
+              },
+            },
+            anchorStatus: "resolved" as const,
+          }
+        : {}),
+    };
+  });
+}
 
 interface CheckpointEntry {
   caseId?: string;
@@ -254,6 +439,31 @@ async function main() {
     return true;
   });
 
+  // Collect all (studyUID, seriesUID) pairs to resolve ordered SOPInstanceUIDs from GCP QIDO-RS cache
+  const seriesPairs: Array<{ studyUID: string; seriesUID: string }> = [];
+  for (const raw of rawCases) {
+    const id = String(raw.id ?? "");
+    const cp = checkpointByCaseId.get(id);
+    const codexEntry = codexByCaseId.get(id);
+    const refs = raw.studyRefs as Array<{ studyInstanceUID?: string; seriesInstanceUID?: string; seriesInstanceUIDs?: string[] }> | undefined;
+    const studyUID = cp?.studyInstanceUID || refs?.[0]?.studyInstanceUID;
+    if (!studyUID) continue;
+    for (const s of cp?.seriesInstanceUIDs ?? []) {
+      if (s) seriesPairs.push({ studyUID, seriesUID: s });
+    }
+    if (refs?.[0]?.seriesInstanceUID) {
+      seriesPairs.push({ studyUID, seriesUID: refs[0].seriesInstanceUID });
+    }
+    for (const s of refs?.[0]?.seriesInstanceUIDs ?? []) {
+      if (s) seriesPairs.push({ studyUID, seriesUID: s });
+    }
+    for (const p of codexEntry?.planesRendered ?? []) {
+      if (p.seriesInstanceUID) seriesPairs.push({ studyUID, seriesUID: p.seriesInstanceUID });
+    }
+  }
+  const sopBySeries = await resolveSeriesSopsFromGcp(seriesPairs);
+  let resolvedSopFindings = 0;
+
   const enrichedCases: Array<Record<string, unknown>> = rawCases.map((raw) => {
     const id = String(raw.id ?? "");
     const cp = checkpointByCaseId.get(id);
@@ -274,11 +484,19 @@ async function main() {
                   ...ref,
                   ...(studyUID ? { studyInstanceUID: studyUID } : {}),
                   ...(seriesUID ? { seriesInstanceUID: seriesUID } : {}),
+                  ...(cp?.seriesInstanceUIDs?.length ? { seriesInstanceUIDs: cp.seriesInstanceUIDs } : {}),
                 }
               : ref
           )
         : studyUID
-          ? [{ studyInstanceUID: studyUID, seriesInstanceUID: seriesUID, role: "current" }]
+          ? [
+              {
+                studyInstanceUID: studyUID,
+                seriesInstanceUID: seriesUID,
+                ...(cp?.seriesInstanceUIDs?.length ? { seriesInstanceUIDs: cp.seriesInstanceUIDs } : {}),
+                role: "current",
+              },
+            ]
           : [];
 
     let findings = raw.findings;
@@ -294,9 +512,9 @@ async function main() {
       preservedManual += 1;
     } else if (codexEntry) {
       // Prefer Codex-enriched attending annotations; re-compile if rawFindings are present
-      // so studyUID/seriesUID/sliceCount stay 100% aligned with the latest GCP checkpoint.
+      // so studyUID/seriesUID/sopInstanceUID/sliceCount stay 100% aligned with GCP.
       const slices = Math.max(1, cp?.uploadedSlices ?? codexEntry.uploadedSlices ?? 1);
-      const codexFindings: Finding[] =
+      const codexFindingsRaw: Finding[] =
         Array.isArray(codexEntry.rawFindings) && codexEntry.rawFindings.length > 0
           ? compileCodexFindings(
               {
@@ -319,9 +537,12 @@ async function main() {
                 uploadedSlices: slices,
                 visionVerified: codexEntry.visionVerified,
                 planesRendered: codexEntry.planesRendered,
+                sopListBySeries: sopBySeries,
               }
             )
           : codexEntry.findings;
+      const codexFindings = attachSopsToFindings(codexFindingsRaw, sopBySeries, studyUID, seriesUID);
+      resolvedSopFindings += codexFindings.filter((f) => Boolean(f.sopInstanceUID)).length;
 
       const parsedMeta = parseRadiologyReport(String(raw.rawReport ?? ""));
       findings = codexFindings;
@@ -369,11 +590,13 @@ async function main() {
           maxFindings: 7,
         }
       );
-      findings = auto.findings;
+      const hydratedAuto = attachSopsToFindings(auto.findings, sopBySeries, studyUID, seriesUID);
+      resolvedSopFindings += hydratedAuto.filter((f) => Boolean(f.sopInstanceUID)).length;
+      findings = hydratedAuto;
       clinicalHistory = auto.clinicalHistory ?? clinicalHistory;
       technique = auto.technique ?? technique;
       primaryDiagnosis = auto.primaryDiagnosis ?? primaryDiagnosis;
-      totalFindings += auto.findings.length;
+      totalFindings += hydratedAuto.length;
     }
 
     return {
@@ -446,7 +669,7 @@ async function main() {
   console.log(`  studies         : ${nStudies}`);
   console.log(`  deidReports     : ${nReports}`);
   console.log(
-    `  cases published : ${nCases} (${codexEnrichedCases} Codex-enriched [${codexVisionCases} vision-verified, ${codexFindingsCount} findings], ${totalFindings} total auto-annotated findings, ${preservedManual} manual preserved)`
+    `  cases published : ${nCases} (${codexEnrichedCases} Codex-enriched [${codexVisionCases} vision-verified, ${codexFindingsCount} findings], ${resolvedSopFindings}/${totalFindings} SOP-resolved findings, ${preservedManual} manual preserved)`
   );
 
   await client.close();

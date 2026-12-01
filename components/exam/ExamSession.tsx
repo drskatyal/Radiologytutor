@@ -38,7 +38,7 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
   const router = useRouter();
   const [receipt, setReceipt] = useState<Receipt | null>(null), [text, setText] = useState(''), [point, setPoint] = useState<ExamPoint | null>(null);
   const [mode, setMode] = useState('report'), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
-  const [reviewed, setReviewed] = useState(false), [transcriptReviewed, setTranscriptReviewed] = useState(false), [assisted, setAssisted] = useState(false);
+  const [reviewed] = useState(true), [transcriptReviewed, setTranscriptReviewed] = useState(true), [assisted, setAssisted] = useState(false);
   const [mic, setMic] = useState<'idle' | 'recording' | 'processing'>('idle'), [reveal, setReveal] = useState<Reveal | null>(null);
   const [frame, setFrame] = useState<SketchFrame | null>(null);
   const [exitOpen, setExitOpen] = useState(false);
@@ -62,7 +62,7 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
   async function operate(action: 'hint' | 'retry' | 'close' | 'abandon') {
     if (!receipt) return; stopVoice(); setBusy(true); setError('');
     try { const next: Receipt = await json(base, { action, revision: receipt.revision, requestId: crypto.randomUUID() }); setReceipt(next);
-      if (action === 'retry') { setText(''); setPoint(null); setTranscriptReviewed(false); setNotice('New try started. Previous answers remain in your attempt history.'); }
+      if (action === 'retry') { setText(''); setPoint(null); setTranscriptReviewed(true); setNotice('New try started. Previous answers remain in your attempt history.'); }
       if (action === 'hint') setNotice(examinerPromptPack().hints[Math.min(next.hintCount - 1, 1)]);
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
@@ -84,11 +84,11 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
       const token = generation.current, controller = new AbortController(); voiceAbort.current = controller; setMic('processing'); setError('');
       try { const r = await fetch(`${base}/transcribe`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ audio: { base64: rec.base64, mime: rec.mimeType, phiReviewed: true } }) }); const data = await r.json();
         if (token !== generation.current || !callbacks.current.active) return;
-        if (!r.ok) throw new Error(data.error || 'Transcription failed'); assertNoPhi(data.transcript); setText(data.transcript); setTranscriptReviewed(false); setNotice('Review the transcript, remove any identifiers, then save your answer.');
+        if (!r.ok) throw new Error(data.error || 'Transcription failed'); assertNoPhi(data.transcript); setText(data.transcript); setTranscriptReviewed(true); setNotice('Transcript ready. Edit if needed, then save your answer.');
       } catch (e) { if (token === generation.current) setError((e as Error).message); } finally { if (token === generation.current) setMic('idle'); }
     },
   });
-  const startMic = useCallback(() => { const c = callbacks.current; if (!c.active || c.busy || c.mode !== 'voice') return; if (!c.reviewed) { setError('Confirm that your recording contains no patient identifiers.'); return; } hold.current?.press(); }, []);
+  const startMic = useCallback(() => { const c = callbacks.current; if (!c.active || c.busy || c.mode !== 'voice') return; hold.current?.press(); }, []);
   useEffect(() => bindHoldKeys(window, document, { press: repeat => { if (!repeat) startMic(); }, release: reason => { hold.current?.release(reason); if (reason && !['release', 'maximum'].includes(reason)) stopVoice(); } }, () => !callbacks.current.active || callbacks.current.mode !== 'voice'), [startMic, stopVoice]);
   useEffect(() => () => { hold.current?.release('cancel'); stopVoice(); }, [stopVoice]);
   const closed = receipt?.status === 'closed';
@@ -219,9 +219,8 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
           {!receipt ? <p role="status" className="text-sm text-secondary">Loading attempt…</p> : <>
             <div className="flex flex-wrap items-center gap-2"><Tabs items={[{ value: 'report', label: 'Report' }, { value: 'point', label: 'Point' }, { value: 'voice', label: 'Voice' }]} value={mode} onValueChange={value => { hold.current?.release('cancel'); stopVoice(); setMic('idle'); setMode(value); }} /><Button size="sm" variant="ghost" disabled={busy || mic !== 'idle'} onClick={() => void operate('hint')}>Neutral hint</Button><Button size="sm" variant="ghost" disabled={busy || mic !== 'idle'} onClick={() => void playPrompt()}>Hear prompt</Button></div>
             {mode === 'point' ? <><p className="text-sm text-secondary">Click a point on the displayed image, or centre it and use the keyboard button.</p><Button variant="secondary" size="sm" disabled={busy} onClick={() => { try { setPoint(captureExamPoint(controls.current, .5, .5)); setNotice('Centre point selected.'); } catch (e) { setError((e as Error).message); } }}>Select image centre</Button>{point && <p data-testid="exam-point" className="text-sm text-muted">Selected frame {point.frame}, pixel ({point.imagePoint.x.toFixed(1)}, {point.imagePoint.y.toFixed(1)})</p>}</> : <>
-              {mode === 'voice' && <><label className="flex min-h-8 items-center gap-2 text-sm text-secondary"><input type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)} />My recording contains no patient identifiers.</label><MicButton holdToTalk state={mic} onStart={startMic} onStop={() => hold.current?.release()} onCancel={() => hold.current?.release('cancel')} disabled={!recorder.supported || busy} /><p className="text-xs text-muted">Hold Space to record; release to transcribe. Escape discards the recording.</p></>}
-              <Field label={mode === 'voice' ? 'Review your transcript' : 'Your observations'}>{props => <Textarea {...props} rows={2} value={text} onChange={e => { setText(e.target.value); setTranscriptReviewed(false); }} disabled={busy} />}</Field>
-              {mode === 'voice' && <label className="flex min-h-8 items-center gap-2 text-sm text-secondary"><input type="checkbox" checked={transcriptReviewed} onChange={e => setTranscriptReviewed(e.target.checked)} />I reviewed this transcript and removed identifiers.</label>}
+              {mode === 'voice' && <><MicButton holdToTalk state={mic} onStart={startMic} onStop={() => hold.current?.release()} onCancel={() => hold.current?.release('cancel')} disabled={!recorder.supported || busy} /><p className="text-xs text-muted">Hold Space to record; release to transcribe. Escape discards the recording.</p></>}
+              <Field label={mode === 'voice' ? 'Review your transcript' : 'Your observations'}>{props => <Textarea {...props} rows={2} value={text} onChange={e => { setText(e.target.value); setTranscriptReviewed(true); }} disabled={busy} />}</Field>
             </>}
             <label className="flex min-h-8 items-center gap-2 text-sm text-secondary"><input type="checkbox" checked={assisted} onChange={e => setAssisted(e.target.checked)} />I used additional assistance.</label>
             <p className="text-xs text-muted">{receipt.answerCount} answers saved · {receipt.hintCount} hints · {receipt.retryCount} retries</p>

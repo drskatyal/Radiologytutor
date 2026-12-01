@@ -82,7 +82,7 @@ export function TutorChat({
       <div ref={scrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
         {!aiAvailable && <AiUnavailableNotice />}
 
-        {!hasTurns && aiAvailable && <ConversationHint />}
+        {!hasTurns && aiAvailable && <ConversationHint onQuickAsk={onSend} disabled={busy} />}
 
         {turns.map((t) => (
           <ChatBubble
@@ -137,36 +137,59 @@ export function TutorChat({
   );
 }
 
-// A warm first-run nudge so the panel is never an empty void before the first
-// question — tells a non-technical student exactly what they can do.
-function ConversationHint() {
+const QUICK_PROMPTS = [
+  "Where is the key finding?",
+  "Walk me through this scan",
+  "Zoom in and explain what to look for",
+  "What is the differential diagnosis?",
+];
+
+// A clean first-run nudge with 1-click prompts so the learner can immediately
+// ask a question and watch the AI attending drive the viewer.
+function ConversationHint({
+  onQuickAsk,
+  disabled,
+}: {
+  onQuickAsk: (text: string) => void;
+  disabled: boolean;
+}) {
   return (
     <div className="animate-fade-up rounded-lg border border-subtle bg-elevated/50 p-4">
-      <p className="text-sm font-medium text-primary">Discuss the case with your attending.</p>
-      <p className="mt-1 text-sm text-muted">
-        Open the microphone to start. The attending teaches on the study and the
-        captions land here. Scroll whenever you like — scrolling does not start
-        the session. Switch to Examiner when you want to be questioned.
+      <p className="text-sm font-medium text-primary">Ask your AI attending anything about this scan.</p>
+      <p className="mt-1 text-xs leading-relaxed text-muted">
+        Type below or hold Space to speak — the tutor navigates slices, adjusts windows, zooms, and highlights findings live.
       </p>
+      <div className="mt-3 flex flex-wrap gap-1.5">
+        {QUICK_PROMPTS.map((prompt) => (
+          <button
+            key={prompt}
+            type="button"
+            disabled={disabled}
+            onClick={() => onQuickAsk(prompt)}
+            className="rounded-full border border-subtle bg-surface/80 px-2.5 py-1 text-xs text-secondary transition-colors hover:border-accent/50 hover:bg-elevated hover:text-primary disabled:opacity-40"
+          >
+            {prompt}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
 
 // Honest, friendly state when the server has no GEMINI_API_KEY. The chat stays
 // usable (the field isn't disabled) and voice quietly falls back to the
-// browser's speech engine — we just set expectations.
+// browser's speech engine.
 function AiUnavailableNotice() {
   return (
     <div className="animate-fade-up rounded-xl border border-warning/30 bg-warning/10 p-4">
       <Badge variant="warning" dot>
-        Authored Teaching Guide
+        Case Study Guide
       </Badge>
       <p className="mt-2 text-sm text-primary">
-        Live Gemini voice &amp; open Q&amp;A aren’t configured on this server.
+        Live AI Q&amp;A is currently offline.
       </p>
       <p className="mt-1 text-sm text-muted">
-        Questions here draw directly from this case’s peer-reviewed findings, teaching
-        pearls, and the interactive Report Coach tab.
+        Questions here draw from this case&apos;s findings, teaching pearls, and the Report Coach tab.
       </p>
     </div>
   );

@@ -536,10 +536,32 @@ export async function runTeachingPlan(input: TeachingPlanInput): Promise<Teachin
     currentFindingId: input.currentFindingId ?? hinted?.id,
   });
 
+  const viewerDrivingGuidance = input.approvedTools?.anchors.length
+    ? `\n\nActive PACS viewer control:\n- Whenever the learner asks "where is it?", "show me the finding", "point to it", "can you zoom in?", "change to lung/bone/soft-tissue/brain window", asks to switch series, or asks about any clinical finding in the case, actively drive the viewer with tool calls in the SAME turn as your concise spoken answer.\n- Call show_finding(findingId) or point_to(anchorId) to navigate directly to a finding and highlight it; call set_window(windowWidth, windowCenter) when the learner asks for a window preset (e.g. lung 1500/-600, bone 2000/300, soft tissue 400/40, brain 80/40) or a finding's authored voi; call set_zoom/zoom_to(zoom) when they ask to zoom in (e.g. 1.8) or reset zoom (1.0); call set_series(seriesInstanceUID) when switching series.`
+    : "";
+
   const result = await generate({
-    systemInstruction: `${teachingSystemPrompt({ ...input, hintLevel })}\n\n${approvedToolsPrompt(input.approvedTools)}`,
+    systemInstruction: `${teachingSystemPrompt({ ...input, hintLevel })}\n\n${approvedToolsPrompt(input.approvedTools)}${viewerDrivingGuidance}`,
     temperature: 0.4,
-    tools: input.renderConfirmed ? TEACHING_TOOLS.filter(tool => RENDER_CONFIRMED_TOOL_SET.has(tool.name)).map(tool => ["zoom_to", "set_zoom"].includes(tool.name) ? { ...tool, description: "Set bounded magnification on the current approved image. Camera position is preserved.", parameters: { type: "object", properties: { zoom: { type: "number", minimum: 0.1, maximum: 10 } }, required: ["zoom"] } } : tool) : TEACHING_TOOLS,
+    tools: input.renderConfirmed
+      ? TEACHING_TOOLS.filter(tool => RENDER_CONFIRMED_TOOL_SET.has(tool.name)).map(tool => {
+          if (["zoom_to", "set_zoom"].includes(tool.name)) {
+            return {
+              ...tool,
+              description: "Set bounded magnification on the current approved image. Camera position is preserved.",
+              parameters: { type: "object", properties: { zoom: { type: "number", minimum: 0.1, maximum: 10 } }, required: ["zoom"] },
+            };
+          }
+          if (tool.name === "set_series") {
+            return {
+              ...tool,
+              description: "Switch the active DICOM series using an exact SeriesInstanceUID from the case series list. Use a separate set_window or show_finding call for windowing or slice changes.",
+              parameters: { type: "object", properties: { seriesInstanceUID: { type: "string" } }, required: ["seriesInstanceUID"] },
+            };
+          }
+          return tool;
+        })
+      : TEACHING_TOOLS,
     // Web-grounded teaching: answers cite current radiology references.
     googleSearch: true,
     contents,

@@ -343,9 +343,9 @@ export function Landing({
                 Real cases across every subspecialty, modality, and training level.
               </h2>
               <p className="mt-3 text-base leading-relaxed text-secondary text-pretty">
-                Practice across routine on-call emergencies, subtle anatomical variants, critical
-                lines and tubes, and high-yield board viva cases — all organized for fast daily
-                study.
+                Jump straight into routine on-call emergencies, subtle anatomical variants,
+                critical lines and tubes, and high-yield board viva cases — all organized for
+                effortless daily study.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">

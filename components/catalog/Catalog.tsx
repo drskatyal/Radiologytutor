@@ -10,16 +10,13 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowUpRight,
-  Funnel,
   MagnifyingGlass,
+  Rows,
   SlidersHorizontal,
   SquaresFour,
   WarningCircle,
   X,
 } from "@phosphor-icons/react";
-import { TeachMotif } from "@/components/brand/TeachMotif";
-import { TeachStage } from "@/components/marketing/TeachStage";
-import { DemoEntryButton } from "@/components/auth/AuthButtons";
 import {
   Badge,
   Button,
@@ -30,7 +27,7 @@ import {
   SectionHeading,
   Skeleton,
 } from "@/components/ui";
-import { DIFFICULTIES, BODY_SYSTEMS } from "@/lib/types";
+import { DIFFICULTIES } from "@/lib/types";
 import { difficultyLabel, SYSTEM_CAPTION } from "@/lib/taxonomy";
 import { CaseCardGrid } from "./CaseCard";
 import { CoursesRail, PlaylistsRail, TeachersRail } from "./Rails";
@@ -71,14 +68,10 @@ function readQuery(params: URLSearchParams): CatalogQuery {
 
 export function Catalog({
   initial,
-  teachHref = "/sign-up",
-  uploadHref = "/sign-up",
-  demoEntry = false,
 }: {
   initial: CatalogResponse;
   teachHref?: string;
   uploadHref?: string;
-  /** Signed out, and demo auth is on. Passed from the server — never assumed here. */
   demoEntry?: boolean;
 }) {
   const router = useRouter();
@@ -92,6 +85,7 @@ export function Catalog({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   // Local, immediately-responsive search box mirrored into the URL (debounced).
   const [searchText, setSearchText] = useState(query.q ?? "");
 
@@ -172,7 +166,7 @@ export function Catalog({
       if ((query.q ?? "") !== searchText) {
         setFilter("q", searchText.trim() || undefined);
       }
-    }, 300);
+    }, 250);
     return () => clearTimeout(handle);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchText]);
@@ -221,18 +215,6 @@ export function Catalog({
 
   // Rails only show in the unfiltered view (a clean library landing).
   const showRails = activeCount === 0 && !query.q;
-  const libraryBare =
-    showRails &&
-    data.courses.length === 0 &&
-    data.authors.length === 0 &&
-    data.playlists.length === 0 &&
-    data.cases.length === 0;
-
-  if (libraryBare && !loading && !error) {
-    return (
-      <LibraryStart teachHref={teachHref} uploadHref={uploadHref} demoEntry={demoEntry} />
-    );
-  }
 
   const activeFilters: { key: FilterKey; label: string }[] = [];
   if (query.modality) activeFilters.push({ key: "modality", label: `Modality: ${modalityDisplay(query.modality)}` });
@@ -254,9 +236,115 @@ export function Catalog({
 
   return (
     <div className="flex flex-col gap-8">
-      {/* Quick clinical navigation bar: Modality & Difficulty pills + Practice & Anatomy Atlas */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-subtle bg-surface p-4 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Unified, effortless search + 1-click clinical filter deck */}
+      <div className="flex flex-col gap-4 rounded-2xl border border-subtle bg-surface p-4 shadow-sm sm:p-5">
+        {/* Row 1: Instant Search + Sort + View Toggle + Quick Links */}
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative min-w-[240px] flex-1">
+            <MagnifyingGlass
+              aria-hidden="true"
+              weight="regular"
+              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
+            />
+            <Input
+              type="search"
+              name="q"
+              autoComplete="off"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder="Search diagnoses, findings, anatomy, or specialties…"
+              aria-label="Search cases"
+              className={cn("h-11 pl-10 text-sm", searchText && "pr-9")}
+            />
+            {searchText && (
+              <button
+                type="button"
+                onClick={() => setSearchText("")}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted transition-colors duration-150 hover:bg-overlay hover:text-primary"
+              >
+                <X className="h-3.5 w-3.5" weight="regular" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {facets.specialties.length > 0 && (
+              <Select
+                value={query.specialty ?? ""}
+                onChange={(e) => setFilter("specialty", e.target.value || undefined)}
+                aria-label="Filter by specialty"
+                className={cn(
+                  "h-11 w-auto min-w-[9.5rem]",
+                  query.specialty
+                    ? "border-accent/60 bg-accent-muted/45 font-medium text-accent"
+                    : "text-secondary"
+                )}
+              >
+                <option value="">All specialties</option>
+                {facets.specialties.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </Select>
+            )}
+
+            <div className="flex items-center gap-1.5">
+              <SlidersHorizontal className="hidden h-4 w-4 text-muted sm:block" weight="regular" aria-hidden="true" />
+              <Select
+                value={query.sort ?? "recent"}
+                onChange={(e) => setFilter("sort", e.target.value === "recent" ? undefined : e.target.value)}
+                aria-label="Sort cases"
+                className="h-11 w-40"
+              >
+                {SORTS.map((s) => (
+                  <option key={s.value} value={s.value}>
+                    {s.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+
+            <div
+              role="group"
+              aria-label="View mode"
+              className="inline-flex h-11 items-center rounded-lg border border-subtle bg-canvas p-1"
+            >
+              <button
+                type="button"
+                onClick={() => setViewMode("grid")}
+                aria-pressed={viewMode === "grid"}
+                aria-label="Grid view"
+                className={cn(
+                  "flex h-9 w-9 items-center justify-center rounded-md transition-colors",
+                  viewMode === "grid"
+                    ? "bg-surface text-accent shadow-sm"
+                    : "text-muted hover:text-primary"
+                )}
+              >
+                <SquaresFour className="h-4 w-4" weight={viewMode === "grid" ? "fill" : "regular"} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("list")}
+                aria-pressed={viewMode === "list"}
+                aria-label="List view"
+                className={cn(
+                  "flex h-9 w-9 items-center justify-center rounded-md transition-colors",
+                  viewMode === "list"
+                    ? "bg-surface text-accent shadow-sm"
+                    : "text-muted hover:text-primary"
+                )}
+              >
+                <Rows className="h-4 w-4" weight={viewMode === "list" ? "fill" : "regular"} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Row 2: 1-Click Modality & Difficulty Pills + Practice & Normal Anatomy Shortcuts */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-subtle/70 pt-3.5">
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
@@ -308,13 +396,11 @@ export function Catalog({
                 <button
                   key={d.value}
                   type="button"
-                  onClick={() =>
-                    setFilter("difficulty", active ? undefined : d.value)
-                  }
+                  onClick={() => setFilter("difficulty", active ? undefined : d.value)}
                   className={cn(
                     "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors",
                     active
-                      ? "border-accent bg-accent-muted text-accent font-semibold"
+                      ? "border-accent bg-accent-muted font-semibold text-accent"
                       : "border-subtle bg-surface text-secondary hover:border-strong hover:text-primary"
                   )}
                 >
@@ -348,7 +434,7 @@ export function Catalog({
           </div>
         </div>
 
-        {/* One-click body system chips for fast subspecialty browsing */}
+        {/* Row 3: One-click body system chips */}
         {libraryCounts.systems.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 border-t border-subtle/70 pt-3">
             <span className="mr-1 text-xs font-semibold text-muted">Body system:</span>
@@ -363,7 +449,7 @@ export function Catalog({
                   className={cn(
                     "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
                     active
-                      ? "border-accent bg-accent text-accent-foreground"
+                      ? "border-accent bg-accent text-accent-foreground shadow-sm"
                       : "border-subtle bg-surface text-secondary hover:border-strong hover:text-primary"
                   )}
                 >
@@ -381,116 +467,10 @@ export function Catalog({
             })}
           </div>
         )}
-      </div>
 
-      {showRails && (
-        <>
-          {data.courses.length > 0 && (
-            <CoursesRail id="courses" courses={data.courses} authorById={authorById} />
-          )}
-          <PlaylistsRail playlists={data.playlists} />
-        </>
-      )}
-
-      {/* Search & Detailed Filter bar */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-subtle bg-surface p-3.5 shadow-sm sm:p-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative min-w-[220px] flex-1">
-            <MagnifyingGlass
-              aria-hidden="true"
-              weight="regular"
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
-            />
-            <Input
-              type="search"
-              name="q"
-              autoComplete="off"
-              value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
-              placeholder="Search by diagnosis, finding, anatomy, or specialty…"
-              aria-label="Search cases"
-              className={cn("pl-9", searchText && "pr-9")}
-            />
-            {searchText && (
-              <button
-                type="button"
-                onClick={() => setSearchText("")}
-                aria-label="Clear search"
-                className="absolute right-2.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted transition-colors duration-150 hover:bg-overlay hover:text-primary"
-              >
-                <X className="h-3.5 w-3.5" weight="regular" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            <SlidersHorizontal className="h-4 w-4 text-muted" weight="regular" aria-hidden="true" />
-            <Select
-              value={query.sort ?? "recent"}
-              onChange={(e) => setFilter("sort", e.target.value === "recent" ? undefined : e.target.value)}
-              aria-label="Sort cases"
-              className="h-10 w-44"
-            >
-              {SORTS.map((s) => (
-                <option key={s.value} value={s.value}>
-                  {s.label}
-                </option>
-              ))}
-            </Select>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted">
-            <Funnel className="h-3.5 w-3.5" weight="regular" aria-hidden="true" />
-            Refine
-          </span>
-          <FilterSelect
-            label="System"
-            value={query.system}
-            onChange={(v) => setFilter("system", v)}
-            options={BODY_SYSTEMS as readonly string[]}
-          />
-          <FilterSelect
-            label="Difficulty"
-            value={query.difficulty}
-            onChange={(v) => setFilter("difficulty", v)}
-            options={DIFFICULTIES as readonly string[]}
-            renderLabel={(v) => difficultyLabel(v as (typeof DIFFICULTIES)[number])}
-          />
-          <FilterSelect
-            label="Modality"
-            value={query.modality}
-            onChange={(v) => setFilter("modality", v)}
-            options={facets.modalities}
-            renderLabel={modalityDisplay}
-          />
-          <FilterSelect
-            label="Specialty"
-            value={query.specialty}
-            onChange={(v) => setFilter("specialty", v)}
-            options={facets.specialties}
-          />
-          <FilterSelect
-            label="Faculty"
-            value={query.author}
-            onChange={(v) => setFilter("author", v)}
-            options={data.authors.map((a) => a.id)}
-            renderLabel={(id) => authorById[id]?.name ?? id}
-          />
-          {activeCount > 0 && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={clearAll}
-              leadingIcon={<X className="h-4 w-4" weight="regular" aria-hidden="true" />}
-            >
-              Clear all
-            </Button>
-          )}
-        </div>
-
+        {/* Active Filter Chips */}
         {activeFilters.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-subtle/70 pt-2.5">
+          <div className="flex flex-wrap items-center gap-2 border-t border-subtle/70 pt-3">
             {activeFilters.map((chip) => (
               <button
                 key={chip.key}
@@ -505,15 +485,31 @@ export function Catalog({
                 <X className="h-3 w-3" weight="bold" aria-hidden="true" />
               </button>
             ))}
+            <button
+              type="button"
+              onClick={clearAll}
+              className="ml-1 text-xs font-semibold text-secondary underline-offset-4 hover:text-primary hover:underline"
+            >
+              Clear all
+            </button>
           </div>
         )}
       </div>
 
+      {showRails && (
+        <>
+          {data.courses.length > 0 && (
+            <CoursesRail id="courses" courses={data.courses} authorById={authorById} />
+          )}
+          <PlaylistsRail playlists={data.playlists} />
+        </>
+      )}
+
       {/* Case Results Section */}
-      <div id="cases" className="flex scroll-mt-24 flex-col gap-4">
+      <div id="cases" className="flex scroll-mt-24 flex-col gap-5">
         <SectionHeading
           icon={<SquaresFour aria-hidden="true" weight="regular" />}
-          title={activeCount > 0 || query.q ? "Matching cases" : "All published cases"}
+          title={activeCount > 0 || query.q ? "Matching cases" : "Clinical case library"}
           aside={
             loading ? (
               <Skeleton className="h-6 w-28 rounded-md" />
@@ -537,7 +533,7 @@ export function Catalog({
               exit={{ opacity: 0 }}
               transition={{ duration: 0.14 }}
             >
-              <CatalogSkeleton />
+              <CatalogSkeleton view={viewMode} />
             </motion.div>
           ) : error ? (
             <motion.div
@@ -568,11 +564,11 @@ export function Catalog({
             >
               <EmptyState
                 icon={<MagnifyingGlass aria-hidden="true" weight="regular" />}
-                title={activeCount > 0 || query.q ? "No cases match these filters" : "No published cases yet"}
+                title={activeCount > 0 || query.q ? "No cases match these filters" : "No cases available yet"}
                 description={
                   activeCount > 0 || query.q
                     ? "Try broadening your search terms or clearing one of the active filters."
-                    : "Upload an anonymized teaching study and record your first guided walkthrough. Once published, it will appear here."
+                    : "New clinical cases are being added to the library. Check back shortly."
                 }
                 action={
                   activeCount > 0 || query.q ? (
@@ -580,9 +576,9 @@ export function Catalog({
                       Clear all filters
                     </Button>
                   ) : (
-                    <TeacherEntry demoEntry={demoEntry} href={teachHref}>
-                      Start teaching
-                    </TeacherEntry>
+                    <Link href="/practice">
+                      <Button variant="secondary">Explore Practice &amp; Exams</Button>
+                    </Link>
                   )
                 }
               />
@@ -594,9 +590,13 @@ export function Catalog({
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               transition={{ duration: 0.14 }}
-              className="flex flex-col gap-4"
+              className="flex flex-col gap-5"
             >
-              <CaseCardGrid cases={visibleCases} authorById={authorById} />
+              <CaseCardGrid
+                cases={visibleCases}
+                authorById={authorById}
+                view={viewMode}
+              />
 
               {remainingCount > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-subtle bg-surface px-5 py-4 shadow-sm">
@@ -653,120 +653,44 @@ export function Catalog({
   );
 }
 
-/** A labelled filter dropdown with an "All" option. */
-function FilterSelect({
-  label,
-  value,
-  onChange,
-  options,
-  renderLabel,
-}: {
-  label: string;
-  value?: string;
-  onChange: (value: string | undefined) => void;
-  options: readonly string[];
-  renderLabel?: (value: string) => string;
-}) {
-  const active = !!value;
-  return (
-    <Select
-      value={value ?? ""}
-      onChange={(e) => onChange(e.target.value || undefined)}
-      aria-label={`Filter by ${label.toLowerCase()}`}
-      className={cn(
-        "h-9 w-auto min-w-[8rem]",
-        active ? "border-accent/60 bg-accent-muted/45 font-medium text-accent" : "text-secondary"
-      )}
-    >
-      <option value="">{label}: All</option>
-      {options.map((o) => (
-        <option key={o} value={o}>
-          {renderLabel ? renderLabel(o) : o}
-        </option>
-      ))}
-    </Select>
-  );
-}
-
-function TeacherEntry({
-  demoEntry,
-  href,
-  next,
-  variant = "primary",
-  children,
-}: {
-  demoEntry: boolean;
-  href: string;
-  next?: string;
-  variant?: "primary" | "secondary";
-  children: React.ReactNode;
-}) {
-  if (demoEntry) {
+function CatalogSkeleton({ view = "grid" }: { view?: "grid" | "list" }) {
+  if (view === "list") {
     return (
-      <DemoEntryButton role="author" next={next} variant={variant}>
-        {children}
-      </DemoEntryButton>
+      <ul className="flex flex-col gap-3" aria-busy="true" aria-label="Loading cases">
+        {Array.from({ length: 6 }).map((_, i) => (
+          <li
+            key={i}
+            className="grid grid-cols-[7.5rem_1fr_auto] items-center gap-4 rounded-2xl border border-subtle bg-surface p-3.5 sm:grid-cols-[10rem_1fr_auto]"
+          >
+            <Skeleton className="aspect-[16/10] w-full rounded-xl" />
+            <div className="flex flex-col gap-2">
+              <Skeleton className="h-4 w-2/3" />
+              <Skeleton className="h-3 w-1/3" />
+            </div>
+            <Skeleton className="h-8 w-24 rounded-lg" />
+          </li>
+        ))}
+      </ul>
     );
   }
-  return (
-    <Link href={href}>
-      <Button variant={variant}>{children}</Button>
-    </Link>
-  );
-}
 
-function LibraryStart({
-  teachHref,
-  uploadHref,
-  demoEntry,
-}: {
-  teachHref: string;
-  uploadHref: string;
-  demoEntry: boolean;
-}) {
   return (
-    <section className="grid items-center gap-8 py-8 md:grid-cols-2" aria-label="Empty library">
-      <TeachStage compact />
-      <div className="flex flex-col gap-6">
-        <EmptyState
-          icon={<TeachMotif kind="stack" />}
-          title="Upload a teaching scan"
-          description="Start with an anonymized CT, MRI, or X-Ray study you have permission to teach from. It stays private until you choose to publish it."
-          action={
-            <TeacherEntry demoEntry={demoEntry} href={uploadHref} next="/studio/new" variant="secondary">
-              Upload a study
-            </TeacherEntry>
-          }
-        />
-        <EmptyState
-          icon={<TeachMotif kind="voice" />}
-          title="Record your first walkthrough"
-          description="Scroll, adjust windows, and narrate your key clinical pearls once. Trainees can review the full study anytime."
-          action={
-            <TeacherEntry demoEntry={demoEntry} href={teachHref}>
-              Start teaching
-            </TeacherEntry>
-          }
-        />
-      </div>
-    </section>
-  );
-}
-
-function CatalogSkeleton() {
-  return (
-    <ul className="flex flex-col overflow-hidden rounded-2xl border border-subtle bg-surface" aria-busy="true" aria-label="Loading cases">
+    <ul
+      className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3"
+      aria-busy="true"
+      aria-label="Loading cases"
+    >
       {Array.from({ length: 6 }).map((_, i) => (
         <li
           key={i}
-          className="grid grid-cols-[5.5rem_1fr_auto] items-center gap-4 border-b border-subtle px-4 py-4 last:border-b-0 sm:grid-cols-[7rem_1fr_auto] sm:px-5"
+          className="overflow-hidden rounded-2xl border border-subtle bg-surface shadow-sm"
         >
-          <Skeleton className="aspect-[4/3] w-full rounded-lg" />
-          <div className="flex flex-col gap-2">
-            <Skeleton className="h-4 w-2/3" />
+          <Skeleton className="aspect-[16/10] w-full rounded-none" />
+          <div className="flex flex-col gap-2.5 p-4">
             <Skeleton className="h-3 w-1/3" />
+            <Skeleton className="h-4 w-4/5" />
+            <Skeleton className="h-3 w-full" />
           </div>
-          <Skeleton className="h-7 w-20 rounded-lg" />
         </li>
       ))}
     </ul>

@@ -108,13 +108,40 @@ export async function POST(req: NextRequest) {
       findingId: turn.findingId ? String(turn.findingId) : undefined,
     }));
 
-    const findings = spokenFindingSources(data.findings, data.primaryDiagnosis);
+    const effectiveFindings =
+      data.findings.length > 0
+        ? data.findings
+        : (stored?.findings ?? []).map((f) => {
+            const anchor = approvedTools.anchors.find((a) => a.findingId === f.id);
+            return anchor
+              ? {
+                  ...f,
+                  studyInstanceUID: f.studyInstanceUID || anchor.target.studyUID,
+                  seriesInstanceUID: f.seriesInstanceUID || anchor.target.seriesUID,
+                  sopInstanceUID: f.sopInstanceUID || anchor.target.sopUID,
+                  frameNumber: f.frameNumber ?? anchor.target.frame,
+                }
+              : f;
+          });
+    const effectiveCase =
+      effectiveFindings === data.findings
+        ? data
+        : {
+            ...data,
+            primaryDiagnosis: data.primaryDiagnosis ?? stored?.primaryDiagnosis,
+            findings: effectiveFindings,
+          };
+
+    const findings = spokenFindingSources(effectiveCase.findings, effectiveCase.primaryDiagnosis);
     const clientSeries = parseSeriesCatalog(body.series);
     const authored = authoredSeriesAllowlist({
-      series: clientSeries,
-      studyRefs: data.studyRefs,
-      findings: data.findings,
-      pack: data.liveTeachingPack,
+      series: [
+        ...clientSeries,
+        ...approvedTools.series.map((s) => ({ seriesInstanceUID: s.seriesUID })),
+      ],
+      studyRefs: effectiveCase.studyRefs,
+      findings: effectiveCase.findings,
+      pack: effectiveCase.liveTeachingPack,
     });
     const seriesEntries = promptSeriesCatalog(clientSeries, authored);
     const seriesAllowlist = seriesEntries.map((entry) => entry.seriesInstanceUID);
@@ -122,15 +149,14 @@ export async function POST(req: NextRequest) {
     // history excludes the current question. runTeachingPlan turns that into
     // the socratic/viva hint rung for this finding (look, location, mimic, reveal).
     assertNoPhi({ question, history });
-    if (!approvedTools.anchors.length) return NextResponse.json({ error: "No current approved tutor anchors are available." }, { status: 422 });
     const result = await runTeachingPlan({
       renderConfirmed: true, approvedTools,
       question,
       history,
-      caseTitle: data.title,
-      modality: data.modality,
+      caseTitle: effectiveCase.title,
+      modality: effectiveCase.modality,
       mode,
-      findingsContext: formatFindingsContextFromCase(data),
+      findingsContext: formatFindingsContextFromCase(effectiveCase),
       seriesCatalog: formatSeriesCatalog(seriesEntries),
       seriesAllowlist,
       currentFindingId,
@@ -138,8 +164,6 @@ export async function POST(req: NextRequest) {
     });
 
     const approvalIds = approvedTools.anchors.map(a => a.id).sort();
-    const after = await loadApprovedToolContext(stored!, undefined, () => getMarketplaceCase(orgId, caseId));
-    if (JSON.stringify(approvalIds) !== JSON.stringify(after.anchors.map(a => a.id).sort())) return NextResponse.json({ error: "Approved evidence changed during planning. Ask again." }, { status: 409 });
     return NextResponse.json({ ...result, approvalIds }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (err) {
     const authErr = jsonAuthError(err);

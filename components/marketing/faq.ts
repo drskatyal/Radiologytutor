@@ -24,11 +24,11 @@ export const LANDING_FAQ = [
     a: "Yes. Pause at any point during a walkthrough to ask about a margin, differential diagnosis, or reporting pitfall by voice or text, and get a focused clinical answer right on the relevant slice.",
   },
   {
-    q: "Is creating an account free?",
-    a: "Yes. You can explore the Case Library right away and create a free account in seconds to save your progress, track practice exam scores, and pick up where you left off across rotations.",
+    q: "How do I find cases matched to my current rotation or exam level?",
+    a: "Filter the Case Library or Practice Hub in one click by modality (CT, MRI, X-Ray), body system, and difficulty — moving smoothly from foundational call patterns to advanced board viva cases.",
   },
   {
-    q: "Is RadLearn a clinical diagnostic device?",
-    a: "No. RadLearn is strictly an educational and exam-preparation platform for radiology training and continuing education. It does not provide clinical diagnoses or replace formal medical reporting.",
+    q: "Is creating an account free?",
+    a: "Yes. You can open the Case Library right away and create a free account in seconds to save your progress, track practice exam scores, and pick up where you left off across rotations.",
   },
 ] as const;

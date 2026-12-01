@@ -206,6 +206,9 @@ export function mergeSeriesRail(current: readonly CaseSeries[], incoming: readon
     out.push({
       ...series,
       ...fresh,
+      modality: fresh.modality || series.modality,
+      description: fresh.description || series.description,
+      seriesNumber: fresh.seriesNumber ?? series.seriesNumber,
       ...(count != null ? { instanceCount: count } : { instanceCount: undefined }),
       thumbnailInstanceUID: fresh.thumbnailInstanceUID || series.thumbnailInstanceUID,
     });

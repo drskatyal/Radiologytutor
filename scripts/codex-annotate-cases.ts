@@ -1253,6 +1253,8 @@ export function compileCodexFindings(
       uploaded: boolean;
       sliceCount: number;
     }>;
+    /** Optional ordered SOPInstanceUID[] per SeriesInstanceUID (from GCP QIDO-RS cache). */
+    sopListBySeries?: Map<string, string[]>;
   }
 ): Finding[] {
   const modality = (caseDoc.modality ?? "CT").toUpperCase();
@@ -1316,12 +1318,19 @@ export function compileCodexFindings(
 
     const spots: GroundedSpot[] = sortedSpots.map((s, sIdx) => {
       const pInfo = planeLookup.get(s.plane);
-      const planeSliceCount = Math.max(1, pInfo?.sliceCount ?? slices);
+      const spotSeriesUID = pInfo?.seriesInstanceUID || primarySeriesUID;
+      const seriesSops = spotSeriesUID
+        ? ctx.sopListBySeries?.get(spotSeriesUID)
+        : undefined;
+      const planeSliceCount = Math.max(
+        1,
+        seriesSops?.length || pInfo?.sliceCount || slices
+      );
       const clampedSlice = Math.max(
         0,
         Math.min(planeSliceCount - 1, Math.round(s.sliceIndex))
       );
-      const spotSeriesUID = pInfo?.seriesInstanceUID || primarySeriesUID;
+      const sopInstanceUID = seriesSops?.[clampedSlice];
 
       let ctWin: { name: string; ww: number; wc: number } | null = null;
       if (isCt) {
@@ -1351,6 +1360,7 @@ export function compileCodexFindings(
         id: `${caseDoc.id}_codex_spot_${idx}_${sIdx}`,
         studyInstanceUID: studyUID,
         seriesInstanceUID: spotSeriesUID,
+        ...(sopInstanceUID ? { sopInstanceUID, frameNumber: 1 } : {}),
         seriesLabel: planeLabel,
         sliceIndex: clampedSlice,
         marker: {

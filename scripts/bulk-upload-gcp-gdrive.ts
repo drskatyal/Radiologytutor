@@ -270,7 +270,9 @@ function isRetryableGdriveError(msg: string): { retryable: boolean; rateLimited:
       msg
     );
   const memPressure =
-    /cannot allocate memory|spawn UNKNOWN|ENOMEM|0xc0000005|out of memory/i.test(msg);
+    /cannot allocate memory|spawn UNKNOWN|ENOMEM|0xc0000005|out of memory|The system cannot execute|3221225773|exit 9020/i.test(
+      msg
+    );
   const transient =
     rateLimited ||
     memPressure ||
@@ -1414,6 +1416,8 @@ async function main(): Promise<void> {
 
   let doneCount = 0;
   let failCount = 0;
+  let consecutiveAuthErrors = 0;
+  let abortedForAuth = false;
   let cursor = 0;
   let sinceLastSync = 0;
   let syncInFlight: Promise<void> | null = null;
@@ -1430,12 +1434,14 @@ async function main(): Promise<void> {
 
   async function worker(workerId: number): Promise<void> {
     while (true) {
+      if (abortedForAuth) return;
       const idx = cursor++;
       if (idx >= queue.length) return;
       const { item, wave } = queue[idx]!;
       const t0 = Date.now();
       try {
         const entry = await processOneCaseFromDrive(item, orgId, maxSlices, maxCandidates);
+        consecutiveAuthErrors = 0;
         cp.completed[item.id] = entry;
         delete cp.failed[item.id];
         doneCount += 1;
@@ -1452,10 +1458,29 @@ async function main(): Promise<void> {
         triggerSyncIfDue(`${doneCount} uploaded (total ${Object.keys(cp.completed).length} in GCP)`);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        const isAuthOrShim =
+          /no credentials found|needs authentication|The system cannot find the path specified|is not recognized as an internal or external command/i.test(
+            msg
+          );
+        const caseSec = ((Date.now() - t0) / 1000).toFixed(1);
+        if (isAuthOrShim) {
+          consecutiveAuthErrors += 1;
+          console.error(
+            `  [W${workerId} AUTH-BREAKER ${consecutiveAuthErrors}/3] ${item.id}: ${msg.slice(0, 180)} [${caseSec}s]`
+          );
+          if (consecutiveAuthErrors >= 3) {
+            abortedForAuth = true;
+            console.error(
+              `[bulk-upload-gcp-gdrive] Aborting cleanly after ${consecutiveAuthErrors} consecutive gdrive auth/shim errors (checkpoint preserved without polluting failed list).`
+            );
+            return;
+          }
+          continue;
+        }
+        consecutiveAuthErrors = 0;
         cp.failed[item.id] = { error: msg.slice(0, 400), at: new Date().toISOString() };
         failCount += 1;
         saveCheckpoint(cp);
-        const caseSec = ((Date.now() - t0) / 1000).toFixed(1);
         console.error(
           `  [W${workerId} ${doneCount + failCount}/${queue.length} ${wave}] SKIP ${item.modality} | ${item.diagnosis} (${item.id}): ${msg.slice(0, 180)} [${caseSec}s]`
         );
@@ -1471,6 +1496,10 @@ async function main(): Promise<void> {
   if (syncInFlight) await syncInFlight;
   if (syncEvery > 0 && sinceLastSync > 0) {
     await runPeriodicMongoSync(`final batch (${doneCount} uploaded this run)`);
+  }
+
+  if (abortedForAuth) {
+    process.exit(2);
   }
 
   if (doneCount > 0) {

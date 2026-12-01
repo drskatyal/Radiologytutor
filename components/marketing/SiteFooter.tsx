@@ -6,11 +6,11 @@ export function SiteFooter(_props: { teaching?: React.ReactNode } = {}) {
   return (
     <footer className="border-t border-subtle bg-surface">
       <div className="mx-auto flex max-w-7xl flex-col gap-6 px-4 py-12 sm:flex-row sm:items-end sm:justify-between sm:px-8">
-        <div className="max-w-[60ch]">
+        <div className="max-w-[58ch]">
           <Wordmark size="sm" />
           <p className="mt-2.5 text-sm leading-relaxed text-secondary text-pretty">
-            Real-case radiology training and board preparation for residents, registrars, and
-            practicing radiologists. Educational use only — not a diagnostic medical device.
+            Real-case radiology training, guided attending walkthroughs, and timed board exam
+            preparation for residents, registrars, and radiologists.
           </p>
         </div>
         <nav aria-label="Footer" className="flex flex-wrap gap-x-6 gap-y-2.5 text-sm font-semibold">

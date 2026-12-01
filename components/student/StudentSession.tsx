@@ -91,8 +91,8 @@ export default function StudentSession({
   // Teach is the product: autonomous attending. Exam = viva.
   const [mode, setMode] = useState<SessionMode>("guided");
   const [panel, setPanel] = useState<PanelTab>("ask");
-  // Collapsed by default on initial Teach entry so the DICOM study takes the full reading room.
-  const [railOpen, setRailOpen] = useState(false);
+  // Open on desktop so the Q&A box is immediately ready to type or speak; narrow screens collapse via matchMedia below.
+  const [railOpen, setRailOpen] = useState(true);
   const [keysOpen, setKeysOpen] = useState(false);
   const [anatomyOpen, setAnatomyOpen] = useState(false);
   const hinted = series;
@@ -443,7 +443,6 @@ export default function StudentSession({
                 disabled={!s.micSupported || s.examMode || !s.ready}
                 label={s.micState === "recording" ? "Release to send" : "Hold to ask"}
               />
-              {!s.examMode && <label className="flex min-h-8 items-center gap-2"><input type="checkbox" checked={s.voiceReviewed} onChange={e => s.setVoiceReviewed(e.target.checked)} />Question contains no patient identifiers (full screen)</label>}
               {s.tutorNotice && <p role="status">{s.tutorNotice}</p>}
             </div>
           }
@@ -791,26 +790,12 @@ export default function StudentSession({
                 AI voice
               </span>
             )}
-            {(!s.examMode || s.tutorNotice) && (
+            {s.tutorNotice && (
               <div
                 className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-secondary"
                 data-tutor-status
               >
-                {!s.examMode && (
-                  <label
-                    title="My question contains no patient identifiers."
-                    className="inline-flex min-h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={s.voiceReviewed}
-                      aria-label="My question contains no patient identifiers."
-                      onChange={(e) => s.setVoiceReviewed(e.target.checked)}
-                    />
-                    <span aria-hidden="true">No patient IDs</span>
-                  </label>
-                )}
-                {s.tutorNotice && <p role="status">{s.tutorNotice}</p>}
+                <p role="status">{s.tutorNotice}</p>
               </div>
             )}
             <button

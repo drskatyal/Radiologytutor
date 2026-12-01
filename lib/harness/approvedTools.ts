@@ -2,9 +2,21 @@ import type { RecordedAnnotation } from "../types";
 
 /** One-based frame identity. A stack index is only an address in one inventory order. */
 export type ToolFrame = { studyUID: string; seriesUID: string; sopUID: string; frame: number };
+export type GroundedAnchorEvidence = {
+  dimensions?: [number, number];
+  geometry?: import("../anchors/geometry").ImageGeometry;
+  dicomVoi?: { ww: number; wc: number };
+  orientation?: { normal: [number, number, number]; up: [number, number, number] };
+  ww?: number;
+  wc?: number;
+  zoom?: number;
+  pan?: [number, number];
+};
 export type ApprovedToolAnchor = {
   id: string; findingId: string; target: ToolFrame;
   point?: { x: number; y: number; space?: "image" | "viewport" };
+  /** Server-derived grounded metadata for published findings without a pre-stored resolvedAnchor. */
+  grounded?: GroundedAnchorEvidence;
 };
 export type ApprovedToolAnnotation = {
   id: string; anchorId: string; annotation: RecordedAnnotation;

@@ -13,7 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, type MutableRefObject, type Re
 import { Skeleton, Spinner } from "@/components/ui";
 import { ViewerFrame, type FrameInitialView } from "@/components/viewer/ViewerFrame";
 import type { OpenSlice } from "@/lib/viewerLoad";
-import type { CaseSeries, ViewerSource } from "@/lib/viewerSource";
+import { seriesForSource, type CaseSeries, type ViewerSource } from "@/lib/viewerSource";
 import type { FindingMeasurement, Marker } from "@/lib/types";
 import type { CornerstoneControls } from "@/components/CornerstoneViewer";
 import { ReplayOverlay, type ReplayOverlayHandle } from "@/components/ReplayOverlay";
@@ -49,6 +49,7 @@ export function StudentViewer({
   activeSeriesIndex = 0,
   onSeriesChange,
   openSlice = null,
+  modality,
   controls,
   overlay,
   onReady,
@@ -94,7 +95,11 @@ export function StudentViewer({
   /** Kept reachable while the stage is full screen (the microphone). */
   dock?: ReactNode;
 }) {
-  const rail = useMemo(() => series ?? [], [series]);
+  const rail = useMemo(() => {
+    const base = series && series.length > 0 ? series : seriesForSource(source);
+    if (!modality) return base;
+    return base.map((item) => (item.modality ? item : { ...item, modality }));
+  }, [series, source, modality]);
   const primaryUid = rail[Math.min(activeSeriesIndex, Math.max(0, rail.length - 1))]?.seriesInstanceUID;
   // Read once by the frame: where the primary pane opens.
   const openSliceRef = useRef(openSlice);
@@ -232,7 +237,6 @@ export function StudentViewer({
   }, [compareUid, controls]);
 
   const frameSource = useMemo(() => ({ kind: "cloud" as const, series: rail }), [rail]);
-  void source;
 
   return (
     <div className="dark-surface viewer-shell flex h-full w-full min-w-0 flex-col overflow-hidden bg-imaging text-primary">

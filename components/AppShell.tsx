@@ -18,7 +18,6 @@ import { cn } from "./ui/cn";
 import { Button, Skeleton, ToastProvider } from "./ui";
 import { SignOutButton } from "./auth/AuthButtons";
 import { BrandMark, Wordmark as BrandWordmark } from "@/components/brand/BrandMark";
-import { CookieNotice } from "@/components/marketing/CookieNotice";
 import { SiteFooter } from "@/components/marketing/SiteFooter";
 import type { MembershipRole, PlatformRole } from "@/lib/types";
 
@@ -403,9 +402,6 @@ export function AppShell({
           </main>
           {!hideChrome && <SiteFooter />}
         </div>
-        {/* The free viewer signs no one in and sets no cookie to view. */}
-        {/* /viewer is static and sets no cookie; /viewer/local is part of Learn, which does. */}
-        {!readingRoom && pathname !== "/viewer" && !pathname.startsWith("/studio") && !me?.email && <CookieNotice />}
       </div>
     </ToastProvider>
   );
