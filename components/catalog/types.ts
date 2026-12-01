@@ -1,9 +1,24 @@
 // Client-side types + fetch wrappers for the catalog (the public library).
 // The client talks only to /api/catalog — it never imports lib/cases (§3).
 
-import type { Author, Case, Course, Playlist, BodySystem, Difficulty } from "@/lib/types";
+import type { Author, Case, CaseStatus, Course, Playlist, BodySystem, Difficulty } from "@/lib/types";
 
-export type { Author, Case, Course, Playlist, BodySystem, Difficulty };
+export type { Author, Case, CaseStatus, Course, Playlist, BodySystem, Difficulty };
+
+/** Lightweight case summary returned by `/library` and `GET /api/catalog`. */
+export interface CatalogCaseSummary {
+  caseId: string;
+  title: string;
+  modality: string;
+  status?: CaseStatus;
+  system?: BodySystem;
+  difficulty?: Difficulty;
+  specialty?: string;
+  authorId?: string;
+  tags?: string[];
+  updatedAt?: string;
+  findingCount: number;
+}
 
 export interface CatalogFacets {
   systems: BodySystem[];
@@ -13,7 +28,7 @@ export interface CatalogFacets {
 }
 
 export interface CatalogResponse {
-  cases: Case[];
+  cases: CatalogCaseSummary[];
   facets: CatalogFacets;
   authors: Author[];
   courses: Course[];

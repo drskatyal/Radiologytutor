@@ -8,7 +8,7 @@ import { Badge, VerifiedBadge } from "@/components/ui";
 import { cn } from "@/components/ui/cn";
 import { FilmPlane } from "@/components/brand/FilmPlane";
 import { difficultyBadgeVariant, difficultyLabel } from "@/lib/taxonomy";
-import type { Author, BodySystem, Case, Difficulty } from "./types";
+import type { Author, BodySystem, Case, CatalogCaseSummary, Difficulty } from "./types";
 
 function modalityLabel(modality: string): string {
   const m = modality.toUpperCase();
@@ -122,10 +122,20 @@ export function CaseThumbnail({
 }
 
 export interface CaseCardProps {
-  data: Case;
+  data: CatalogCaseSummary | Case;
   author?: Author;
   index?: number;
   layout?: "row" | "card";
+}
+
+function getFindingCount(data: CatalogCaseSummary | Case): number {
+  if ("findingCount" in data && typeof data.findingCount === "number") return data.findingCount;
+  if ("findings" in data && Array.isArray(data.findings)) return data.findings.length;
+  return 0;
+}
+
+function getClinicalHistory(data: CatalogCaseSummary | Case): string | undefined {
+  return "clinicalHistory" in data ? data.clinicalHistory : undefined;
 }
 
 /**
@@ -133,6 +143,9 @@ export interface CaseCardProps {
  * hierarchy, clinical stem preview, and 1-click Open Case action.
  */
 export function CaseCard({ data, author, index, layout = "row" }: CaseCardProps) {
+  const findingCount = getFindingCount(data);
+  const clinicalHistory = getClinicalHistory(data);
+
   if (layout === "card") {
     return (
       <Link
@@ -154,10 +167,10 @@ export function CaseCard({ data, author, index, layout = "row" }: CaseCardProps)
                 {data.system}
               </span>
             )}
-            {data.findings.length > 0 && (
+            {findingCount > 0 && (
               <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-secondary">
                 <Layers className="h-3 w-3 text-muted" aria-hidden="true" />
-                {data.findings.length} finding{data.findings.length === 1 ? "" : "s"}
+                {findingCount} finding{findingCount === 1 ? "" : "s"}
               </span>
             )}
           </div>
@@ -171,9 +184,9 @@ export function CaseCard({ data, author, index, layout = "row" }: CaseCardProps)
             {data.title}
           </h3>
 
-          {data.clinicalHistory && (
+          {clinicalHistory && (
             <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-secondary">
-              {data.clinicalHistory}
+              {clinicalHistory}
             </p>
           )}
 
@@ -219,9 +232,9 @@ export function CaseCard({ data, author, index, layout = "row" }: CaseCardProps)
           </h3>
         </div>
 
-        {data.clinicalHistory && (
+        {clinicalHistory && (
           <p className="mt-1 line-clamp-1 text-xs leading-relaxed text-secondary">
-            {data.clinicalHistory}
+            {clinicalHistory}
           </p>
         )}
 
@@ -239,10 +252,10 @@ export function CaseCard({ data, author, index, layout = "row" }: CaseCardProps)
               {difficultyLabel(data.difficulty)}
             </Badge>
           )}
-          {data.findings.length > 0 && (
+          {findingCount > 0 && (
             <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-secondary">
               <Layers className="h-3 w-3 text-muted" aria-hidden="true" />
-              {data.findings.length} finding{data.findings.length === 1 ? "" : "s"}
+              {findingCount} finding{findingCount === 1 ? "" : "s"}
             </span>
           )}
           {author && (
@@ -293,7 +306,7 @@ export function CaseCardGrid({
   authorById = {},
   view = "grid",
 }: {
-  cases: Case[];
+  cases: (CatalogCaseSummary | Case)[];
   authorById?: Record<string, Author>;
   view?: "grid" | "list";
 }) {

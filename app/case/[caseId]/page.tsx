@@ -7,6 +7,7 @@ import { redirect, notFound } from "next/navigation";
 import { activeOrgId, getSession } from "@/lib/auth";
 import { canAccessOrgResource } from "@/lib/authRoles";
 import { getMarketplaceAuthor, getMarketplaceCase, groundedCase, listCaseShares } from "@/lib/cases";
+import { materializeLiveTeachingPack } from "@/lib/liveTeachingPack";
 import { firstTeacherSlice, seriesHintFromCase } from "@/lib/viewerLoad";
 import {
   BUNDLED_CASE,
@@ -133,8 +134,34 @@ export default async function CasePage({
     redirect(`/sign-in?next=${encodeURIComponent(`/case/${params.caseId}${qs ? `?${qs}` : ""}`)}`);
   }
 
-  const rawAuthorId = caseData.authorId;
-  caseData = await groundedCase(caseData);
+  const storedCase = caseData;
+  const rawAuthorId = storedCase.authorId;
+  const hasVersionedWorkflow = Boolean(
+    storedCase.findingVersions?.length ||
+    storedCase.findingApprovals?.length ||
+    storedCase.findings.some((f) => f.currentVersion != null || f.approvedVersion != null)
+  );
+  caseData = await groundedCase(storedCase);
+  if (
+    caseData.findings.length === 0 &&
+    storedCase.status === "published" &&
+    !hasVersionedWorkflow &&
+    storedCase.findings.length > 0
+  ) {
+    caseData = {
+      ...caseData,
+      primaryDiagnosis: caseData.primaryDiagnosis ?? storedCase.primaryDiagnosis,
+      differentials: caseData.differentials ?? storedCase.differentials,
+      findings: storedCase.findings,
+      liveTeachingPack: materializeLiveTeachingPack({
+        caseId: storedCase.caseId,
+        modality: storedCase.modality,
+        clinicalQuestion: storedCase.clinicalHistory,
+        findings: storedCase.findings,
+        studySeriesUIDs: (storedCase.studyRefs ?? []).flatMap((r) => r.seriesInstanceUIDs ?? []),
+      }),
+    };
+  }
   const resolvedAuthorId = caseData.authorId ?? rawAuthorId;
   if (resolvedAuthorId && !caseData.authorId) {
     caseData = { ...caseData, authorId: resolvedAuthorId };

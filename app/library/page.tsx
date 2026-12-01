@@ -3,7 +3,7 @@ import Link from "next/link";
 import {
   getMarketplaceCourse,
   listMarketplaceAuthors,
-  listCatalogCases,
+  listCatalogCaseSummaries,
   getCatalogFacets,
   listMarketplaceCourses,
   listMarketplacePlaylists,
@@ -85,7 +85,7 @@ export default async function LibraryPage() {
   let enrolledCourses: MyLearningCourse[] = [];
   try {
     const [cases, facets, authors, courses, playlists] = await Promise.all([
-      listCatalogCases(orgId, { status: "published" }),
+      listCatalogCaseSummaries(orgId, { status: "published" }),
       getCatalogFacets(orgId),
       listMarketplaceAuthors(orgId),
       listMarketplaceCourses(orgId, { status: "published" }),
@@ -114,9 +114,11 @@ export default async function LibraryPage() {
     catalogError = err instanceof Error ? err.message : "Something went wrong.";
   }
 
-  const prefetchCaseIds = canManage
-    ? rows.map((item) => item.caseId)
-    : (initial?.cases ?? []).map((item) => item.caseId);
+  const hasPrefetchCases =
+    (canManage ? rows.length : (initial?.cases.length ?? 0)) > 0;
+  const prefetchCaseIds = hasPrefetchCases
+    ? [canManage ? rows[0]!.caseId : initial!.cases[0]!.caseId]
+    : [];
 
   return (
     <>

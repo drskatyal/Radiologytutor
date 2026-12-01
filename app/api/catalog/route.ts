@@ -15,7 +15,7 @@ import { hasActiveExam } from "@/lib/exam/access";
 import { NextRequest, NextResponse } from "next/server";
 import { activeOrgId } from "@/lib/auth";
 import {
-  listCatalogCases,
+  listCatalogCaseSummaries,
   getCatalogFacets,
   listMarketplaceAuthors,
   listMarketplaceCourses,
@@ -56,7 +56,7 @@ export async function GET(req: NextRequest) {
   };
 
   const [cases, facets, authors, courses, playlists] = await Promise.all([
-    listCatalogCases(ORG, filter),
+    listCatalogCaseSummaries(ORG, filter),
     getCatalogFacets(ORG),
     listMarketplaceAuthors(ORG),
     listMarketplaceCourses(ORG, { status: "published" }),

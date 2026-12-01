@@ -142,6 +142,7 @@ const SEED_DIR = path.join(process.cwd(), "seed");
  * "not revoked") is applied in JS *after* narrowing with this.
  */
 type Filter<T> = Partial<Record<keyof T & string, unknown>>;
+type Projection = Record<string, 0 | 1>;
 
 interface Collection<T extends { id: string }> {
   all(): Promise<T[]>;
@@ -149,8 +150,9 @@ interface Collection<T extends { id: string }> {
    * Records matching every key in `filter`. This is the method that makes the
    * indexes in lib/mongo.ts reachable — `all()` + `Array.filter` cannot use an
    * index, so before this existed every list pulled the whole collection.
+   * Optional `projection` trims large nested fields server-side on MongoDB.
    */
-  find(filter: Filter<T>): Promise<T[]>;
+  find(filter: Filter<T>, projection?: Projection): Promise<T[]>;
   get(id: string): Promise<T | null>;
   put(record: T): Promise<T>;
   remove(id: string): Promise<boolean>;
@@ -351,7 +353,7 @@ class JsonCollection<T extends { id: string }> implements Collection<T> {
   }
 
   /** JSON has no index; narrow in memory so callers share one API. */
-  async find(filter: Filter<T>): Promise<T[]> {
+  async find(filter: Filter<T>, _projection?: Projection): Promise<T[]> {
     const records = await this.all();
     return records.filter((r) => matchesFilter(r, filter));
   }
@@ -497,14 +499,16 @@ class MongoCollection<T extends { id: string }> implements Collection<T> {
    * Server-side query — this is where the lib/mongo.ts indexes finally earn
    * their keep. Our string `id` is the `_id`, so a filter on `id` is rewritten.
    */
-  async find(filter: Filter<T>): Promise<T[]> {
+  async find(filter: Filter<T>, projection?: Projection): Promise<T[]> {
     const coll = await this.coll();
     const query: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(filter)) {
       if (value === undefined) continue;
       query[key === "id" ? "_id" : key] = value;
     }
-    const docs = await coll.find(query as never).toArray();
+    const docs = await coll
+      .find(query as never, projection ? { projection } : undefined)
+      .toArray();
     return docs.map((d) => this.fromDoc(d as MongoDoc<T>));
   }
 
@@ -1486,6 +1490,164 @@ export function isPublicMarketplacePlaylist(p: Playlist): boolean {
   return vis !== "org" && vis !== "private" && !isPlaceholderPlaylist(p);
 }
 
+export interface CatalogCaseSummary {
+  caseId: string;
+  title: string;
+  modality: string;
+  status?: CaseStatus;
+  system?: BodySystem;
+  difficulty?: Difficulty;
+  specialty?: string;
+  authorId?: string;
+  tags?: string[];
+  updatedAt?: string;
+  findingCount: number;
+}
+
+const CATALOG_SUMMARY_PROJECTION: Projection = {
+  _id: 1,
+  caseId: 1,
+  orgId: 1,
+  visibility: 1,
+  title: 1,
+  modality: 1,
+  status: 1,
+  system: 1,
+  difficulty: 1,
+  specialty: 1,
+  authorId: 1,
+  tags: 1,
+  updatedAt: 1,
+  "findings.id": 1,
+};
+
+const MARKETPLACE_AUTHOR_CASE_PROJECTION: Projection = {
+  _id: 1,
+  caseId: 1,
+  orgId: 1,
+  visibility: 1,
+  status: 1,
+  authorId: 1,
+};
+
+/**
+ * Strip a full Case / projected Mongo doc down to the tiny scalar summary
+ * needed by `/library` and `GET /api/catalog` (no findings, sopInstanceUIDs,
+ * studyRefs, rawReport, captureSessions, liveTeachingPack, clinicalHistory,
+ * or technique).
+ */
+export function toCatalogCaseSummary(
+  raw: Partial<CaseStored> & { id?: string; caseId?: string }
+): CatalogCaseSummary {
+  const caseId = raw.caseId ?? raw.id ?? "";
+  return {
+    caseId,
+    title: raw.title ?? caseId,
+    modality: raw.modality ?? "CT",
+    status: raw.status ?? "published",
+    ...(raw.system ? { system: raw.system } : {}),
+    ...(raw.difficulty ? { difficulty: raw.difficulty } : {}),
+    ...(raw.specialty ? { specialty: raw.specialty } : {}),
+    ...(raw.authorId ? { authorId: raw.authorId } : {}),
+    ...(raw.tags && raw.tags.length > 0 ? { tags: raw.tags } : {}),
+    ...(raw.updatedAt ? { updatedAt: raw.updatedAt } : {}),
+    findingCount: Array.isArray(raw.findings) ? raw.findings.length : 0,
+  };
+}
+
+function isPublicCatalogRaw(raw: Partial<CaseStored>): boolean {
+  const status = raw.status ?? "published";
+  const vis = visibilityOf(raw);
+  return (
+    status === "published" &&
+    vis !== "org" &&
+    vis !== "private" &&
+    !isPlaceholderCatalogCase(raw)
+  );
+}
+
+/**
+ * Lightweight catalog listing for `/library` and `GET /api/catalog`.
+ * Uses MongoDB server-side projection so thousands of cases return in <500 KB
+ * instead of tens of megabytes of findings/studyRefs/reports.
+ */
+export async function listCatalogCaseSummaries(
+  orgId: string,
+  filter: CatalogFilter = {}
+): Promise<CatalogCaseSummary[]> {
+  const baseFilter = {
+    system: filter.system,
+    difficulty: filter.difficulty,
+    authorId: filter.authorId,
+  };
+  let candidates: CaseStored[];
+  if (filter.status === "draft") {
+    candidates = await casesStore.find(
+      { orgId, status: "draft", ...baseFilter },
+      CATALOG_SUMMARY_PROJECTION
+    );
+  } else if (filter.status === "published") {
+    candidates = await casesStore.find(
+      { status: "published", ...baseFilter },
+      CATALOG_SUMMARY_PROJECTION
+    );
+  } else {
+    const [own, pub] = await Promise.all([
+      casesStore.find({ orgId, ...baseFilter }, CATALOG_SUMMARY_PROJECTION),
+      casesStore.find({ status: "published", ...baseFilter }, CATALOG_SUMMARY_PROJECTION),
+    ]);
+    const byId = new Map<string, CaseStored>();
+    for (const raw of own) byId.set(raw.caseId ?? raw.id, raw);
+    for (const raw of pub) {
+      const id = raw.caseId ?? raw.id;
+      if (!byId.has(id)) byId.set(id, raw);
+    }
+    candidates = [...byId.values()];
+  }
+
+  const q = filter.q?.trim().toLowerCase();
+
+  const matched = candidates
+    .filter((raw) => {
+      const recOrgId = raw.orgId ?? DEFAULT_ORG_ID;
+      const recStatus = raw.status ?? "published";
+      if (isPlaceholderCatalogCase(raw)) return false;
+      if (recOrgId !== orgId && !isPublicCatalogRaw(raw)) return false;
+      if (filter.status && recStatus !== filter.status) return false;
+      if (filter.system && raw.system !== filter.system) return false;
+      if (filter.difficulty && raw.difficulty !== filter.difficulty) return false;
+      if (filter.modality && raw.modality !== filter.modality) return false;
+      if (filter.specialty && raw.specialty !== filter.specialty) return false;
+      if (filter.authorId && raw.authorId !== filter.authorId) return false;
+      if (q) {
+        const haystack = [
+          raw.title ?? "",
+          raw.specialty ?? "",
+          raw.modality ?? "",
+          raw.system ?? "",
+          ...(raw.tags ?? []),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    })
+    .map(toCatalogCaseSummary);
+
+  const sort = filter.sort ?? "recent";
+  return matched.sort((a, b) => {
+    if (sort === "title") return a.title.localeCompare(b.title);
+    if (sort === "difficulty") {
+      const ra = a.difficulty ? DIFFICULTY_RANK[a.difficulty] : 99;
+      const rb = b.difficulty ? DIFFICULTY_RANK[b.difficulty] : 99;
+      if (ra !== rb) return ra - rb;
+      return a.title.localeCompare(b.title);
+    }
+    return (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
+  });
+}
+
 /**
  * List catalog cases visible to `orgId`: the org's own matching cases plus
  * published public marketplace cases from any verified/teacher org.
@@ -1592,14 +1754,15 @@ export interface CatalogFacets {
 }
 
 export async function getCatalogFacets(orgId: string): Promise<CatalogFacets> {
-  const all = (await casesStore.find({ status: "published" })).map(normalizeCase);
+  const all = await casesStore.find({ status: "published" }, CATALOG_SUMMARY_PROJECTION);
   const systems = new Set<BodySystem>();
   const difficulties = new Set<Difficulty>();
   const modalities = new Set<string>();
   const specialties = new Set<string>();
   for (const c of all) {
     if (isPlaceholderCatalogCase(c)) continue;
-    if (c.orgId !== orgId && !isPublicMarketplaceCase(c)) continue;
+    const recOrgId = c.orgId ?? DEFAULT_ORG_ID;
+    if (recOrgId !== orgId && !isPublicCatalogRaw(c)) continue;
     if (c.system) systems.add(c.system);
     if (c.difficulty) difficulties.add(c.difficulty);
     if (c.modality) modalities.add(c.modality);
@@ -1631,13 +1794,12 @@ export async function getAuthor(orgId: string, authorId: string): Promise<Author
 export async function listMarketplaceAuthors(orgId: string): Promise<Author[]> {
   const [allAuthors, pubCases, pubCourses] = await Promise.all([
     authorsStore.all(),
-    casesStore.find({ status: "published" }),
+    casesStore.find({ status: "published" }, MARKETPLACE_AUTHOR_CASE_PROJECTION),
     coursesStore.find({ status: "published" }),
   ]);
   const activeAuthorIds = new Set<string>();
   for (const raw of pubCases) {
-    const c = normalizeCase(raw);
-    if (isPublicMarketplaceCase(c) && c.authorId) activeAuthorIds.add(c.authorId);
+    if (isPublicCatalogRaw(raw) && raw.authorId) activeAuthorIds.add(raw.authorId);
   }
   for (const course of pubCourses) {
     if (isPublicMarketplaceCourse(course) && course.authorId) {
@@ -1890,7 +2052,7 @@ export async function getPlaylist(orgId: string, playlistId: string): Promise<Pl
 export async function listMarketplacePlaylists(orgId: string): Promise<Playlist[]> {
   const [allPlaylists, publicCases] = await Promise.all([
     playlistsStore.all(),
-    listCatalogCases(orgId, { status: "published" }),
+    listCatalogCaseSummaries(orgId, { status: "published" }),
   ]);
   const visibleCaseIds = new Set(publicCases.map((c) => c.caseId));
   return allPlaylists

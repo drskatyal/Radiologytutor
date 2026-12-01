@@ -52,7 +52,18 @@ export async function POST(req: NextRequest) {
       if (!report) return NextResponse.json({ error: "Report required" }, { status: 400 });
       return NextResponse.json({ mode: "exam", ...await submitExamAnswer(orgId, user.id, attempt.id, { kind: "report", text: report }, body.close === true) });
     }
-    const rubric = buildReportRubric(data.findings);
+    const hasVersionedWorkflow = Boolean(
+      stored?.findingVersions?.length ||
+      stored?.findingApprovals?.length ||
+      stored?.findings.some((f) => f.currentVersion != null || f.approvedVersion != null)
+    );
+    const rubricFindings =
+      data.findings.length > 0
+        ? data.findings
+        : stored && stored.status === "published" && !hasVersionedWorkflow
+          ? stored.findings
+          : data.findings;
+    const rubric = buildReportRubric(rubricFindings);
     if (!report) {
       const empty = localReportGrade("", rubric);
       return NextResponse.json({
