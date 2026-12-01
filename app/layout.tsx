@@ -11,14 +11,12 @@ export const dynamic = "force-dynamic";
 const sans = Manrope({
   subsets: ["latin"],
   display: "swap",
-  weight: ["400", "500", "600", "700"],
   variable: "--font-sans",
 });
 
 const serif = Lora({
   subsets: ["latin"],
   display: "swap",
-  weight: ["400", "500", "600", "700"],
   style: ["normal", "italic"],
   variable: "--font-serif",
 });
@@ -26,14 +24,12 @@ const serif = Lora({
 const mono = JetBrains_Mono({
   subsets: ["latin"],
   display: "swap",
-  weight: ["400", "500", "600"],
   variable: "--font-mono",
 });
 
 const hand = Shantell_Sans({
   subsets: ["latin"],
   display: "swap",
-  weight: ["500", "700"],
   variable: "--font-hand",
 });
 
