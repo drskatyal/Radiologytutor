@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Crosshair } from 'lucide-react';
+import { Clock, Crosshair } from 'lucide-react';
 import { ViewerFrame } from '@/components/viewer/ViewerFrame';
 import { Button, Field, Textarea, Badge, MicButton, Modal, Tabs } from '@/components/ui';
 import { useRecorder, type Recording } from '@/components/useRecorder';
@@ -42,6 +42,8 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
   const [mic, setMic] = useState<'idle' | 'recording' | 'processing'>('idle'), [reveal, setReveal] = useState<Reveal | null>(null);
   const [frame, setFrame] = useState<SketchFrame | null>(null);
   const [exitOpen, setExitOpen] = useState(false);
+  const [timerPresetSec, setTimerPresetSec] = useState<0 | 300 | 600>(0);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const recorder = useRecorder(), controls = useRef<CornerstoneControls | null>(null), host = useRef<HTMLDivElement>(null), unsubFrame = useRef<(() => void) | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null), audioUrl = useRef<string | null>(null), voiceAbort = useRef<AbortController | null>(null), generation = useRef(0);
   const base = `/api/exam/sessions/${encodeURIComponent(attemptId)}`, active = receipt?.status === 'active';
@@ -90,6 +92,14 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
   useEffect(() => bindHoldKeys(window, document, { press: repeat => { if (!repeat) startMic(); }, release: reason => { hold.current?.release(reason); if (reason && !['release', 'maximum'].includes(reason)) stopVoice(); } }, () => !callbacks.current.active || callbacks.current.mode !== 'voice'), [startMic, stopVoice]);
   useEffect(() => () => { hold.current?.release('cancel'); stopVoice(); }, [stopVoice]);
   const closed = receipt?.status === 'closed';
+  useEffect(() => {
+    if (closed) return;
+    const id = window.setInterval(() => setElapsedSec(s => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [closed]);
+  const displaySec = timerPresetSec > 0 ? Math.max(0, timerPresetSec - elapsedSec) : elapsedSec;
+  const timerWarn = timerPresetSec > 0 && displaySec <= 60;
+  const timerLabel = `${String(Math.floor(displaySec / 60)).padStart(2, '0')}:${String(displaySec % 60).padStart(2, '0')}`;
   async function jumpToPoint(pt: ExamPoint) {
     const c = controls.current;
     if (!c) return;
@@ -159,6 +169,25 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
         {caseData.modality && <Badge variant="neutral">{caseData.modality}</Badge>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
+        {!closed && (
+          <div className="inline-flex items-center gap-1 rounded-lg border border-subtle bg-elevated px-2 py-1">
+            <Clock className={`h-3.5 w-3.5 ${timerWarn ? 'text-danger' : 'text-muted'}`} aria-hidden="true" />
+            <span className={`font-mono text-xs font-semibold tabular-nums ${timerWarn ? 'text-danger' : 'text-primary'}`}>
+              {timerLabel}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setElapsedSec(0);
+                setTimerPresetSec(p => (p === 0 ? 300 : p === 300 ? 600 : 0));
+              }}
+              className="ml-1 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-secondary transition-colors hover:bg-overlay hover:text-primary"
+              title="Toggle exam timer mode: Elapsed, 5m FRCR Rapid, or 10m Board"
+            >
+              {timerPresetSec === 0 ? 'Free' : timerPresetSec === 300 ? '5m FRCR' : '10m Board'}
+            </button>
+          </div>
+        )}
         {receipt && !closed && <Badge variant="accent" className="tabular-nums">Try #{(receipt.round ?? 0) + 1}</Badge>}
         <Badge variant={closed ? 'success' : 'neutral'}>{closed ? 'Completed' : 'In progress'}</Badge>
         {!closed && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setExitOpen(true)}>Exit exam</Button>}

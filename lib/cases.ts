@@ -2754,6 +2754,51 @@ export async function getAssessment(assessmentId: string): Promise<Assessment | 
   return assessmentsStore.get(assessmentId);
 }
 
+export async function upsertAssessment(
+  orgId: string,
+  assessment: Omit<Assessment, "orgId">
+): Promise<Assessment> {
+  const full: Assessment = { ...assessment, orgId };
+  await assessmentsStore.put(full);
+  return full;
+}
+
+export async function listPublicAssessments(orgId: string): Promise<
+  Array<{
+    id: string;
+    orgId: string;
+    courseId: string;
+    title: string;
+    description?: string;
+    passingScore: number;
+    cmeEligible: false;
+    questions: ReturnType<typeof toPublicQuestions>;
+  }>
+> {
+  const all = await assessmentsStore.all();
+  const visible = new Map<string, Assessment>();
+  for (const a of all) {
+    if (a.orgId === orgId) {
+      visible.set(a.id, a);
+      continue;
+    }
+    const course = await getMarketplaceCourse(orgId, a.courseId);
+    if (course && course.status === "published") {
+      visible.set(a.id, a);
+    }
+  }
+  return Array.from(visible.values()).map((a) => ({
+    id: a.id,
+    orgId: a.orgId,
+    courseId: a.courseId,
+    title: a.title,
+    description: a.description,
+    passingScore: a.passingScore,
+    cmeEligible: a.cmeEligible,
+    questions: toPublicQuestions(a.questions),
+  }));
+}
+
 export async function getAssessmentForCourse(
   orgId: string,
   courseId: string

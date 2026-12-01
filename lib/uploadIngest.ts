@@ -10,6 +10,7 @@ import AdmZip from "adm-zip";
 import { createStudy, getStudyByUID, updateStudy, upsertDeidReport } from "./cases";
 import { createHash } from "node:crypto";
 import { DeidFailError, type DeidReport } from "./deid";
+import { filterDiagnosticDicom } from "./dicomClinicalFilter";
 import { scheduleSeriesBundle } from "./dicomCdn/jobs";
 import { looksLikeDicomUid, readDicomUids } from "./healthcareDicom";
 import { imagingStudySummary, orthancIngestInstance, orthancSeriesMeta } from "./orthanc";
@@ -83,6 +84,12 @@ function classify(name: string, bytes: ArrayBuffer): { skip?: string } {
   if (base.startsWith(".")) return { skip: "hidden file" };
   if (NON_DICOM_EXT.test(base)) return { skip: "not a DICOM file" };
   if (!looksLikeDicom(bytes)) return { skip: "not a DICOM file" };
+  // Drop scanned requisitions, handwritten sheets, dose reports, color captures,
+  // Secondary Capture (OT/SC/DOC), SR/PR/PDF, and BurnedInAnnotation=YES files.
+  const clinical = filterDiagnosticDicom(new Uint8Array(bytes));
+  if (!clinical.keep && clinical.reason && clinical.reason !== "unparseable DICOM") {
+    return { skip: clinical.reason };
+  }
   return {};
 }
 

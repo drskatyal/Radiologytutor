@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, XCircle } from "lucide-react";
-import { Badge, Button, useToast } from "@/components/ui";
+import { CheckCircle2, Clock, XCircle } from "lucide-react";
+import { Badge, Button, Textarea, useToast } from "@/components/ui";
 import { LocateStage } from "./LocateStage";
 import type { Attempt } from "@/lib/types";
 import type { LearnerAnswer } from "@/lib/assessmentGrade";
@@ -43,6 +43,20 @@ export function CourseAssessment({
   const [bestAttempt, setBestAttempt] = useState(initialBestAttempt ?? null);
   const [submitting, setSubmitting] = useState(false);
   const [lastResult, setLastResult] = useState<Attempt | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    if (!isEnrolled || lastResult) return;
+    const id = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [isEnrolled, lastResult]);
+
+  const setReportText = useCallback((questionId: string, text: string) => {
+    setAnswers((prev) => ({
+      ...prev,
+      [questionId]: { questionId, text },
+    }));
+  }, []);
 
   const questions = assessment.questions;
   const current = questions[step];
@@ -115,11 +129,16 @@ export function CourseAssessment({
         ? answered?.selectedIndex !== undefined
         : current.kind === "click_finding"
           ? answered?.x_pct !== undefined
-          : false;
+          : current.kind === "report"
+            ? Boolean(answered?.text?.trim())
+            : false;
     if (!hasAnswer) {
       toast({
         title: "Answer required",
-        description: "Select an option or click the image before continuing.",
+        description:
+          current.kind === "report"
+            ? "Enter a concise radiology impression before continuing."
+            : "Select an option or click the image before continuing.",
         variant: "warning",
       });
       return;
@@ -267,17 +286,39 @@ export function CourseAssessment({
                   onLocate={(x, y) => setLocate(current.id, x, y)}
                 />
               )}
+
+              {current.kind === "report" && (
+                <div className="space-y-2">
+                  <Textarea
+                    rows={4}
+                    value={answers[current.id]?.text ?? ""}
+                    onChange={(e) => setReportText(current.id, e.target.value)}
+                    placeholder="Type a concise, structured radiology impression (primary diagnosis and key findings)…"
+                    aria-label="Radiology impression response"
+                  />
+                  <p className="text-xs text-muted">
+                    Graded automatically against key diagnostic terminology with negation awareness.
+                  </p>
+                </div>
+              )}
             </>
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-            <Button
-              variant="ghost"
-              disabled={step === 0 || submitting}
-              onClick={() => setStep((s) => Math.max(0, s - 1))}
-            >
-              Back
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="ghost"
+                disabled={step === 0 || submitting}
+                onClick={() => setStep((s) => Math.max(0, s - 1))}
+              >
+                Back
+              </Button>
+              <span className="inline-flex items-center gap-1 font-mono text-xs text-muted tabular-nums">
+                <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                {String(Math.floor(elapsedSec / 60)).padStart(2, "0")}:
+                {String(elapsedSec % 60).padStart(2, "0")}
+              </span>
+            </div>
             <Button onClick={nextOrSubmit} loading={submitting}>
               {isLast ? "Submit assessment" : "Next"}
             </Button>

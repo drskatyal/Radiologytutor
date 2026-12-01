@@ -271,7 +271,14 @@ function rewriteStream(
     }
 
     if (isPrivate(tag)) {
-      off = el.length === UNDEF ? encapsulatedEnd(src, el.valueOff, limit) : bounded(el.valueOff, el.length, limit, tag);
+      if (el.length === UNDEF) {
+        const isSeq = el.vr === "SQ" || (el.valueOff + 8 <= limit && tagHex(src, el.valueOff) === "FFFEE000");
+        off = isSeq
+          ? consumeSequence(src, el.valueOff, limit, ctx, true).endOffset
+          : encapsulatedEnd(src, el.valueOff, limit);
+      } else {
+        off = bounded(el.valueOff, el.length, limit, tag);
+      }
       continue;
     }
 
@@ -284,7 +291,14 @@ function rewriteStream(
     if (TEACHING_STRIP_TAGS.has(tag)) {
       if (el.length === UNDEF || el.length > 0) ctx.removed.push(tag);
       parts.push(blankElement(tag, el.vr, ctx.explicit));
-      off = el.length === UNDEF ? encapsulatedEnd(src, el.valueOff, limit) : bounded(el.valueOff, el.length, limit, tag);
+      if (el.length === UNDEF) {
+        const isSeq = el.vr === "SQ" || (el.valueOff + 8 <= limit && tagHex(src, el.valueOff) === "FFFEE000");
+        off = isSeq
+          ? consumeSequence(src, el.valueOff, limit, ctx, true).endOffset
+          : encapsulatedEnd(src, el.valueOff, limit);
+      } else {
+        off = bounded(el.valueOff, el.length, limit, tag);
+      }
       continue;
     }
 

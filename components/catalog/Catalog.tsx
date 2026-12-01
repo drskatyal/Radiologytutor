@@ -197,6 +197,75 @@ export function Catalog({
 
   return (
     <div className="flex flex-col gap-8">
+      {/* Quick navigation strip: Modality & Difficulty pills + Practice & Normal Anatomy links */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-subtle bg-surface px-4 py-3 shadow-sm">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { value: undefined, label: "All" },
+              { value: "CT", label: "CT" },
+              { value: "MR", label: "MRI" },
+              { value: "CR", label: "X-Ray" },
+            ] as const
+          ).map((m) => (
+            <button
+              key={m.label}
+              type="button"
+              onClick={() => setFilter("modality", m.value)}
+              className={cn(
+                "rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors",
+                query.modality === m.value
+                  ? "border-accent bg-accent text-accent-foreground"
+                  : "border-subtle bg-elevated text-secondary hover:border-strong hover:text-primary"
+              )}
+            >
+              {m.label}
+            </button>
+          ))}
+          <span className="mx-1 hidden h-4 w-px bg-subtle sm:inline-block" aria-hidden="true" />
+          {(
+            [
+              { value: "beginner", label: "Beginner" },
+              { value: "intermediate", label: "Intermediate" },
+              { value: "advanced", label: "Advanced" },
+            ] as const
+          ).map((d) => (
+            <button
+              key={d.value}
+              type="button"
+              onClick={() =>
+                setFilter("difficulty", query.difficulty === d.value ? undefined : d.value)
+              }
+              className={cn(
+                "rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors",
+                query.difficulty === d.value
+                  ? "border-accent bg-accent-muted text-accent"
+                  : "border-subtle bg-surface text-secondary hover:border-strong hover:text-primary"
+              )}
+            >
+              {d.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/practice"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-accent/30 bg-accent-muted/40 px-3 py-1.5 text-xs font-semibold text-accent transition-colors hover:bg-accent-muted"
+          >
+            Practice Tests &amp; Exams →
+          </Link>
+          <a
+            href="https://anatomy.flowrad.ai"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-subtle bg-elevated px-3 py-1.5 text-xs font-semibold text-secondary transition-colors hover:border-strong hover:text-primary"
+          >
+            Normal Anatomy Atlas ↗
+          </a>
+        </div>
+      </div>
+
       {showRails && (
         <>
           {data.courses.length > 0 && (

@@ -7,15 +7,16 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { GraduationCap, House, LayoutGrid, Plus, UserRound } from "lucide-react";
+import { GraduationCap, HardDrive, House, LayoutGrid, Plus, UserRound } from "lucide-react";
 import { PageHeader } from "@/components/AppShell";
 import { Button, Tabs } from "@/components/ui";
 
-export type StudioTab = "overview" | "cases" | "courses" | "profile";
+export type StudioTab = "overview" | "cases" | "import" | "courses" | "profile";
 
 const TABS: { value: StudioTab; label: string; href: string; icon: React.ReactNode }[] = [
   { value: "overview", label: "Home", href: "/studio", icon: <House className="h-4 w-4" aria-hidden="true" /> },
   { value: "cases", label: "My cases", href: "/studio/cases", icon: <LayoutGrid className="h-4 w-4" aria-hidden="true" /> },
+  { value: "import", label: "Import from Drive", href: "/studio/import", icon: <HardDrive className="h-4 w-4" aria-hidden="true" /> },
   {
     value: "courses",
     label: "Courses & playlists",

@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { usePathname } from "next/navigation";
 import {
   Broadcast,
+  ClipboardText,
   GraduationCap,
   House,
   PenNib,
@@ -63,6 +64,7 @@ function navGroups(showDeveloper: boolean, me: MeUser | null): NavGroup[] {
       items: [
         { href: "/", label: "Home", icon: House },
         { href: "/library", label: "Library", icon: SquaresFour },
+        { href: "/practice", label: "Practice", icon: ClipboardText },
         { href: "/learning", label: "My learning", icon: GraduationCap },
       ],
     },
