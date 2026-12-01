@@ -3,14 +3,19 @@
 // scripts/sync-local-store-to-mongo.ts
 //
 // Syncs all GCP-verified de-identified Patients, Studies, DeidReports, and
-// Cases (with full de-identified radiology reports for Report & Pin) from
-// `.local-data/app-store/` into MongoDB Atlas (`MONGODB_URI`, `MONGODB_DB`)
-// using the exact `_id: record.id` schema expected by `lib/cases.ts`, then
-// rebuilds Courses, Modality Playlists, and Graded Practice Tests in MongoDB.
-//
-// Only cases present in `.local-data/gcp-upload-checkpoint.json` (`completed`)
-// are synced by default so every production case is guaranteed to have its
-// DICOM instances live in GCP Cloud Healthcare (`radlearn-dicom`).
+// Cases from `.local-data/app-store/` into MongoDB Atlas (`MONGODB_URI`,
+// `MONGODB_DB`) using the exact `_id: record.id` schema expected by
+// `lib/cases.ts`:
+//   1. Filters strictly to studies present in `.local-data/gcp-upload-checkpoint.json`
+//      (`completed`) so 100% of live cases stream real pixels from GCP Cloud
+//      Healthcare (`radlearn-dicom`).
+//   2. Auto-annotates every case from its de-identified radiology report
+//      (`buildReportAutoAnnotations`: clinical CT WW/WL presets, zoom, slice,
+//      anatomical region hint, compiled `TeachingGuide` + `RecordedTrack` so
+//      the AI Tutor & Guided Tour drive Cornerstone3D live) while NEVER
+//      overwriting manually authored radiologist pins.
+//   3. Publishes all GCP-verified cases (`status: "published"`, `authorId: "auth_demo"`)
+//      and rebuilds all Courses, Modality Playlists, and Graded Practice Tests.
 //
 // Usage:
 //   MONGODB_URI="mongodb+srv://..." MONGODB_DB="radlearn" npx tsx scripts/sync-local-store-to-mongo.ts
@@ -20,6 +25,14 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { MongoClient } from "mongodb";
 import { organizeCurriculumAndPracticeTests } from "../lib/onepacsIngest";
+import { buildReportAutoAnnotations, hasManualAnnotations } from "../lib/reportAutoAnnotate";
+import { parseRadiologyReport } from "../lib/reportParser";
+import type { Case, Finding } from "../lib/types";
+import {
+  compileCodexFindings,
+  type CodexCheckpointEntry,
+  type CodexCheckpointFile,
+} from "./codex-annotate-cases";
 
 const DATA_DIR = resolve(
   process.env.LOCAL_APP_STORE ?? join(process.cwd(), ".local-data", "app-store")
@@ -27,9 +40,20 @@ const DATA_DIR = resolve(
 const CHECKPOINT_PATH = resolve(
   process.env.GCP_CHECKPOINT_PATH ?? join(process.cwd(), ".local-data", "gcp-upload-checkpoint.json")
 );
+const CODEX_CHECKPOINT_PATH = resolve(
+  process.env.CODEX_CHECKPOINT_PATH ?? join(process.cwd(), ".local-data", "codex-annotations-checkpoint.json")
+);
 const MONGODB_URI = process.env.MONGODB_URI?.trim();
 const MONGODB_DB = process.env.MONGODB_DB?.trim() || "radlearn";
 const INCLUDE_ALL_LOCAL = process.argv.includes("--all");
+const KEEP_DRAFT = process.argv.includes("--keep-draft");
+
+interface CheckpointEntry {
+  caseId?: string;
+  studyInstanceUID?: string;
+  seriesInstanceUIDs?: string[];
+  uploadedSlices?: number;
+}
 
 function loadJsonDir(dir: string): Array<Record<string, unknown>> {
   if (!existsSync(dir)) return [];
@@ -84,35 +108,227 @@ async function main() {
     process.exit(1);
   }
 
-  let gcpCaseIds: Set<string> | null = null;
+  const checkpointByCaseId = new Map<string, CheckpointEntry>();
   let gcpStudyUids: Set<string> | null = null;
   if (!INCLUDE_ALL_LOCAL && existsSync(CHECKPOINT_PATH)) {
     const cp = JSON.parse(readFileSync(CHECKPOINT_PATH, "utf8")) as {
-      completed?: Record<string, { caseId?: string; studyInstanceUID?: string }>;
+      completed?: Record<string, CheckpointEntry>;
     };
     const completed = Object.values(cp.completed ?? {});
-    gcpCaseIds = new Set(completed.map((c) => c.caseId).filter((x): x is string => Boolean(x)));
+    for (const entry of completed) {
+      if (entry.caseId) checkpointByCaseId.set(entry.caseId, entry);
+    }
     gcpStudyUids = new Set(
       completed.map((c) => c.studyInstanceUID).filter((x): x is string => Boolean(x))
     );
     console.log(
-      `Filtering to ${gcpCaseIds.size} GCP-verified cases from ${CHECKPOINT_PATH}`
+      `Filtering to ${checkpointByCaseId.size} GCP-verified cases from ${CHECKPOINT_PATH}`
     );
   }
 
-  const allCases = loadJsonDir(DATA_DIR).filter((c) => {
+  const codexByCaseId = new Map<string, CodexCheckpointEntry>();
+  if (existsSync(CODEX_CHECKPOINT_PATH)) {
+    try {
+      const codexCp = JSON.parse(
+        readFileSync(CODEX_CHECKPOINT_PATH, "utf8")
+      ) as Partial<CodexCheckpointFile>;
+      for (const entry of Object.values(codexCp.completed ?? {})) {
+        if (entry?.caseId && Array.isArray(entry.findings) && entry.findings.length > 0) {
+          codexByCaseId.set(entry.caseId, entry);
+        }
+      }
+      console.log(
+        `Loaded ${codexByCaseId.size} Codex-enriched annotations from ${CODEX_CHECKPOINT_PATH}`
+      );
+    } catch (err) {
+      console.warn(
+        `Warning: could not parse ${CODEX_CHECKPOINT_PATH}, falling back to deterministic auto-annotator:`,
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  }
+
+  const client = new MongoClient(MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
+  await client.connect();
+  const db = client.db(MONGODB_DB);
+
+  // Check existing production cases so we NEVER overwrite manually authored pins
+  const existingDocs = await db
+    .collection("cases")
+    .find({ _id: { $regex: /^op-/ } as never })
+    .toArray();
+  const existingById = new Map<
+    string,
+    Partial<Case> & { id?: string; publishedAt?: string }
+  >();
+  for (const doc of existingDocs) {
+    const id = String(doc._id ?? "");
+    if (id) {
+      existingById.set(
+        id,
+        { ...doc, id } as unknown as Partial<Case> & { id?: string; publishedAt?: string }
+      );
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  let totalFindings = 0;
+  let codexEnrichedCases = 0;
+  let codexFindingsCount = 0;
+  let preservedManual = 0;
+
+  const rawCases = loadJsonDir(DATA_DIR).filter((c) => {
     const id = String(c.id ?? "");
     if (!id.startsWith("op-")) return false;
-    if (gcpCaseIds && !gcpCaseIds.has(id)) return false;
+    if (checkpointByCaseId.size > 0 && !checkpointByCaseId.has(id)) return false;
     return true;
+  });
+
+  const enrichedCases: Array<Record<string, unknown>> = rawCases.map((raw) => {
+    const id = String(raw.id ?? "");
+    const cp = checkpointByCaseId.get(id);
+    const existing = existingById.get(id);
+    const codexEntry = codexByCaseId.get(id);
+
+    const studyUID = cp?.studyInstanceUID || (raw.studyRefs as Array<{ studyInstanceUID?: string }> | undefined)?.[0]?.studyInstanceUID;
+    const seriesUID = cp?.seriesInstanceUIDs?.[0] || (raw.studyRefs as Array<{ seriesInstanceUID?: string }> | undefined)?.[0]?.seriesInstanceUID;
+
+    const existingRefs = Array.isArray(raw.studyRefs)
+      ? (raw.studyRefs as Array<Record<string, unknown>>)
+      : [];
+    const studyRefs =
+      existingRefs.length > 0
+        ? existingRefs.map((ref, idx) =>
+            idx === 0
+              ? {
+                  ...ref,
+                  ...(studyUID ? { studyInstanceUID: studyUID } : {}),
+                  ...(seriesUID ? { seriesInstanceUID: seriesUID } : {}),
+                }
+              : ref
+          )
+        : studyUID
+          ? [{ studyInstanceUID: studyUID, seriesInstanceUID: seriesUID, role: "current" }]
+          : [];
+
+    let findings = raw.findings;
+    let clinicalHistory = raw.clinicalHistory;
+    let technique = raw.technique;
+    let primaryDiagnosis = raw.primaryDiagnosis;
+    let differentials = raw.differentials;
+    let discussion = raw.discussion;
+    let caseContextNote = raw.caseContextNote;
+
+    if (existing && hasManualAnnotations(existing)) {
+      findings = existing.findings;
+      preservedManual += 1;
+    } else if (codexEntry) {
+      // Prefer Codex-enriched attending annotations; re-compile if rawFindings are present
+      // so studyUID/seriesUID/sliceCount stay 100% aligned with the latest GCP checkpoint.
+      const slices = Math.max(1, cp?.uploadedSlices ?? codexEntry.uploadedSlices ?? 1);
+      const codexFindings: Finding[] =
+        Array.isArray(codexEntry.rawFindings) && codexEntry.rawFindings.length > 0
+          ? compileCodexFindings(
+              {
+                id,
+                modality: String(raw.modality ?? "CT"),
+                system: typeof raw.system === "string" ? (raw.system as Case["system"]) : undefined,
+                primaryDiagnosis:
+                  typeof raw.primaryDiagnosis === "string" ? raw.primaryDiagnosis : undefined,
+                studyRefs: studyRefs as unknown as Case["studyRefs"],
+              },
+              {
+                summary: codexEntry.summary,
+                differentials: codexEntry.differentials,
+                pitfalls: codexEntry.pitfalls,
+                findings: codexEntry.rawFindings,
+              },
+              {
+                studyInstanceUID: studyUID,
+                seriesInstanceUID: seriesUID,
+                uploadedSlices: slices,
+              }
+            )
+          : codexEntry.findings;
+
+      const parsedMeta = parseRadiologyReport(String(raw.rawReport ?? ""));
+      findings = codexFindings;
+      clinicalHistory = clinicalHistory || parsedMeta.clinicalHistory;
+      technique = technique || parsedMeta.technique;
+      primaryDiagnosis = primaryDiagnosis || parsedMeta.primaryDiagnosis;
+
+      if (Array.isArray(codexEntry.differentials) && codexEntry.differentials.length > 0) {
+        differentials = codexEntry.differentials;
+      }
+      if (codexEntry.summary) {
+        caseContextNote = codexEntry.summary;
+        const pitfallsBlock =
+          Array.isArray(codexEntry.pitfalls) && codexEntry.pitfalls.length > 0
+            ? `\n\nClinical & Board Pitfalls:\n${codexEntry.pitfalls.map((p) => `- ${p}`).join("\n")}`
+            : "";
+        discussion = `${codexEntry.summary}${pitfallsBlock}`;
+      }
+
+      codexEnrichedCases += 1;
+      codexFindingsCount += codexFindings.length;
+      totalFindings += codexFindings.length;
+    } else {
+      const auto = buildReportAutoAnnotations(
+        {
+          id,
+          modality: String(raw.modality ?? "CT"),
+          system: typeof raw.system === "string" ? (raw.system as Case["system"]) : undefined,
+          primaryDiagnosis: typeof raw.primaryDiagnosis === "string" ? raw.primaryDiagnosis : undefined,
+          rawReport: typeof raw.rawReport === "string" ? raw.rawReport : undefined,
+          clinicalHistory: typeof raw.clinicalHistory === "string" ? raw.clinicalHistory : undefined,
+          technique: typeof raw.technique === "string" ? raw.technique : undefined,
+          studyRefs: studyRefs as Array<{
+            studyInstanceUID?: string;
+            seriesInstanceUID?: string;
+            seriesInstanceUIDs?: string[];
+            role?: string;
+          }>,
+        },
+        {
+          studyInstanceUID: studyUID,
+          seriesInstanceUID: seriesUID,
+          sliceCount: cp?.uploadedSlices ?? 1,
+          maxFindings: 7,
+        }
+      );
+      findings = auto.findings;
+      clinicalHistory = auto.clinicalHistory ?? clinicalHistory;
+      technique = auto.technique ?? technique;
+      primaryDiagnosis = auto.primaryDiagnosis ?? primaryDiagnosis;
+      totalFindings += auto.findings.length;
+    }
+
+    return {
+      ...raw,
+      orgId: String(raw.orgId ?? "org_demo"),
+      authorId: String(raw.authorId ?? "auth_demo"),
+      status: KEEP_DRAFT ? String(raw.status ?? "draft") : "published",
+      publishedAt: raw.publishedAt ?? existing?.publishedAt ?? nowIso,
+      updatedAt: nowIso,
+      studyRefs,
+      findings,
+      ...(clinicalHistory ? { clinicalHistory } : {}),
+      ...(technique ? { technique } : {}),
+      ...(primaryDiagnosis ? { primaryDiagnosis } : {}),
+      ...(differentials ? { differentials } : {}),
+      ...(discussion ? { discussion } : {}),
+      ...(caseContextNote ? { caseContextNote } : {}),
+    };
   });
 
   const linkedStudyIds = new Set<string>();
   const linkedStudyUids = new Set<string>();
-  for (const c of allCases) {
+  for (const c of enrichedCases) {
     if (typeof c.studyId === "string" && c.studyId) linkedStudyIds.add(c.studyId);
-    if (typeof c.studyInstanceUID === "string" && c.studyInstanceUID) {
-      linkedStudyUids.add(c.studyInstanceUID);
+    const refs = c.studyRefs as Array<{ studyId?: string; studyInstanceUID?: string }> | undefined;
+    for (const ref of refs ?? []) {
+      if (ref.studyId) linkedStudyIds.add(ref.studyId);
+      if (ref.studyInstanceUID) linkedStudyUids.add(ref.studyInstanceUID);
     }
   }
 
@@ -143,25 +359,24 @@ async function main() {
     );
   });
 
-  const client = new MongoClient(MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
-  await client.connect();
-
-  console.log(`Syncing GCP-verified records to MongoDB (${MONGODB_DB})...`);
+  console.log(`Syncing GCP-verified published & auto-annotated records to MongoDB (${MONGODB_DB})...`);
   const nPatients = await upsertBatch(client, "patients", allPatients);
   const nStudies = await upsertBatch(client, "studies", allStudies);
   const nReports = await upsertBatch(client, "deidReports", allReports);
-  const nCases = await upsertBatch(client, "cases", allCases);
+  const nCases = await upsertBatch(client, "cases", enrichedCases);
 
-  console.log(`  patients    : ${nPatients}`);
-  console.log(`  studies     : ${nStudies}`);
-  console.log(`  deidReports : ${nReports}`);
-  console.log(`  cases       : ${nCases}`);
+  console.log(`  patients        : ${nPatients}`);
+  console.log(`  studies         : ${nStudies}`);
+  console.log(`  deidReports     : ${nReports}`);
+  console.log(
+    `  cases published : ${nCases} (${codexEnrichedCases} Codex-enriched [${codexFindingsCount} findings], ${totalFindings} total auto-annotated findings, ${preservedManual} manual preserved)`
+  );
 
   await client.close();
 
   console.log(`Rebuilding Courses, Playlists, and Graded Practice Tests in MongoDB (${MONGODB_DB})...`);
   const summary = await organizeCurriculumAndPracticeTests("org_demo");
-  console.log(`  organized   :`, summary);
+  console.log(`  organized       :`, summary);
   console.log(`DONE syncing GCP-verified teaching bank -> MongoDB (${MONGODB_DB})`);
   process.exit(0);
 }

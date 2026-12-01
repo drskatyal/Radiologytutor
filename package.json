@@ -19,6 +19,7 @@
     "drive:index": "python scripts/index-onepacs-drive.py",
     "drive:ingest": "tsx scripts/ingest-onepacs-cases.ts",
     "gcp:upload": "tsx scripts/bulk-upload-gcp.ts",
+    "codex:annotate": "tsx scripts/codex-annotate-cases.ts",
     "seed:lidc-teach": "tsx scripts/seed-lidc-teach.ts",
     "dicom-cdn:backfill": "tsx scripts/dicom-cdn-backfill.ts",
     "admin:grant": "tsx scripts/grant-platform-admin.ts"

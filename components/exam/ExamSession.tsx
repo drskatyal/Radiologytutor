@@ -161,7 +161,7 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
     setExitOpen(false);
     router.push('/library');
   };
-  return <div className="flex h-dvh flex-col bg-canvas" data-testid="exam-session" data-attempt-id={attemptId}>
+  return <div className="dark-surface flex h-dvh flex-col bg-canvas text-primary" data-testid="exam-session" data-attempt-id={attemptId}>
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-subtle bg-surface px-4 py-2.5">
       <div className="flex min-w-0 items-center gap-2">
         <Link href="/library" className="inline-flex h-8 shrink-0 items-center rounded-lg px-2 text-sm font-medium text-secondary hover:bg-overlay hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60">Library</Link>
@@ -196,7 +196,7 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
     </header>
     <div className="grid min-h-0 flex-1 grid-rows-[minmax(16rem,1fr)_minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_24rem] lg:grid-rows-1">
     {/* Reading mode sizes the canvas to its grid cell; page mode uses a square image that can overflow it. */}
-    <div ref={host} className="relative min-h-0 min-w-0 overflow-hidden"><ViewerFrame tone="reading" source={source} initial={examInitialView} teaching={teaching} /></div>
+    <div ref={host} className="viewer-shell relative min-h-0 min-w-0 overflow-hidden bg-imaging"><ViewerFrame tone="reading" source={source} initial={examInitialView} teaching={teaching} /></div>
     <section className="min-h-0 min-w-0 overflow-y-auto border-t border-subtle bg-surface p-4 lg:border-l lg:border-t-0" aria-label="Examination response">
       <div className="mx-auto flex max-w-4xl flex-col gap-3">
         {error && <p role="alert" className="text-sm text-danger">{error} <Button size="sm" variant="ghost" onClick={() => void load()}>Reload attempt</Button></p>}
@@ -208,7 +208,7 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
         ) : <>
           <div className="rounded-xl border border-subtle bg-elevated/60 p-3.5">
             <p role="status" className="text-sm font-semibold text-primary">Attempt completed. Score: {receipt?.score?.score ?? 0}%.</p>
-            <progress value={receipt?.score?.score ?? 0} max={100} aria-label="Examination score" className="mt-2 h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-elevated [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent" />
+            <progress value={receipt?.score?.score ?? 0} max={100} aria-label="Examination score" className="mt-2 h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-overlay [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent" />
             <p className="mt-2 text-sm text-secondary">{receipt?.score?.assisted ? 'Assisted answer' : 'Unassisted answer'} · {receipt?.hintCount ?? 0} hints · {receipt?.retryCount ?? 0} retries</p>
             <ul className="mt-2 flex flex-col gap-1 text-sm text-secondary">{receipt?.score?.evidence.map(e => <li key={e.item}>Finding {e.item}: {e.correct ? 'Matched' : 'Not matched'}{e.assisted ? ' (assisted)' : ''}</li>)}</ul>
           </div>
@@ -216,7 +216,7 @@ export function ExamSession({ caseData, attemptId }: { caseData: LearnerSafeCase
           {reveal && <div aria-label="Reference answers">{reveal.items.map(item => <article key={item.item} className="border-t border-subtle py-3"><div className="flex items-start justify-between gap-2"><h2 className="font-medium text-primary">{item.label}</h2>{item.point && <Button size="sm" variant="ghost" leadingIcon={<Crosshair className="h-3.5 w-3.5" aria-hidden="true" />} onClick={() => void jumpToPoint(item.point!)}>Show on scan</Button>}</div><p className="mt-1 text-sm text-secondary">{item.description}</p>{item.phrases.length > 0 && <><p className="mt-2 text-[11px] font-semibold uppercase tracking-wide text-muted">Reference phrases</p><ul className="mt-1 list-disc pl-4 text-sm text-secondary">{item.phrases.map((phrase, i) => <li key={i}>{phrase}</li>)}</ul></>}{item.teachingPoints.length > 0 && <ul className="mt-2 list-disc pl-4 text-xs text-muted">{item.teachingPoints.map((tp, i) => <li key={i}>{tp}</li>)}</ul>}{item.point && <p className="mt-1.5 text-sm text-muted">Reference frame {item.point.frame}; pixel ({item.point.imagePoint.x}, {item.point.imagePoint.y})</p>}</article>)}</div>}
         </> : <>
           <p className="text-sm text-secondary">{caseData.stem}</p>
-          {!receipt ? <p role="status">Loading attempt…</p> : <>
+          {!receipt ? <p role="status" className="text-sm text-secondary">Loading attempt…</p> : <>
             <div className="flex flex-wrap items-center gap-2"><Tabs items={[{ value: 'report', label: 'Report' }, { value: 'point', label: 'Point' }, { value: 'voice', label: 'Voice' }]} value={mode} onValueChange={value => { hold.current?.release('cancel'); stopVoice(); setMic('idle'); setMode(value); }} /><Button size="sm" variant="ghost" disabled={busy || mic !== 'idle'} onClick={() => void operate('hint')}>Neutral hint</Button><Button size="sm" variant="ghost" disabled={busy || mic !== 'idle'} onClick={() => void playPrompt()}>Hear prompt</Button></div>
             {mode === 'point' ? <><p className="text-sm text-secondary">Click a point on the displayed image, or centre it and use the keyboard button.</p><Button variant="secondary" size="sm" disabled={busy} onClick={() => { try { setPoint(captureExamPoint(controls.current, .5, .5)); setNotice('Centre point selected.'); } catch (e) { setError((e as Error).message); } }}>Select image centre</Button>{point && <p data-testid="exam-point" className="text-sm text-muted">Selected frame {point.frame}, pixel ({point.imagePoint.x.toFixed(1)}, {point.imagePoint.y.toFixed(1)})</p>}</> : <>
               {mode === 'voice' && <><label className="flex min-h-8 items-center gap-2 text-sm text-secondary"><input type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)} />My recording contains no patient identifiers.</label><MicButton holdToTalk state={mic} onStart={startMic} onStop={() => hold.current?.release()} onCancel={() => hold.current?.release('cancel')} disabled={!recorder.supported || busy} /><p className="text-xs text-muted">Hold Space to record; release to transcribe. Escape discards the recording.</p></>}

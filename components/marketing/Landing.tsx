@@ -2,9 +2,18 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import {
+  ArrowRight,
+  CheckCircle2,
+  ClipboardCheck,
+  ExternalLink,
+  GraduationCap,
+  Layers,
+  Sparkles,
+} from "lucide-react";
 import { LandingDemoEntry } from "@/components/auth/AuthButtons";
 import { TeachMotif } from "@/components/brand/TeachMotif";
-import { Button } from "@/components/ui";
+import { Badge, Button } from "@/components/ui";
 import { cn } from "@/components/ui/cn";
 import { LANDING_FAQ } from "./faq";
 import { TEACH_BEATS, TeachStage } from "./TeachStage";
@@ -54,131 +63,139 @@ function Reveal({ children, className }: { children: React.ReactNode; className?
   );
 }
 
-const TAGLINE = ["Your", "reading,", "replayed", "on", "the", "study."];
-
-function TaglineReveal() {
-  const ref = useRef<HTMLHeadingElement>(null);
-  const countRef = useRef(0);
-  const [count, setCount] = useState(0);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const words = Array.from(el.querySelectorAll<HTMLElement>("[data-word]"));
-    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    let frame = 0;
-    let timer = 0;
-    let stopped = false;
-
-    const pump = () => {
-      frame = 0;
-      if (stopped) return;
-      const line = window.innerHeight * 0.8;
-      let target = 0;
-      for (const word of words) {
-        if (word.getBoundingClientRect().top < line) target += 1;
-      }
-      if (reduce && target > 0) {
-        countRef.current = words.length;
-        setCount(words.length);
-        return;
-      }
-      if (countRef.current < target) {
-        countRef.current += 1;
-        setCount(countRef.current);
-        timer = window.setTimeout(() => {
-          timer = 0;
-          if (!stopped) frame = window.requestAnimationFrame(pump);
-        }, 70);
-      }
-    };
-
-    const onScroll = () => {
-      if (frame || timer) return;
-      frame = window.requestAnimationFrame(pump);
-    };
-
-    onScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
-      stopped = true;
-      window.removeEventListener("scroll", onScroll);
-      if (frame) window.cancelAnimationFrame(frame);
-      if (timer) window.clearTimeout(timer);
-    };
-  }, []);
-
-  return (
-    <h2
-      ref={ref}
-      className="max-w-[680px] text-4xl font-semibold tracking-tight text-balance sm:text-5xl md:text-6xl"
-    >
-      {TAGLINE.map((word, index) => (
-        <span key={`${word}-${index}`}>
-          <span
-            data-word
-            className={cn(
-              "transition-colors duration-500",
-              EASE,
-              index < count ? "text-primary" : "text-primary/35"
-            )}
-          >
-            {word}
-          </span>
-          {index === 1 ? <br /> : index < TAGLINE.length - 1 ? " " : null}
-        </span>
-      ))}
-    </h2>
-  );
-}
-
-const BENEFITS = [
+const HERO_HIGHLIGHTS = [
   {
-    title: "One recording, every registrar",
-    body: "Scroll, window, and point once. The tutor repeats that path for the next registrar on the same study.",
+    code: "01",
+    label: "Hundreds of real full-volume scans",
+    detail:
+      "Scroll complete CT, MRI, and X-Ray studies with full windowing, zoom, and multi-series navigation — never cropped key images.",
   },
   {
-    title: "Questions stay on the slice",
-    body: "They ask in the middle of a case. The answer comes back on the open finding, and their place in the teach is kept.",
+    code: "02",
+    label: "Guided attending walkthroughs",
+    detail:
+      "Follow structured clinical search patterns, key differentials, and concise reporting pearls directly on the scan.",
   },
   {
-    title: "You publish when the teach is ready",
-    body: "A study stays with you until you publish it. Nothing reaches the library before you say so.",
+    code: "03",
+    label: "FRCR, ABR & call-ready exam practice",
+    detail:
+      "Read cases blind against a countdown timer, commit to your impression, and review attending feedback immediately.",
+  },
+] as const;
+
+const CASE_COLLECTIONS = [
+  {
+    title: "Chest & Thoracic",
+    modalities: "CT · X-Ray",
+    summary: "Pulmonary nodules, PE, interstitial lung disease, pneumothorax, and mediastinal lesions.",
+    href: "/library?system=Chest",
   },
   {
-    title: "Priors sit beside the current study",
-    body: "A case can hold more than one study, so a follow up is read against the scan that came before it.",
+    title: "Neuroradiology",
+    modalities: "CT · MRI",
+    summary: "Acute stroke, intracranial hemorrhage, tumors, demyelination, and white-matter patterns.",
+    href: "/library?system=Neuro",
   },
-];
+  {
+    title: "Abdomen & Pelvis",
+    modalities: "CT · MRI",
+    summary: "Acute abdomen, hepatobiliary lesions, bowel obstruction, pancreatic and renal pathology.",
+    href: "/library?system=Abdominal",
+  },
+  {
+    title: "MSK & Spine",
+    modalities: "MRI · CT · X-Ray",
+    summary: "Trauma and occult fractures, meniscal and ligament tears, disc disease, and bone lesions.",
+    href: "/library?system=MSK",
+  },
+  {
+    title: "Vascular & Cardiac",
+    modalities: "CT · CTA · MRA",
+    summary: "Aortic dissection, aneurysms, thromboembolism, and congenital vascular anomalies.",
+    href: "/library?system=Vascular",
+  },
+  {
+    title: "Head & Neck",
+    modalities: "CT · MRI",
+    summary: "Deep neck space infections, sinus pathology, skull base lesions, and salivary masses.",
+    href: "/library?system=Head+%26+Neck",
+  },
+  {
+    title: "Lines, Tubes & ICU",
+    modalities: "X-Ray · CT",
+    summary: "Endotracheal tubes, central venous lines, feeding tubes, drains, and critical malpositions.",
+    href: "/library?q=line",
+  },
+  {
+    title: "Anatomical Variants",
+    modalities: "CT · MRI · X-Ray",
+    summary: "Normal developmental variants and classic look-alikes so you avoid over-calling on call.",
+    href: "/library?q=variant",
+  },
+  {
+    title: "Rare & Board Viva Cases",
+    modalities: "Advanced",
+    summary: "High-yield exam classics, subtle secondary signs, and fellowship-level diagnostic challenges.",
+    href: "/library?difficulty=advanced",
+  },
+] as const;
+
+const CLINICAL_OUTCOMES = [
+  {
+    title: "Read like a real hospital workstation",
+    body: "Stop memorizing static textbook screenshots. Scroll every slice, switch between lung, bone, brain, and soft-tissue windows, and train your eye to catch subtle findings where they actually live.",
+  },
+  {
+    title: "Ask questions mid-case without losing your place",
+    body: "Unsure about a lesion margin, staging detail, or differential diagnosis? Ask by voice or text while reviewing a study and get a focused clinical explanation tied to the slice in front of you.",
+  },
+  {
+    title: "Build speed and accuracy under exam pressure",
+    body: "Switch to timed Blind Exam mode to read the clinical stem, inspect the scan independently, submit your impression, and immediately compare against the attending's structured review.",
+  },
+  {
+    title: "Compare priors alongside current studies",
+    body: "Practice real longitudinal decision-making — evaluate interval growth, post-treatment response, and subtle progression by reviewing follow-up imaging next to the prior scan.",
+  },
+] as const;
 
 function ReplayFrames() {
   return (
     <ol className="mt-8 grid gap-4 sm:grid-cols-3">
-      {TEACH_BEATS.map((frame) => (
+      {TEACH_BEATS.map((frame, index) => (
         <li
           key={frame.id}
           className={cn(
-            "rounded-2xl border bg-surface p-2 transition-[border-color,box-shadow] duration-200 ease-draw",
-            frame.id === "nodule" ? "border-accent ring-1 ring-accent/25 shadow-md" : "border-subtle shadow-sm"
+            "rounded-2xl border bg-surface p-2.5 transition-[border-color,box-shadow] duration-200 ease-draw",
+            frame.id === "nodule"
+              ? "border-accent/60 ring-1 ring-accent/20 shadow-md"
+              : "border-subtle shadow-sm"
           )}
         >
-          <div className="relative aspect-[4/3] overflow-hidden rounded-lg bg-imaging">
+          <div className="relative aspect-[4/3] overflow-hidden rounded-xl bg-imaging">
             <img
               src={frame.src}
-              alt=""
+              alt={`${frame.label} view on chest CT`}
               width={1280}
               height={720}
               loading="lazy"
               draggable={false}
               className={cn("absolute inset-0 h-full w-full object-cover", frame.imageClass)}
             />
-            <span className="absolute bottom-2.5 left-2.5 rounded-md bg-black/75 px-2.5 py-1 text-xs font-semibold text-white ring-1 ring-white/15 backdrop-blur-sm">
-              {frame.label}
+            <span className="absolute bottom-2.5 left-2.5 rounded-md bg-black/80 px-2.5 py-1 text-xs font-semibold text-white ring-1 ring-white/15 backdrop-blur-sm">
+              0{index + 1} · {frame.label}
             </span>
           </div>
-          <div className="px-2 py-2.5">
-            <p className="text-xs font-semibold tabular-nums text-primary">Slice {frame.slice}</p>
-            {frame.line && <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-muted">{frame.line}</p>}
+          <div className="px-2 py-3">
+            <p className="text-xs font-semibold tabular-nums text-primary">
+              Slice {frame.slice} · {frame.windowLabel}
+            </p>
+            {frame.line && (
+              <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-secondary">
+                {frame.line}
+              </p>
+            )}
           </div>
         </li>
       ))}
@@ -186,54 +203,62 @@ function ReplayFrames() {
   );
 }
 
-const STEPS = [
-  {
-    title: "Upload a study",
-    body: "Bring in a DICOM study you are allowed to teach from.",
-  },
-  {
-    title: "Record your first teach",
-    body: "Scroll the way you read. Set the window. Point at the finding. Speak the teaching point.",
-  },
-  {
-    title: "Hand it to a registrar",
-    body: "They replay the path, ask the tutor, and stay on the images you recorded.",
-  },
-];
-
-function TeachEntry({ demoEntry, teachHref }: { demoEntry: boolean; teachHref: string }) {
-  if (demoEntry) return <LandingDemoEntry />;
+function HeroActions({ demoEntry, teachHref }: { demoEntry: boolean; teachHref: string }) {
   return (
-    <div className="flex flex-wrap items-center gap-3">
-      <Link href={teachHref}>
-        <Button size="lg">Start teaching</Button>
-      </Link>
-      <Link href="/library">
-        <Button size="lg" variant="secondary">
-          Explore library
-        </Button>
-      </Link>
+    <div className="flex flex-col items-start gap-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <Link href="/library">
+          <Button
+            size="lg"
+            trailingIcon={<ArrowRight className="h-4 w-4" aria-hidden="true" />}
+          >
+            Explore Case Library
+          </Button>
+        </Link>
+        <Link href="/practice">
+          <Button
+            size="lg"
+            variant="secondary"
+            leadingIcon={<ClipboardCheck className="h-4 w-4" aria-hidden="true" />}
+          >
+            Practice &amp; Exams
+          </Button>
+        </Link>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm font-semibold">
+        <a
+          href="https://anatomy.flowrad.ai"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1.5 text-secondary transition-colors duration-150 ease-draw hover:text-accent"
+        >
+          Normal Anatomy Atlas
+          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+        </a>
+        <span className="text-border-strong" aria-hidden="true">
+          ·
+        </span>
+        <Link
+          href={teachHref}
+          className="inline-flex items-center gap-1.5 text-secondary transition-colors duration-150 ease-draw hover:text-accent"
+        >
+          Start Teaching
+          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+        </Link>
+      </div>
+
+      {demoEntry && (
+        <div className="mt-1 border-t border-subtle pt-4">
+          <p className="mb-2 text-xs font-medium text-muted">
+            Want to try a guided session immediately?
+          </p>
+          <LandingDemoEntry />
+        </div>
+      )}
     </div>
   );
 }
-
-const WORKFLOW_PILLARS = [
-  {
-    code: "01",
-    label: "Report-first pinning",
-    detail: "Paste a report, click finding cards, pin 1+ spots directly on the DICOM.",
-  },
-  {
-    code: "02",
-    label: "Exact viewport capture",
-    detail: "Every pin saves series, slice, WW/WL, zoom, pan, and hanging layout.",
-  },
-  {
-    code: "03",
-    label: "Grounded AI attending",
-    detail: "Tutor drives the scan strictly from your verified pins and voice pearls.",
-  },
-];
 
 export function Landing({
   teachHref,
@@ -245,50 +270,59 @@ export function Landing({
 }) {
   return (
     <div className="relative">
+      {/* 1. Hero Section */}
       <section className="clinical-grid relative border-b border-subtle">
         <div className="mx-auto grid max-w-7xl items-center gap-12 px-4 py-14 sm:px-8 md:grid-cols-12 md:py-20">
-          <div className="md:col-span-6 lg:col-span-6">
-            <div className="inline-flex items-center gap-2 rounded-full border border-subtle bg-surface px-3 py-1 text-xs font-semibold text-secondary shadow-sm">
+          <div className="md:col-span-6">
+            <div className="inline-flex items-center gap-2 rounded-full border border-subtle bg-surface px-3.5 py-1.5 text-xs font-semibold text-secondary shadow-sm">
               <span className="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />
-              Radiology teaching, on the study
+              Real-case radiology training &amp; board prep
             </div>
+
             <h1 className="mt-5 max-w-[640px] pb-1 text-4xl font-semibold leading-[1.06] tracking-[-0.03em] text-primary text-balance sm:text-5xl lg:text-[3.5rem]">
-              <span className="block">Teach a case once.</span>
+              <span className="block">Read real scans.</span>
               <span className="block">
-                The tutor replays it{" "}
+                Build lasting diagnostic{" "}
                 <span className="font-serif font-normal italic tracking-[-0.01em] text-accent">
-                  on the study.
+                  confidence.
                 </span>
               </span>
             </h1>
+
             <p className="mt-5 max-w-[54ch] text-base leading-relaxed text-secondary text-pretty sm:text-lg">
-              Pin findings straight from your radiology report onto the DICOM you already read.
-              Every click captures window, zoom, and layout so registrars train with an AI attending
-              that never hallucinates anatomy.
+              Elevate your daily reporting and board preparation with hundreds of full-volume CT,
+              MRI, and X-Ray cases. Scroll every slice like a hospital workstation, follow guided
+              attending walkthroughs, and test your speed under timed FRCR and ABR exam conditions.
             </p>
+
             <div className="mt-7">
-              <TeachEntry demoEntry={demoEntry} teachHref={teachHref} />
+              <HeroActions demoEntry={demoEntry} teachHref={teachHref} />
             </div>
-            <p className="mt-4 text-xs font-medium text-muted">
-              Built for consultant radiologists, fellowship directors, and registrars at the workstation.
+
+            <p className="mt-5 text-xs font-medium text-muted">
+              Built for radiology residents, registrars, fellows, and practicing radiologists.
             </p>
           </div>
-          <div className="md:col-span-6 lg:col-span-6">
+
+          <div className="md:col-span-6">
             <TeachStage />
           </div>
         </div>
 
-        {/* Crisp clinical capability strip anchored to the hero bottom edge */}
-        <div className="border-t border-subtle bg-surface/80 backdrop-blur-sm">
+        {/* Bottom capability strip anchored to the hero */}
+        <div className="border-t border-subtle bg-surface/90 backdrop-blur-sm">
           <div className="mx-auto grid max-w-7xl divide-y divide-subtle px-4 sm:px-8 md:grid-cols-3 md:divide-x md:divide-y-0">
-            {WORKFLOW_PILLARS.map((pillar) => (
-              <div key={pillar.code} className="flex items-start gap-3 py-4 md:px-6 md:first:pl-0 md:last:pr-0">
+            {HERO_HIGHLIGHTS.map((item) => (
+              <div
+                key={item.code}
+                className="flex items-start gap-3.5 py-5 md:px-6 md:first:pl-0 md:last:pr-0"
+              >
                 <span className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-accent">
-                  {pillar.code}
+                  {item.code}
                 </span>
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-primary">{pillar.label}</p>
-                  <p className="mt-0.5 text-xs leading-relaxed text-muted">{pillar.detail}</p>
+                  <p className="text-sm font-semibold text-primary">{item.label}</p>
+                  <p className="mt-1 text-xs leading-relaxed text-secondary">{item.detail}</p>
                 </div>
               </div>
             ))}
@@ -296,34 +330,321 @@ export function Landing({
         </div>
       </section>
 
+      {/* 2. Case Depth & Subspecialty Variety */}
       <section className="relative mx-auto max-w-7xl px-4 py-16 sm:px-8 md:py-24">
         <Reveal>
-          <div className="grid gap-8 md:grid-cols-12">
-            <h2 className="max-w-[680px] text-3xl font-semibold tracking-tight text-balance md:col-span-5">
-              The teach ends when the list does.
-            </h2>
-            <p className="max-w-[65ch] text-base text-secondary text-pretty md:col-span-6 md:col-start-7">
-              Sitting beside a registrar works until the next study is waiting. A slide deck keeps
-              the words and loses the scroll, the window, and the slice. RadLearn keeps the teach
-              on the study.
-            </p>
+          <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
+            <div className="max-w-2xl">
+              <p className="text-xs font-semibold uppercase tracking-wider text-accent">
+                Case Library
+              </p>
+              <h2 className="mt-2 text-3xl font-semibold tracking-tight text-primary text-balance sm:text-4xl">
+                Real cases across every subspecialty, modality, and training level.
+              </h2>
+              <p className="mt-3 text-base leading-relaxed text-secondary text-pretty">
+                Practice across routine on-call emergencies, subtle anatomical variants, critical
+                lines and tubes, and high-yield board viva cases — all organized for fast daily
+                study.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Link href="/library?modality=CT">
+                <Badge variant="neutral" className="cursor-pointer px-3 py-1.5 text-xs hover:border-strong">
+                  CT Scans
+                </Badge>
+              </Link>
+              <Link href="/library?modality=MR">
+                <Badge variant="neutral" className="cursor-pointer px-3 py-1.5 text-xs hover:border-strong">
+                  MRI Studies
+                </Badge>
+              </Link>
+              <Link href="/library?modality=CR">
+                <Badge variant="neutral" className="cursor-pointer px-3 py-1.5 text-xs hover:border-strong">
+                  X-Ray &amp; Radiographs
+                </Badge>
+              </Link>
+            </div>
+          </div>
+
+          <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {CASE_COLLECTIONS.map((col) => (
+              <Link
+                key={col.title}
+                href={col.href}
+                className="group flex flex-col justify-between rounded-2xl border border-subtle bg-surface p-5 shadow-sm transition-[border-color,box-shadow,transform] duration-150 ease-draw hover:-translate-y-0.5 hover:border-accent/50 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-base font-semibold tracking-tight text-primary transition-colors group-hover:text-accent">
+                      {col.title}
+                    </h3>
+                    <span className="shrink-0 rounded-md bg-overlay px-2 py-0.5 font-mono text-[11px] font-medium text-secondary">
+                      {col.modalities}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-sm leading-relaxed text-secondary">{col.summary}</p>
+                </div>
+                <span className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-accent">
+                  Browse cases
+                  <ArrowRight
+                    className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5"
+                    aria-hidden="true"
+                  />
+                </span>
+              </Link>
+            ))}
+          </div>
+
+          <div className="mt-8 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-subtle bg-surface px-6 py-4 shadow-sm">
+            <div className="flex items-center gap-3">
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent/10 text-accent">
+                <Layers className="h-4 w-4" aria-hidden="true" />
+              </span>
+              <p className="text-sm text-secondary">
+                <span className="font-semibold text-primary">Filter by difficulty</span> — move
+                smoothly from foundational search patterns to fellowship-level board cases.
+              </p>
+            </div>
+            <Link href="/library">
+              <Button
+                variant="secondary"
+                size="sm"
+                trailingIcon={<ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />}
+              >
+                Explore full library
+              </Button>
+            </Link>
           </div>
         </Reveal>
       </section>
 
+      {/* 3. How It Elevates Daily Clinical Work & Exam Prep */}
+      <section className="relative border-y border-subtle bg-surface">
+        <div className="mx-auto max-w-7xl px-4 py-16 sm:px-8 md:py-24">
+          <Reveal>
+            <div className="grid gap-6 md:grid-cols-12 md:items-end">
+              <div className="md:col-span-6">
+                <p className="text-xs font-semibold uppercase tracking-wider text-accent">
+                  Elevate your reading
+                </p>
+                <h2 className="mt-2 text-3xl font-semibold tracking-tight text-primary text-balance sm:text-4xl">
+                  Faster pattern recognition on call. Calmer judgment on exams.
+                </h2>
+              </div>
+              <p className="text-base leading-relaxed text-secondary text-pretty md:col-span-6">
+                Real reporting skill comes from reading volume with immediate, expert feedback.
+                RadLearn bridges the gap between passive lectures and the busy reading room.
+              </p>
+            </div>
+
+            <ul className="mt-12 grid gap-8 md:grid-cols-2 md:gap-x-12 md:gap-y-10">
+              {CLINICAL_OUTCOMES.map((item, index) => (
+                <li
+                  key={item.title}
+                  className="flex flex-col gap-3 rounded-2xl border border-subtle bg-canvas/60 p-6"
+                >
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent/10 text-accent">
+                    <TeachMotif kind={MOTIFS[index] ?? "stack"} />
+                  </span>
+                  <h3 className="text-xl font-semibold tracking-tight text-primary text-balance">
+                    {item.title}
+                  </h3>
+                  <p className="text-sm leading-relaxed text-secondary text-pretty sm:text-base">
+                    {item.body}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </Reveal>
+        </div>
+      </section>
+
+      {/* 4. Paired Normal Anatomy Atlas Showcase (High-Contrast Dark Reading-Room Band) */}
       <section className="relative mx-auto max-w-7xl px-4 py-16 sm:px-8 md:py-20">
         <Reveal>
-          <ul className="grid gap-10 md:grid-cols-2 md:gap-x-12 md:gap-y-12">
-            {BENEFITS.map((benefit, index) => (
-              <li key={benefit.title} className="flex flex-col gap-3 border-t border-subtle pt-6">
-                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent/10 text-accent">
-                  <TeachMotif kind={MOTIFS[index] ?? "stack"} />
+          <div className="dark-surface relative overflow-hidden rounded-3xl border border-white/15 bg-[#0B0C0E] p-8 text-white shadow-lg sm:p-12">
+            <div className="grid items-center gap-8 lg:grid-cols-12">
+              <div className="lg:col-span-8">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-blue-300">
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  FlowRad Normal Anatomy Atlas
                 </span>
-                <h3 className="max-w-[680px] text-xl font-semibold tracking-tight text-balance">
-                  {benefit.title}
+                <h2 className="mt-4 text-2xl font-semibold tracking-tight text-white text-balance sm:text-3xl">
+                  Compare pathology with normal anatomy in one click.
+                </h2>
+                <p className="mt-3 max-w-[62ch] text-sm leading-relaxed text-white/80 text-pretty sm:text-base">
+                  Unsure whether a finding is early disease or a normal anatomical variant? Every
+                  case on RadLearn pairs seamlessly with the FlowRad Normal Anatomy Atlas —
+                  complete normal CT, MRI, CTA, MRA, and X-Ray reference scans with interactive
+                  structure labels.
+                </p>
+              </div>
+              <div className="flex flex-col items-start gap-3 lg:col-span-4 lg:items-end">
+                <a
+                  href="https://anatomy.flowrad.ai"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <Button
+                    size="lg"
+                    trailingIcon={<ExternalLink className="h-4 w-4" aria-hidden="true" />}
+                  >
+                    Normal Anatomy Atlas
+                  </Button>
+                </a>
+                <p className="text-xs text-white/65">
+                  Opens in a separate tab at anatomy.flowrad.ai
+                </p>
+              </div>
+            </div>
+          </div>
+        </Reveal>
+      </section>
+
+      {/* 5. Inside a Guided Case Walkthrough */}
+      <section className="relative mx-auto max-w-7xl px-4 py-12 sm:px-8 md:py-20">
+        <Reveal>
+          <div className="grid gap-8 md:grid-cols-12">
+            <div className="md:col-span-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-accent">
+                Inside a guided read
+              </p>
+              <h2 className="mt-2 text-3xl font-semibold tracking-tight text-primary text-balance">
+                Orientation, primary finding, and secondary check — step by step.
+              </h2>
+              <p className="mt-4 text-sm leading-relaxed text-secondary text-pretty sm:text-base">
+                Every guided walkthrough follows the exact discipline of an attending radiologist:
+                establish landmarks on lung windows, inspect the primary nodule closely, then switch
+                to soft-tissue windows to check the mediastinum before signing off.
+              </p>
+              <div className="mt-6">
+                <Link href="/practice">
+                  <Button
+                    variant="secondary"
+                    trailingIcon={<ArrowRight className="h-4 w-4" aria-hidden="true" />}
+                  >
+                    Try Practice &amp; Exams
+                  </Button>
+                </Link>
+              </div>
+            </div>
+            <div className="md:col-span-8">
+              <ReplayFrames />
+            </div>
+          </div>
+        </Reveal>
+      </section>
+
+      {/* 6. Two Clear Paths: Trainees/Radiologists vs. Consultants/Faculty */}
+      <section className="relative border-y border-subtle bg-surface">
+        <div className="mx-auto max-w-7xl px-4 py-16 sm:px-8 md:py-24">
+          <Reveal>
+            <div className="max-w-2xl">
+              <p className="text-xs font-semibold uppercase tracking-wider text-accent">
+                Built for the whole department
+              </p>
+              <h2 className="mt-2 text-3xl font-semibold tracking-tight text-primary text-balance">
+                Whether you are preparing for boards or teaching the next rotation.
+              </h2>
+            </div>
+
+            <div className="mt-10 grid gap-6 md:grid-cols-2">
+              <div className="flex flex-col justify-between rounded-2xl border border-subtle bg-canvas/60 p-7 shadow-sm">
+                <div>
+                  <div className="inline-flex items-center gap-2 rounded-lg bg-accent/10 px-2.5 py-1 text-xs font-semibold text-accent">
+                    <GraduationCap className="h-3.5 w-3.5" aria-hidden="true" />
+                    For Residents, Registrars &amp; Radiologists
+                  </div>
+                  <h3 className="mt-4 text-2xl font-semibold tracking-tight text-primary">
+                    Sharpen clinical judgment at your own pace
+                  </h3>
+                  <ul className="mt-5 space-y-3 text-sm text-secondary">
+                    <li className="flex items-start gap-2.5">
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
+                      <span>Browse hundreds of CT, MRI, and X-Ray cases by body system and difficulty.</span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
+                      <span>Practice under timed blind exam conditions for FRCR, ABR, and call shifts.</span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
+                      <span>Cross-check normal structures anytime with the FlowRad Normal Anatomy Atlas.</span>
+                    </li>
+                  </ul>
+                </div>
+                <div className="mt-7 flex flex-wrap gap-3">
+                  <Link href="/library">
+                    <Button trailingIcon={<ArrowRight className="h-4 w-4" aria-hidden="true" />}>
+                      Explore Case Library
+                    </Button>
+                  </Link>
+                  <Link href="/practice">
+                    <Button variant="secondary">Practice &amp; Exams</Button>
+                  </Link>
+                </div>
+              </div>
+
+              <div className="flex flex-col justify-between rounded-2xl border border-subtle bg-canvas/60 p-7 shadow-sm">
+                <div>
+                  <div className="inline-flex items-center gap-2 rounded-lg bg-overlay px-2.5 py-1 text-xs font-semibold text-primary">
+                    For Consultants &amp; Program Directors
+                  </div>
+                  <h3 className="mt-4 text-2xl font-semibold tracking-tight text-primary">
+                    Turn great clinical reads into lasting teaching cases
+                  </h3>
+                  <ul className="mt-5 space-y-3 text-sm text-secondary">
+                    <li className="flex items-start gap-2.5">
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
+                      <span>Upload anonymized teaching cases and narrate your walkthrough once.</span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
+                      <span>Organize cases into structured rotation tracks and graded practice tests.</span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
+                      <span>Keep studies private to your fellows or publish them when ready.</span>
+                    </li>
+                  </ul>
+                </div>
+                <div className="mt-7 flex flex-wrap gap-3">
+                  <Link href={teachHref}>
+                    <Button
+                      variant="secondary"
+                      trailingIcon={<ArrowRight className="h-4 w-4" aria-hidden="true" />}
+                    >
+                      Start Teaching
+                    </Button>
+                  </Link>
+                </div>
+              </div>
+            </div>
+          </Reveal>
+        </div>
+      </section>
+
+      {/* 7. FAQ Section */}
+      <section
+        className="relative mx-auto max-w-7xl px-4 py-16 sm:px-8 md:py-24"
+        aria-labelledby="faq-heading"
+      >
+        <Reveal>
+          <p className="text-xs font-semibold uppercase tracking-wider text-accent">FAQ</p>
+          <h2
+            id="faq-heading"
+            className="mt-2 max-w-[680px] text-3xl font-semibold tracking-tight text-primary text-balance"
+          >
+            Common questions from radiologists and trainees
+          </h2>
+          <ul className="mt-10 divide-y divide-subtle border-y border-subtle">
+            {LANDING_FAQ.map((item) => (
+              <li key={item.q} className="grid gap-3 py-6 md:grid-cols-12 md:gap-10">
+                <h3 className="text-base font-semibold text-primary text-balance md:col-span-5 sm:text-lg">
+                  {item.q}
                 </h3>
-                <p className="max-w-[60ch] text-base leading-relaxed text-secondary text-pretty">
-                  {benefit.body}
+                <p className="max-w-[65ch] text-sm leading-relaxed text-secondary text-pretty md:col-span-7 sm:text-base">
+                  {item.a}
                 </p>
               </li>
             ))}
@@ -331,77 +652,49 @@ export function Landing({
         </Reveal>
       </section>
 
-      <section className="relative border-y border-subtle bg-surface">
-        <div className="mx-auto max-w-7xl px-4 py-20 sm:px-8 md:py-24">
-          <TaglineReveal />
-        </div>
-      </section>
-
-      <section className="relative mx-auto max-w-7xl px-4 py-16 sm:px-8 md:py-24">
+      {/* 8. Closing CTA */}
+      <section className="relative mx-auto max-w-7xl px-4 pb-20 pt-4 sm:px-8 md:pb-24">
         <Reveal>
-          <h2 className="max-w-[680px] text-3xl font-semibold tracking-tight text-balance">How a teach is made</h2>
-          <ol className="mt-10 grid gap-8 md:grid-cols-3">
-            {STEPS.map((step, index) => (
-              <li key={step.title} className="flex flex-col gap-3 border-t border-subtle pt-6">
-                <span className="text-2xl font-semibold tabular-nums text-accent">0{index + 1}</span>
-                <div>
-                  <h3 className="text-lg font-semibold text-balance">{step.title}</h3>
-                  <p className="mt-2 text-base leading-relaxed text-secondary text-pretty">{step.body}</p>
-                </div>
-              </li>
-            ))}
-          </ol>
-        </Reveal>
-      </section>
-
-      <section className="relative mx-auto max-w-7xl px-4 py-16 sm:px-8 md:py-24">
-        <Reveal>
-          <div className="grid gap-8 md:grid-cols-12">
-            <p className="text-sm font-semibold text-accent md:col-span-4">A chest teach, replayed</p>
-            <div className="md:col-span-8">
-              <h2 className="max-w-[680px] text-3xl font-semibold tracking-tight text-balance">
-                Lung windows from the carina, then the nodule, then the mediastinum.
-              </h2>
-              <p className="mt-4 max-w-[65ch] text-base leading-relaxed text-secondary text-pretty">
-                You record that sequence once. The tutor drives the same slices, sets the same
-                window, and answers from the case you authored.
-              </p>
-              <ReplayFrames />
-            </div>
-          </div>
-        </Reveal>
-      </section>
-
-      <section className="relative mx-auto max-w-7xl px-4 py-16 sm:px-8 md:py-24" aria-labelledby="faq-heading">
-        <Reveal>
-          <h2 id="faq-heading" className="max-w-[680px] text-3xl font-semibold tracking-tight text-balance">
-            Questions before you record
-          </h2>
-          <ul className="mt-10 divide-y divide-subtle border-y border-subtle">
-            {LANDING_FAQ.map((item) => (
-              <li key={item.q} className="grid gap-3 py-6 md:grid-cols-2 md:gap-12">
-                <h3 className="text-lg font-semibold text-balance">{item.q}</h3>
-                <p className="max-w-[65ch] text-base leading-relaxed text-secondary text-pretty">{item.a}</p>
-              </li>
-            ))}
-          </ul>
-        </Reveal>
-      </section>
-
-      <section className="relative mx-auto max-w-7xl px-4 py-16 sm:px-8 md:py-24">
-        <Reveal>
-          <div className="rounded-2xl border border-subtle bg-surface p-8 shadow-sm sm:p-12">
-            <h2 className="max-w-[680px] text-4xl font-semibold leading-[1.1] tracking-tight text-balance sm:text-5xl">
-              <span className="block">Record the read once.</span>
-              <span className="block">Registrars replay it on the study.</span>
+          <div className="rounded-3xl border border-subtle bg-surface p-8 shadow-sm sm:p-12">
+            <h2 className="max-w-[680px] text-3xl font-semibold leading-[1.1] tracking-tight text-primary text-balance sm:text-5xl">
+              Ready to sharpen your next read?
             </h2>
-            <p className="mt-6 max-w-[65ch] text-base leading-relaxed text-secondary text-pretty">
-              {demoEntry
-                ? "Enter as a teacher and record on a study you are allowed to use. Email sign-in stays available."
-                : "Create a teacher account. No card is required. You can stop using RadLearn whenever you choose."}
+            <p className="mt-4 max-w-[60ch] text-base leading-relaxed text-secondary text-pretty">
+              Open the Case Library to start scrolling real scans across every subspecialty, test
+              yourself under timed exam conditions, or publish your own teaching cases.
             </p>
-            <div className="mt-8">
-              <TeachEntry demoEntry={demoEntry} teachHref={teachHref} />
+            <div className="mt-8 flex flex-wrap items-center gap-3">
+              <Link href="/library">
+                <Button
+                  size="lg"
+                  trailingIcon={<ArrowRight className="h-4 w-4" aria-hidden="true" />}
+                >
+                  Explore Case Library
+                </Button>
+              </Link>
+              <Link href="/practice">
+                <Button size="lg" variant="secondary">
+                  Practice &amp; Exams
+                </Button>
+              </Link>
+              <a
+                href="https://anatomy.flowrad.ai"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <Button
+                  size="lg"
+                  variant="ghost"
+                  trailingIcon={<ExternalLink className="h-4 w-4" aria-hidden="true" />}
+                >
+                  Normal Anatomy Atlas
+                </Button>
+              </a>
+              <Link href={teachHref}>
+                <Button size="lg" variant="ghost">
+                  Start Teaching
+                </Button>
+              </Link>
             </div>
           </div>
         </Reveal>

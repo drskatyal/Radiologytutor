@@ -103,7 +103,7 @@
   h2,
   h3,
   h4 {
-    @apply text-primary font-semibold tracking-tight;
+    @apply font-semibold tracking-tight;
     text-wrap: balance;
   }
 
@@ -211,6 +211,58 @@
     background-color: rgb(11 12 14 / 0.78);
     backdrop-filter: blur(10px);
     box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.08), 0 8px 24px -8px rgb(0 0 0 / 0.7);
+  }
+
+  /* High-contrast dark reading-room surface for imaging sessions and dark showcase panels. */
+  .dark-surface {
+    color-scheme: dark;
+
+    --canvas: 11 12 14;
+    --surface: 20 22 26;
+    --elevated: 28 31 36;
+    --overlay: 38 42 49;
+
+    --text-primary: 245 243 238;
+    --text-secondary: 206 202 194;
+    --text-muted: 158 154 146;
+
+    --border-subtle: 46 50 58;
+    --border-strong: 74 80 92;
+
+    --accent: 96 142 255;
+    --accent-foreground: 255 255 255;
+    --accent-muted: 28 42 78;
+    --accent-bright: 130 168 255;
+
+    --success: 56 204 128;
+    --warning: 244 182 68;
+    --danger: 246 106 98;
+    --info: 96 142 255;
+
+    /* Re-bind shadcn aliases so nested primitives inherit dark tokens. */
+    --background: var(--canvas);
+    --foreground: var(--text-primary);
+    --card: var(--elevated);
+    --card-foreground: var(--text-primary);
+    --popover: var(--elevated);
+    --popover-foreground: var(--text-primary);
+    --primary: var(--accent);
+    --primary-foreground: var(--accent-foreground);
+    --secondary: var(--overlay);
+    --secondary-foreground: var(--text-primary);
+    --muted: var(--surface);
+    --muted-foreground: var(--text-muted);
+    --destructive: var(--danger);
+    --destructive-foreground: 255 255 255;
+    --border: var(--border-subtle);
+    --input: var(--border-strong);
+    --ring: var(--accent);
+
+    color: rgb(var(--text-primary));
+  }
+
+  .dark-surface .surface-hairline {
+    box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.08);
   }
 }
 

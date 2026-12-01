@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   Sparkles,
   Stethoscope,
+  X,
 } from "lucide-react";
 import { Badge, Button, Card, EmptyState, PageContainer } from "@/components/ui";
 import { FilmPlane } from "@/components/brand/FilmPlane";
@@ -46,6 +47,8 @@ export interface PracticeCaseRow {
   examReady: boolean;
 }
 
+const EXAM_PAGE_SIZE = 12;
+
 function modLabel(mod: string): string {
   if (mod === "MR") return "MRI";
   if (mod === "CR" || mod === "DX") return "X-Ray";
@@ -64,19 +67,26 @@ export function PracticeHub({
   const [modality, setModality] = useState<string>("");
   const [difficulty, setDifficulty] = useState<string>("");
   const [system, setSystem] = useState<string>("");
+  const [visibleExamCases, setVisibleExamCases] = useState<number>(EXAM_PAGE_SIZE);
+
+  useEffect(() => {
+    setVisibleExamCases(EXAM_PAGE_SIZE);
+  }, [modality, difficulty, system]);
 
   const counts = useMemo(() => {
     const byMod = { CT: 0, MR: 0, CR: 0 };
     const byDiff = { beginner: 0, intermediate: 0, advanced: 0 };
     const bySys = new Map<BodySystem, number>();
+    let examReadyTotal = 0;
     for (const c of cases) {
+      if (c.examReady) examReadyTotal += 1;
       if (c.modality === "CT") byMod.CT += 1;
       else if (c.modality === "MR") byMod.MR += 1;
       else if (c.modality === "CR" || c.modality === "DX") byMod.CR += 1;
       if (c.difficulty && c.difficulty in byDiff) byDiff[c.difficulty] += 1;
       if (c.system) bySys.set(c.system, (bySys.get(c.system) ?? 0) + 1);
     }
-    return { byMod, byDiff, bySys };
+    return { byMod, byDiff, bySys, examReadyTotal };
   }, [cases]);
 
   const filteredCourses = useMemo(
@@ -95,36 +105,46 @@ export function PracticeHub({
     [courses, difficulty, system, modality]
   );
 
-  const filteredCases = useMemo(
-    () =>
-      cases.filter((c) => {
-        if (modality) {
-          if (modality === "CR" && c.modality !== "CR" && c.modality !== "DX") return false;
-          if (modality !== "CR" && c.modality !== modality) return false;
-        }
-        if (difficulty && c.difficulty !== difficulty) return false;
-        if (system && c.system !== system) return false;
-        return true;
-      }),
-    [cases, modality, difficulty, system]
-  );
+  const filteredCases = useMemo(() => {
+    const list = cases.filter((c) => {
+      if (modality) {
+        if (modality === "CR" && c.modality !== "CR" && c.modality !== "DX") return false;
+        if (modality !== "CR" && c.modality !== modality) return false;
+      }
+      if (difficulty && c.difficulty !== difficulty) return false;
+      if (system && c.system !== system) return false;
+      return true;
+    });
+    // Surface timed exam-ready cases first so radiologists can jump straight into blind reads.
+    return list.sort((a, b) => Number(b.examReady) - Number(a.examReady));
+  }, [cases, modality, difficulty, system]);
 
   const systems = Array.from(counts.bySys.entries()).sort((a, b) => b[1] - a[1]);
+  const hasFilters = Boolean(modality || difficulty || system);
+
+  const clearAllFilters = () => {
+    setModality("");
+    setDifficulty("");
+    setSystem("");
+  };
+
+  const shownExamCases = filteredCases.slice(0, visibleExamCases);
+  const remainingExamCases = Math.max(0, filteredCases.length - shownExamCases.length);
 
   return (
-    <PageContainer className="space-y-8">
-      {/* 1. Modality & Difficulty Quick Track Matrix */}
+    <PageContainer className="space-y-8 pb-16">
+      {/* 1. Modality & Training Level Quick Filter Matrix */}
       <section className="grid gap-4 lg:grid-cols-12">
         <Card className="space-y-3 lg:col-span-6">
           <div className="flex items-center justify-between">
-            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted">
-              Browse by modality
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-muted">
+              Filter by modality
             </h2>
             {modality && (
               <button
                 type="button"
                 onClick={() => setModality("")}
-                className="text-xs font-medium text-accent hover:underline"
+                className="text-xs font-semibold text-accent hover:underline"
               >
                 Reset
               </button>
@@ -133,9 +153,9 @@ export function PracticeHub({
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             {(
               [
-                { id: "CT", label: "CT", desc: "Chest, Abdomen, Neuro", count: counts.byMod.CT },
+                { id: "CT", label: "CT", desc: "Chest, Abdomen, Neuro, Vascular", count: counts.byMod.CT },
                 { id: "MR", label: "MRI", desc: "Brain, Spine, MSK, Body", count: counts.byMod.MR },
-                { id: "CR", label: "X-Ray", desc: "Chest, Trauma, Lines", count: counts.byMod.CR },
+                { id: "CR", label: "X-Ray", desc: "Chest, Trauma, Lines & Tubes", count: counts.byMod.CR },
               ] as const
             ).map((m) => {
               const active = modality === m.id;
@@ -144,19 +164,19 @@ export function PracticeHub({
                   key={m.id}
                   type="button"
                   onClick={() => setModality(active ? "" : m.id)}
-                  className={`flex flex-col rounded-xl border p-3 text-left transition-all ${
+                  className={`flex flex-col rounded-xl border p-3.5 text-left transition-all ${
                     active
-                      ? "border-accent bg-accent-muted/40 ring-1 ring-accent/30"
-                      : "border-subtle bg-surface hover:border-strong"
+                      ? "border-accent bg-accent-muted/50 ring-1 ring-accent/30"
+                      : "border-subtle bg-surface hover:border-strong hover:bg-canvas/50"
                   }`}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-sm font-bold text-primary">{m.label}</span>
                     <Badge variant={active ? "accent" : "neutral"} className="font-mono tabular-nums">
                       {m.count}
                     </Badge>
                   </div>
-                  <span className="mt-1.5 text-[11px] leading-snug text-muted">{m.desc}</span>
+                  <span className="mt-1.5 text-xs leading-snug text-secondary">{m.desc}</span>
                 </button>
               );
             })}
@@ -165,14 +185,14 @@ export function PracticeHub({
 
         <Card className="space-y-3 lg:col-span-6">
           <div className="flex items-center justify-between">
-            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted">
-              Browse by difficulty
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-muted">
+              Filter by difficulty
             </h2>
             {difficulty && (
               <button
                 type="button"
                 onClick={() => setDifficulty("")}
-                className="text-xs font-medium text-accent hover:underline"
+                className="text-xs font-semibold text-accent hover:underline"
               >
                 Reset
               </button>
@@ -181,9 +201,24 @@ export function PracticeHub({
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             {(
               [
-                { id: "beginner", label: "Beginner", desc: "Classic search patterns", count: counts.byDiff.beginner },
-                { id: "intermediate", label: "Intermediate", desc: "Core rotation & call", count: counts.byDiff.intermediate },
-                { id: "advanced", label: "Advanced", desc: "Board & Rare 25 viva", count: counts.byDiff.advanced },
+                {
+                  id: "beginner",
+                  label: "Beginner",
+                  desc: "Core search patterns & call basics",
+                  count: counts.byDiff.beginner,
+                },
+                {
+                  id: "intermediate",
+                  label: "Intermediate",
+                  desc: "Daily rotation & on-call reads",
+                  count: counts.byDiff.intermediate,
+                },
+                {
+                  id: "advanced",
+                  label: "Advanced",
+                  desc: "Board exam & rare viva cases",
+                  count: counts.byDiff.advanced,
+                },
               ] as const
             ).map((d) => {
               const active = difficulty === d.id;
@@ -192,10 +227,10 @@ export function PracticeHub({
                   key={d.id}
                   type="button"
                   onClick={() => setDifficulty(active ? "" : d.id)}
-                  className={`flex flex-col rounded-xl border p-3 text-left transition-all ${
+                  className={`flex flex-col rounded-xl border p-3.5 text-left transition-all ${
                     active
-                      ? "border-accent bg-accent-muted/40 ring-1 ring-accent/30"
-                      : "border-subtle bg-surface hover:border-strong"
+                      ? "border-accent bg-accent-muted/50 ring-1 ring-accent/30"
+                      : "border-subtle bg-surface hover:border-strong hover:bg-canvas/50"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1">
@@ -204,7 +239,7 @@ export function PracticeHub({
                       {d.count}
                     </span>
                   </div>
-                  <span className="mt-2 text-[11px] leading-snug text-muted">{d.desc}</span>
+                  <span className="mt-2 text-xs leading-snug text-secondary">{d.desc}</span>
                 </button>
               );
             })}
@@ -215,15 +250,16 @@ export function PracticeHub({
       {/* 2. Body System Quick Chips */}
       {systems.length > 0 && (
         <section className="space-y-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-primary">Body systems</h2>
-            {system && (
+            {hasFilters && (
               <button
                 type="button"
-                onClick={() => setSystem("")}
-                className="text-xs font-medium text-accent hover:underline"
+                onClick={clearAllFilters}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-accent hover:underline"
               >
-                Show all systems
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                Reset all filters
               </button>
             )}
           </div>
@@ -238,12 +274,18 @@ export function PracticeHub({
                   title={SYSTEM_CAPTION[sys]}
                   className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
                     active
-                      ? "border-accent bg-accent text-accent-foreground"
+                      ? "border-accent bg-accent text-accent-foreground shadow-sm"
                       : "border-subtle bg-surface text-secondary hover:border-strong hover:text-primary"
                   }`}
                 >
-                  {sys}
-                  <span className="font-mono text-[11px] opacity-80 tabular-nums">{count}</span>
+                  <span>{sys}</span>
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      active ? "text-white/85" : "text-muted"
+                    }`}
+                  >
+                    {count}
+                  </span>
                 </button>
               );
             })}
@@ -251,16 +293,17 @@ export function PracticeHub({
         </section>
       )}
 
-      {/* 3. Timed Practice Tests & Track Courses */}
+      {/* 3. Structured Practice Tests & Rotation Tracks */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
             <h2 className="flex items-center gap-2 text-lg font-semibold tracking-tight text-primary">
               <ClipboardCheck className="h-5 w-5 text-accent" aria-hidden="true" />
-              Practice Tests & Curated Tracks
+              Practice Tests &amp; Study Tracks
             </h2>
             <p className="mt-0.5 text-sm text-secondary">
-              Diagnosis MCQs, concise report-writing rubrics, and spatial click-to-locate drills organized by modality, system, and difficulty.
+              Graded diagnosis questions, concise reporting checks, and image-localization drills
+              organized by modality, body system, and training level.
             </p>
           </div>
           <Badge variant="neutral" className="font-mono tabular-nums">
@@ -272,16 +315,9 @@ export function PracticeHub({
           <EmptyState
             icon={<BookOpen aria-hidden="true" />}
             title="No practice tracks match these filters"
-            description="Clear one of the modality, difficulty, or system filters to view all tracks."
+            description="Clear one of the modality, difficulty, or body-system filters above to see all available tracks."
             action={
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  setModality("");
-                  setDifficulty("");
-                  setSystem("");
-                }}
-              >
+              <Button variant="secondary" onClick={clearAllFilters}>
                 Reset filters
               </Button>
             }
@@ -312,13 +348,13 @@ export function PracticeHub({
                   <h3 className="mt-2.5 text-base font-semibold tracking-tight text-primary">
                     {course.title}
                   </h3>
-                  <p className="mt-1 text-xs leading-relaxed text-secondary">
+                  <p className="mt-1 text-sm leading-relaxed text-secondary">
                     {course.description}
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-subtle pt-3">
-                  <div className="flex items-center gap-3 font-mono text-[11px] text-muted tabular-nums">
+                  <div className="flex items-center gap-3 font-mono text-xs text-muted tabular-nums">
                     <span className="inline-flex items-center gap-1">
                       <Layers className="h-3.5 w-3.5" aria-hidden="true" />
                       {course.caseCount} case{course.caseCount === 1 ? "" : "s"}
@@ -345,104 +381,140 @@ export function PracticeHub({
         )}
       </section>
 
-      {/* 4. Blind Exam & Viva Mode Simulator */}
+      {/* 4. Timed Blind Exam & Viva Simulator */}
       <section className="space-y-4">
-        <div className="flex flex-wrap items-end justify-between gap-2">
+        <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h2 className="flex items-center gap-2 text-lg font-semibold tracking-tight text-primary">
               <ShieldAlert className="h-5 w-5 text-accent" aria-hidden="true" />
-              Blind Exam & Viva Simulator
+              Timed Blind Exam &amp; Viva Mode
             </h2>
-            <p className="mt-0.5 text-sm text-secondary">
-              Read the real DICOM stack blind with a countdown timer, dictate or type your report, click the lesion, and reveal the attending&apos;s verified pins only after submission.
+            <p className="mt-0.5 max-w-[70ch] text-sm text-secondary">
+              Review a full real scan against a countdown timer, dictate or type your impression,
+              mark the key abnormality, and compare your read with the attending&apos;s walkthrough
+              only after you submit.
             </p>
           </div>
-          {!isSignedIn && (
-            <Link href="/sign-in?next=/practice">
-              <Button size="sm" variant="secondary">
-                Sign in to save exam scores
-              </Button>
-            </Link>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="neutral" className="font-mono tabular-nums">
+              {filteredCases.length} case{filteredCases.length === 1 ? "" : "s"}
+            </Badge>
+            {!isSignedIn && (
+              <Link href="/sign-in?next=/practice">
+                <Button size="sm" variant="secondary">
+                  Sign in to save exam scores
+                </Button>
+              </Link>
+            )}
+          </div>
         </div>
 
         {filteredCases.length === 0 ? (
           <EmptyState
             icon={<Stethoscope aria-hidden="true" />}
-            title="No cases match these filters"
-            description="Reset filters or import more cases from Studio → Import from Drive."
+            title="No exam cases match these filters"
+            description="Clear one of the modality, difficulty, or body-system filters above to view all available studies."
+            action={
+              hasFilters ? (
+                <Button variant="secondary" onClick={clearAllFilters}>
+                  Reset filters
+                </Button>
+              ) : undefined
+            }
           />
         ) : (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {filteredCases.slice(0, 12).map((c) => (
-              <Card key={c.caseId} padded={false} className="flex flex-col overflow-hidden">
-                <div className="relative h-24 w-full border-b border-subtle bg-imaging">
-                  <FilmPlane
-                    modality={c.modality}
-                    system={c.system}
-                    className="h-full w-full rounded-none border-0"
-                  >
-                    <span className="pointer-events-none absolute right-2 top-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] text-white ring-1 ring-white/15">
-                      {modLabel(c.modality)}
-                    </span>
-                  </FilmPlane>
-                </div>
-                <div className="flex flex-1 flex-col gap-2.5 p-3.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {c.difficulty && (
-                      <Badge variant={difficultyBadgeVariant(c.difficulty)}>
-                        {difficultyLabel(c.difficulty)}
-                      </Badge>
-                    )}
-                    {c.system && <Badge variant="neutral">{c.system}</Badge>}
+          <>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {shownExamCases.map((c) => (
+                <Card
+                  key={c.caseId}
+                  padded={false}
+                  className="flex flex-col overflow-hidden transition-[border-color,box-shadow] duration-150 hover:border-strong hover:shadow-md"
+                >
+                  <div className="relative h-24 w-full border-b border-subtle bg-imaging">
+                    <FilmPlane
+                      modality={c.modality}
+                      system={c.system}
+                      className="h-full w-full rounded-none border-0"
+                    >
+                      <span className="pointer-events-none absolute right-2 top-2 rounded bg-black/80 px-2 py-0.5 font-mono text-[10px] font-semibold text-white ring-1 ring-white/15">
+                        {modLabel(c.modality)}
+                      </span>
+                    </FilmPlane>
                   </div>
-                  <h3 className="line-clamp-2 text-sm font-semibold text-primary">{c.title}</h3>
-                  <div className="mt-auto flex items-center gap-2 border-t border-subtle pt-2.5">
-                    <Link href={`/case/${encodeURIComponent(c.caseId)}`} className="flex-1">
-                      <Button size="sm" variant="secondary" className="w-full">
-                        Study
-                      </Button>
-                    </Link>
-                    {c.examReady ? (
-                      <Link
-                        href={`/case/${encodeURIComponent(c.caseId)}?mode=exam`}
-                        className="flex-1"
-                      >
-                        <Button size="sm" className="w-full">
-                          Blind Exam
+                  <div className="flex flex-1 flex-col gap-2.5 p-4">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {c.difficulty && (
+                        <Badge variant={difficultyBadgeVariant(c.difficulty)}>
+                          {difficultyLabel(c.difficulty)}
+                        </Badge>
+                      )}
+                      {c.system && <Badge variant="neutral">{c.system}</Badge>}
+                    </div>
+                    <h3 className="line-clamp-2 text-sm font-semibold leading-snug text-primary">
+                      {c.title}
+                    </h3>
+                    <div className="mt-auto flex items-center gap-2 border-t border-subtle pt-3">
+                      <Link href={`/case/${encodeURIComponent(c.caseId)}`} className="flex-1">
+                        <Button size="sm" variant="secondary" className="w-full">
+                          Guided study
                         </Button>
                       </Link>
-                    ) : (
-                      <Link
-                        href={`/studio/cases/${encodeURIComponent(c.caseId)}/record`}
-                        className="flex-1"
-                      >
-                        <Button size="sm" variant="ghost" className="w-full">
-                          Pin first
-                        </Button>
-                      </Link>
-                    )}
+                      {c.examReady && (
+                        <Link
+                          href={`/case/${encodeURIComponent(c.caseId)}?mode=exam`}
+                          className="flex-1"
+                        >
+                          <Button size="sm" className="w-full">
+                            Timed exam
+                          </Button>
+                        </Link>
+                      )}
+                    </div>
                   </div>
-                </div>
-              </Card>
-            ))}
-          </div>
+                </Card>
+              ))}
+            </div>
+
+            {remainingExamCases > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-subtle bg-surface px-5 py-3.5 shadow-sm">
+                <p className="text-sm text-secondary tabular-nums">
+                  Showing <span className="font-semibold text-primary">{shownExamCases.length}</span>{" "}
+                  of <span className="font-semibold text-primary">{filteredCases.length}</span>{" "}
+                  practice cases
+                </p>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() =>
+                    setVisibleExamCases((current) =>
+                      Math.min(current + EXAM_PAGE_SIZE, filteredCases.length)
+                    )
+                  }
+                >
+                  Load {Math.min(EXAM_PAGE_SIZE, remainingExamCases)} more cases
+                </Button>
+              </div>
+            )}
+          </>
         )}
       </section>
 
-      {/* 5. Cross-link to Separate Normal Anatomy Atlas Repository (anatomy.flowrad.ai) */}
+      {/* 5. Cross-link to FlowRad Normal Anatomy Atlas (High-Contrast Dark Surface) */}
       <section>
-        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-black/15 bg-[#0B0C0E] p-6 text-white shadow-lg">
+        <div className="dark-surface flex flex-wrap items-center justify-between gap-6 rounded-2xl border border-white/15 bg-[#0B0C0E] p-6 text-white shadow-lg sm:p-8">
           <div className="max-w-2xl">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.06] px-2.5 py-0.5 font-mono text-[11px] text-accent-bright">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-blue-300">
               <Sparkles className="h-3 w-3" aria-hidden="true" />
-              NORMAL ANATOMY REPOSITORY
+              FlowRad Normal Anatomy Atlas
             </span>
-            <h2 className="mt-2.5 text-xl font-semibold tracking-tight text-white">
+            <h2 className="mt-3 text-xl font-semibold tracking-tight text-white sm:text-2xl">
               Need a normal reference scan beside your pathology read?
             </h2>
-            <p className="mt-1 text-sm leading-relaxed text-white/65">
-              Normal anatomy lives in its own dedicated FlowRad Anatomy Atlas (CT, MRI, CTA, MRA &amp; X-Ray normal stacks with interactive structure overlays and leader lines).
+            <p className="mt-1.5 text-sm leading-relaxed text-white/80">
+              Open the FlowRad Normal Anatomy Atlas for labeled normal CT, MRI, CTA, MRA, and X-Ray
+              stacks — ideal for verifying subtle landmarks and ruling out normal anatomical
+              variants.
             </p>
           </div>
           <a

@@ -235,7 +235,7 @@ export function StudentViewer({
   void source;
 
   return (
-    <div className="viewer-shell flex h-full w-full min-w-0 flex-col overflow-hidden bg-imaging">
+    <div className="dark-surface viewer-shell flex h-full w-full min-w-0 flex-col overflow-hidden bg-imaging text-primary">
       <ViewerFrame tone="reading" source={frameSource} teaching={teaching} initial={initial} />
     </div>
   );

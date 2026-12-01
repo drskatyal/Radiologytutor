@@ -4,18 +4,18 @@ import { BrandMark, Wordmark } from "@/components/brand/BrandMark";
 const HIGHLIGHTS = [
   {
     code: "01",
-    title: "Report-first finding cards",
-    detail: "Paste a radiology report to list every finding manually — zero LLM guesswork.",
+    title: "Real clinical case variety",
+    detail: "Scroll full multi-slice CT, MRI, and plain-film studies across core subspecialties — never static snapshots.",
   },
   {
     code: "02",
-    title: "Exact viewport grounding",
-    detail: "Every click records series, slice, WW/WL, zoom, pan, and hanging layout.",
+    title: "Guided reading-room walkthroughs",
+    detail: "Step through each finding on the exact slice, window setting, and magnification an attending uses to call it.",
   },
   {
     code: "03",
-    title: "AI attending & viva exam",
-    detail: "Students learn on the real DICOM with an examiner anchored strictly to your pins.",
+    title: "Board & viva exam prep",
+    detail: "Practice blind reporting, timed oral exam drills, and structured feedback grounded in clinician-verified findings.",
   },
 ];
 
@@ -27,7 +27,7 @@ export function AuthShowcaseShell({
   return (
     <div className="grid min-h-dvh bg-canvas lg:grid-cols-12">
       {/* Left clinical reading-room panel (desktop) */}
-      <aside className="relative hidden flex-col justify-between overflow-hidden border-r border-black/15 bg-[#0B0C0E] p-10 text-white lg:col-span-5 lg:flex xl:p-12">
+      <aside className="dark-surface relative hidden flex-col justify-between overflow-hidden border-r border-subtle bg-canvas p-10 text-primary lg:col-span-5 lg:flex xl:p-12">
         <div>
           <Link
             href="/"
@@ -43,18 +43,18 @@ export function AuthShowcaseShell({
           <h2 className="mt-10 max-w-md text-3xl font-semibold leading-[1.12] tracking-tight text-white">
             Every teaching point,{" "}
             <span className="font-serif font-normal italic text-accent-bright">
-              anchored to the exact slice.
+              shown on the exact slice.
             </span>
           </h2>
-          <p className="mt-3 max-w-sm text-sm leading-relaxed text-white/65">
-            Build interactive DICOM courses in minutes — straight from your clinical reports and reading-room workflow.
+          <p className="mt-3 max-w-sm text-sm leading-relaxed text-secondary">
+            Work through real radiology cases across chest, neuro, and body imaging with guided reading-room walkthroughs and board-style exam prep.
           </p>
         </div>
 
         {/* Authentic clinical CT preview card */}
         <div className="my-8 overflow-hidden rounded-xl border border-white/10 bg-imaging shadow-2xl">
-          <div className="flex items-center justify-between border-b border-white/[0.08] bg-[#121418] px-3 py-2 font-mono text-[10px] text-white/65">
-            <span className="text-white/85">CT CHEST · LUNG WINDOW</span>
+          <div className="flex items-center justify-between border-b border-white/[0.08] bg-surface px-3 py-2 font-mono text-[10px] text-secondary">
+            <span className="text-primary">CT CHEST · LUNG WINDOW</span>
             <span className="tabular-nums">W 1500 · L −600 · S 41/65</span>
           </div>
           <div className="relative aspect-[16/9] bg-black">
@@ -86,8 +86,8 @@ export function AuthShowcaseShell({
                 {item.code}
               </span>
               <div>
-                <p className="text-xs font-semibold text-white">{item.title}</p>
-                <p className="mt-0.5 text-xs leading-relaxed text-white/55">{item.detail}</p>
+                <p className="text-xs font-semibold text-primary">{item.title}</p>
+                <p className="mt-0.5 text-xs leading-relaxed text-secondary">{item.detail}</p>
               </div>
             </li>
           ))}

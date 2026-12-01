@@ -145,7 +145,7 @@ export function CaseViewer({
   const here = `${pathname ?? `/case/${encodeURIComponent(caseId)}`}${query ? `?${query}` : ""}`;
 
   return (
-    <div className="flex h-dvh min-h-0 flex-col bg-canvas">
+    <div className="dark-surface flex h-dvh min-h-0 flex-col bg-canvas text-primary">
       <header className="z-30 flex shrink-0 items-center justify-between gap-2 border-b border-subtle bg-surface px-3 py-1.5">
         <div className="flex min-w-0 items-center gap-2">
           <Link
@@ -154,7 +154,7 @@ export function CaseViewer({
           >
             Library
           </Link>
-          <span aria-hidden="true" className="h-4 w-px bg-white/10" />
+          <span aria-hidden="true" className="h-4 w-px bg-subtle" />
           <h1 className="truncate font-display text-base font-semibold text-primary">{title}</h1>
           {modality ? (
             <Badge variant="neutral" className="hidden sm:inline-flex">

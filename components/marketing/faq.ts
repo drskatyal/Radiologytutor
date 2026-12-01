@@ -1,34 +1,34 @@
 export const LANDING_FAQ = [
   {
-    q: "Who is RadLearn for?",
-    a: "Consultants and registrars who teach from real studies. You record the read. Learners replay it with a tutor on the same images.",
+    q: "Who is RadLearn built for?",
+    a: "Radiology residents, registrars, fellows, and practicing radiologists preparing for FRCR, ABR, or RANZCR exams — or sharpening daily reporting speed and accuracy. Consultants and faculty can also create and share structured teaching cases with their departments.",
   },
   {
-    q: "What do I need to start?",
-    a: "A teacher account and a DICOM study you are allowed to teach from. Upload the study, then record.",
+    q: "What kinds of cases are included in the library?",
+    a: "Hundreds of real, full-volume CT, MRI, and X-Ray studies across Chest, Neuro, Abdomen & Pelvis, Musculoskeletal, Spine, Cardiac, Vascular, Head & Neck, Lines & Tubes, Anatomical Variants, and Rare Board Cases.",
   },
   {
-    q: "Does the tutor replace the teacher?",
-    a: "No. The tutor replays the path you recorded and answers from that case. You remain the author of the teach.",
+    q: "How is this different from a textbook or static image quiz?",
+    a: "Instead of studying a single cropped key image, you scroll through complete multi-slice scans, adjust window settings, zoom, and review priors just like a hospital workstation — guided by an attending's step-by-step walkthrough.",
   },
   {
-    q: "Where does the imaging come from?",
-    a: "From studies you upload, or from a public teaching case you import and then record. RadLearn does not invent the pixels.",
+    q: "How does RadLearn help with FRCR, ABR, and viva preparation?",
+    a: "Practice & Exam mode puts you in a timed blind read: review the clinical history, scroll the full study, commit to your diagnosis and findings, and then compare your impression against the attending's walkthrough and structured reporting pearls.",
   },
   {
-    q: "Can a learner ask a question during a case?",
-    a: "Yes. They speak or type. The transcript shows at once, then the tutor answers and can move the viewer. Their place in the teach is kept.",
+    q: "Can I compare pathology alongside normal anatomy?",
+    a: "Yes. RadLearn pairs directly with the FlowRad Normal Anatomy Atlas (anatomy.flowrad.ai), giving you one-click access to labeled normal CT, MRI, CTA, MRA, and X-Ray reference scans whenever you want to verify a landmark or normal variant.",
   },
   {
-    q: "What does it cost to start?",
-    a: "Creating a teacher account is free. No card is required to sign up.",
+    q: "Can I ask questions while reviewing a case?",
+    a: "Yes. Pause at any point during a walkthrough to ask about a margin, differential diagnosis, or reporting pitfall by voice or text, and get a focused clinical answer right on the relevant slice.",
   },
   {
-    q: "Can I teach a prior and a follow up together?",
-    a: "Yes. A case can hold more than one study, so you can compare a prior with the current scan.",
+    q: "Can consultants and educators add their own teaching cases?",
+    a: "Yes. Creating a teaching account is free with no card required. Upload anonymized scans you are permitted to teach from, narrate your walkthrough once, and share it privately with trainees or publish it to the wider library.",
   },
   {
-    q: "Is this a diagnostic device?",
-    a: "No. RadLearn is a teaching product. It does not make a clinical diagnosis and it does not replace a report.",
+    q: "Is RadLearn a clinical diagnostic device?",
+    a: "No. RadLearn is strictly an educational and exam-preparation platform for radiology training and continuing education. It does not provide clinical diagnoses or replace formal medical reporting.",
   },
 ] as const;

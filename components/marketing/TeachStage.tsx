@@ -45,8 +45,8 @@ export const TEACH_BEATS = [
 
 /**
  * Interactive dark clinical reading-room console sitting on the daylight paper
- * canvas. Visitors can click any finding beat or watch the tutor step through
- * slices with live DICOM telemetry and a clinical reticle pin.
+ * canvas. Visitors can click any teaching step or watch the attending guide
+ * through slices with live window/slice readouts and a clinical focus marker.
  */
 export function TeachStage({ compact = false }: { compact?: boolean }) {
   const [line, setLine] = useState(1);
@@ -69,26 +69,26 @@ export function TeachStage({ compact = false }: { compact?: boolean }) {
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
     >
-      <div className="overflow-hidden rounded-2xl border border-black/15 bg-[#0B0C0E] text-white shadow-[0_28px_64px_-24px_rgb(18_18_18/0.48)] ring-1 ring-inset ring-white/[0.07]">
-        {/* Workstation top telemetry bar */}
-        <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] bg-[#121418] px-3.5 py-2.5">
+      <div className="dark-surface overflow-hidden rounded-2xl border border-subtle bg-canvas text-primary shadow-[0_28px_64px_-24px_rgb(18_18_18/0.48)] ring-1 ring-inset ring-white/[0.07]">
+        {/* Workstation top readout bar */}
+        <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] bg-surface px-3.5 py-2.5">
           <div className="flex min-w-0 items-center gap-2">
             <span className="h-2 w-2 shrink-0 rounded-full bg-accent-bright" aria-hidden="true" />
-            <span className="truncate font-mono text-[11px] font-medium tracking-wide text-white/85">
+            <span className="truncate font-mono text-[11px] font-medium tracking-wide text-primary">
               CT CHEST · AXIAL
             </span>
-            <span className="hidden rounded bg-white/[0.07] px-1.5 py-0.5 font-mono text-[10px] text-white/60 sm:inline">
+            <span className="hidden rounded bg-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] text-secondary sm:inline">
               1.25mm
             </span>
           </div>
-          <div className="flex shrink-0 items-center gap-2.5 font-mono text-[11px] tabular-nums text-white/65">
+          <div className="flex shrink-0 items-center gap-2.5 font-mono text-[11px] tabular-nums text-secondary">
             <span>{beat.windowLabel}</span>
             <span className="text-white/25" aria-hidden="true">|</span>
-            <span className="text-white/90">S {beat.slice}/65</span>
+            <span className="text-primary">Slice {beat.slice}/65</span>
           </div>
         </div>
 
-        {/* Pure-black DICOM imaging viewport (native 16:9 matches CT acquisition) */}
+        {/* Pure-black clinical imaging viewport (native 16:9 matches CT acquisition) */}
         <div className="relative aspect-[16/9] overflow-hidden bg-imaging">
           {TEACH_BEATS.map((frame, index) => (
             <img
@@ -106,27 +106,27 @@ export function TeachStage({ compact = false }: { compact?: boolean }) {
             />
           ))}
 
-          {/* PACS orientation markers */}
+          {/* Orientation markers */}
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute left-2.5 top-1/2 z-20 -translate-y-1/2 font-mono text-[10px] font-medium text-white/40"
+            className="pointer-events-none absolute left-2.5 top-1/2 z-20 -translate-y-1/2 font-mono text-[10px] font-medium text-white/65"
           >
             R
           </span>
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute right-2.5 top-1/2 z-20 -translate-y-1/2 font-mono text-[10px] font-medium text-white/40"
+            className="pointer-events-none absolute right-2.5 top-1/2 z-20 -translate-y-1/2 font-mono text-[10px] font-medium text-white/65"
           >
             L
           </span>
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute bottom-2 left-3 z-20 font-mono text-[10px] tabular-nums text-white/45"
+            className="pointer-events-none absolute bottom-2 left-3 z-20 font-mono text-[10px] tabular-nums text-white/65"
           >
-            ZOOM {beat.zoomLabel} · 1×1
+            ZOOM {beat.zoomLabel}
           </span>
 
-          {/* Live animated clinical reticle pin locked to the authored finding */}
+          {/* Animated clinical highlight marker for the current finding */}
           <div
             aria-hidden="true"
             className="pointer-events-none absolute z-20 transition-[left,top] duration-500 ease-draw motion-reduce:transition-none"
@@ -146,8 +146,8 @@ export function TeachStage({ compact = false }: { compact?: boolean }) {
           </div>
         </div>
 
-        {/* Interactive finding step selector + live attending narration */}
-        <div className="flex flex-col gap-3 border-t border-white/[0.08] bg-[#101216] px-3.5 py-3">
+        {/* Interactive finding step selector + guided attending walkthrough */}
+        <div className="flex flex-col gap-3 border-t border-white/[0.08] bg-surface px-3.5 py-3">
           {!compact && (
             <div className="flex items-center gap-1.5" role="tablist" aria-label="Sample teaching findings">
               {TEACH_BEATS.map((frame, index) => {
@@ -165,11 +165,11 @@ export function TeachStage({ compact = false }: { compact?: boolean }) {
                     className={cn(
                       "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-[background-color,color,border-color] duration-150 ease-draw focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-bright",
                       active
-                        ? "bg-accent text-white shadow-sm"
-                        : "bg-white/[0.05] text-white/65 hover:bg-white/[0.1] hover:text-white"
+                        ? "bg-accent text-accent-foreground shadow-sm"
+                        : "bg-white/[0.07] text-secondary hover:bg-white/[0.12] hover:text-primary"
                     )}
                   >
-                    <span className="font-mono text-[10px] tabular-nums opacity-75">0{index + 1}</span>
+                    <span className="font-mono text-[10px] tabular-nums opacity-80">0{index + 1}</span>
                     {frame.label}
                   </button>
                 );
@@ -187,7 +187,7 @@ export function TeachStage({ compact = false }: { compact?: boolean }) {
                 />
               ))}
             </span>
-            <p className="min-w-0 text-xs leading-relaxed text-white/90 text-pretty sm:text-[13px]">
+            <p className="min-w-0 text-xs leading-relaxed text-primary text-pretty sm:text-[13px]">
               {beat.line}
             </p>
           </div>

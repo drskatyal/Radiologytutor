@@ -106,9 +106,9 @@ export function SketchPreview() {
   const spine = ellipse(frame, 0.5, 0.72, 0.045, 0.045);
 
   return (
-    <div className="flex h-dvh min-h-0 flex-col bg-imaging text-white">
-      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-white/10 bg-annotation px-3 py-2">
-        <p className="text-sm font-semibold text-white">Sketch preview</p>
+    <div className="dark-surface flex h-dvh min-h-0 flex-col bg-imaging text-primary">
+      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-subtle bg-surface px-3 py-2">
+        <p className="text-sm font-semibold text-primary">Sketch preview</p>
         <div className="flex flex-wrap gap-1.5">
           <Button size="sm" variant="secondary" onClick={() => setZoom((value) => (value > 1.2 ? 1 : 1.85))}>
             {zoom > 1.2 ? "Fit" : "Zoom in"}
@@ -126,7 +126,7 @@ export function SketchPreview() {
             {anatomy ? "Hide 3D" : "Show in 3D"}
           </Button>
         </div>
-        <p className="ml-auto font-mono text-xs tabular-nums text-white/70">
+        <p className="ml-auto font-mono text-xs tabular-nums text-secondary">
           slice {slice} · zoom {zoom.toFixed(2)}
         </p>
       </header>

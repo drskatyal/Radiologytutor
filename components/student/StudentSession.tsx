@@ -7,7 +7,7 @@
 // transcript / finding spine. Capture tracks arm the model; they are not a tape.
 
 import { bindHoldKeys } from "@/lib/tutor/holdToTalk";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Box,
   ChevronLeft,
@@ -59,40 +59,6 @@ const ORB_TAGLINE: Record<OrbState, string> = {
   searching: "Searching sources…",
   speaking: "Speaking…",
 };
-
-/** Dark reading-room token overrides for `/case/[caseId]` chrome and rail children. */
-const READING_ROOM_STYLE = {
-  "--canvas": "14 13 12",
-  "--surface": "20 20 20",
-  "--elevated": "28 27 25",
-  "--overlay": "38 36 34",
-  "--background": "14 13 12",
-  "--foreground": "244 241 234",
-  "--card": "20 20 20",
-  "--card-foreground": "244 241 234",
-  "--popover": "28 27 25",
-  "--popover-foreground": "244 241 234",
-  "--secondary": "38 36 34",
-  "--secondary-foreground": "244 241 234",
-  "--muted": "28 27 25",
-  "--muted-foreground": "156 150 142",
-  "--text-primary": "244 241 234",
-  "--text-secondary": "203 198 190",
-  "--text-muted": "156 150 142",
-  "--border-subtle": "42 40 38",
-  "--border-strong": "68 65 61",
-  "--border": "42 40 38",
-  "--input": "68 65 61",
-  "--accent": "79 125 255",
-  "--accent-foreground": "255 255 255",
-  "--accent-muted": "26 39 74",
-  "--accent-bright": "120 156 255",
-  "--success": "52 199 123",
-  "--warning": "240 175 62",
-  "--danger": "242 98 90",
-  "--info": "79 125 255",
-  colorScheme: "dark",
-} as CSSProperties;
 
 function intentFromMode(mode: SessionMode): Intent {
   if (mode === "viva" || mode === "socratic") return "exam";
@@ -354,11 +320,8 @@ export default function StudentSession({
   );
 
   return (
-    <div
-      style={READING_ROOM_STYLE}
-      className="flex h-dvh max-h-dvh w-full min-w-0 max-w-full flex-col overflow-hidden bg-[#0e0d0c] text-[#f4f1ea]"
-    >
-      <header className="z-30 flex shrink-0 flex-col border-b border-subtle bg-[#141414] pt-[env(safe-area-inset-top)]">
+    <div className="dark-surface flex h-dvh max-h-dvh w-full min-w-0 max-w-full flex-col overflow-hidden bg-canvas text-primary">
+      <header className="z-30 flex shrink-0 flex-col border-b border-subtle bg-surface pt-[env(safe-area-inset-top)]">
         <div className="flex min-h-12 min-w-0 flex-wrap items-center justify-between gap-2 px-2 py-2 sm:px-3">
           <div className="flex min-w-0 items-center gap-2">
             <a
@@ -471,7 +434,7 @@ export default function StudentSession({
             {showViewer ? (
             <StudentViewer
           dock={
-            <div className="max-w-sm rounded-lg border border-subtle bg-[#141414]/95 p-2 text-xs text-secondary">
+            <div className="dark-surface max-w-sm rounded-lg border border-subtle bg-surface/95 p-2 text-xs text-secondary">
               <MicButton
                 holdToTalk onCancel={() => s.onMicCancel()}
                 state={s.micState}
@@ -567,7 +530,7 @@ export default function StudentSession({
 
       <aside
         className={cn(
-          "absolute z-40 flex flex-col bg-[#141414]/95 shadow-lg backdrop-blur transition-transform duration-300",
+          "absolute z-40 flex flex-col bg-surface/95 shadow-lg backdrop-blur transition-transform duration-300",
           "max-lg:inset-x-0 max-lg:bottom-0 max-lg:top-auto max-lg:h-[min(52dvh,24rem)] max-lg:w-full max-lg:border-t max-lg:border-subtle",
           "lg:inset-y-0 lg:right-0 lg:w-[380px] lg:border-l lg:border-subtle",
           railOpen
@@ -681,7 +644,7 @@ export default function StudentSession({
       {/* One slim line while reading (was ~20% of the height): mode, the
           tutor's current sentence (click for the full transcript), progress,
           and the mic. The image keeps the room. */}
-      <footer className="z-30 shrink-0 border-t border-subtle bg-[#141414] px-2 pb-[max(0.25rem,env(safe-area-inset-bottom))] pt-1">
+      <footer className="z-30 shrink-0 border-t border-subtle bg-surface px-2 pb-[max(0.25rem,env(safe-area-inset-bottom))] pt-1">
         {s.checkIn && !railOpen && (
           <div className="mx-auto mb-1 w-full max-w-3xl">
             <CheckInCard
