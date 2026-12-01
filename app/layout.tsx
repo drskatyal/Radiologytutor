@@ -1,7 +1,7 @@
 import { headers } from "next/headers";
 import { seoForRequest } from "@/lib/hostSeo";
 import type { Metadata, Viewport } from "next";
-import { JetBrains_Mono, Manrope, Newsreader, Shantell_Sans } from "next/font/google";
+import { JetBrains_Mono, Lora, Manrope, Shantell_Sans } from "next/font/google";
 import { AppShell } from "@/components/AppShell";
 import { demoAuthEnabled } from "@/lib/auth";
 import "./globals.css";
@@ -15,9 +15,10 @@ const sans = Manrope({
   variable: "--font-sans",
 });
 
-const serif = Newsreader({
+const serif = Lora({
   subsets: ["latin"],
   display: "swap",
+  weight: ["400", "500", "600", "700"],
   style: ["normal", "italic"],
   variable: "--font-serif",
 });

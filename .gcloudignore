@@ -8,11 +8,11 @@ node_modules
 data
 .env
 .env.*
-docs
-e2e
-fixtures
-brand
-desktop
+/brand
+/desktop
+/docs
+/e2e
+/fixtures
 test-results
 playwright-report
 blob-report
