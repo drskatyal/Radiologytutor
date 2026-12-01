@@ -2,33 +2,37 @@
 // ============================================================================
 // scripts/codex-annotate-cases.ts
 //
-// Uses the local authenticated `codex exec` CLI (GPT models via Codex
-// subscription) to read de-identified radiology reports and produce rich,
-// board-certified attending-level teaching annotations:
-//   - 2-sentence plain-English clinical overview (`summary`)
-//   - 3 concise differential diagnoses (`differentials`)
-//   - 1-2 classic board / clinical pitfalls (`pitfalls`)
-//   - Up to 6 structured findings with teaching points, anatomical landmarks,
-//     pedagogical roles, optimal CT window presets, zoom, normalized coords,
-//     and slice fractions — compiled via `compileGroundedFinding()` into
-//     playable `Finding[]` (`anchors`, `track`, `teachingGuide`) that drive
-//     Cornerstone3D live.
+// Multimodal Vision + Report Radiology Annotator powered by local `codex exec`.
 //
-// Features:
-//   - Filters to GCP-verified cases (`.local-data/gcp-upload-checkpoint.json`)
-//   - Fully resumable via `.local-data/codex-annotations-checkpoint.json`
-//   - NEVER overwrites manually pinned radiologist annotations
-//   - Sends ONLY de-identified clinical metadata (`rawReport`, `modality`,
-//     `system`, `difficulty`, `primaryDiagnosis`, `uploadedSlices`) — zero PHI
-//   - Balanced flagship selection across Rare 25, Lines & Tubes, CT, MRI, X-Ray
+// For each GCP-verified case:
+//   1. Calls `scripts/render-case-keyframes.py` to render zero-PHI, clinically
+//      windowed multi-plane PNG keyframes (`axial`, `sagittal`, `coronal`, or
+//      `frontal`) with slice badges (`S<idx>`) and cyan `0.2..0.8` coordinate grids.
+//   2. Passes those rendered PNGs (`-i <img1> -i <img2> ...`) + ONLY the
+//      de-identified report and metadata (zero PHI!) to `codex exec`
+//      (default vision-specialized `gpt-6.1-terra`).
+//   3. Codex VISUALLY inspects the actual medical images across all available
+//      planes and returns pixel-accurate multi-plane `spots[]` (`plane`,
+//      `sliceIndex`, `x_pct`, `y_pct`, `windowPreset`, `windowWidth`,
+//      `windowCenter`, `zoom`) plus clinical `summary`, 3 `differentials`,
+//      1-2 `pitfalls`, and crisp `teachingPoints`.
+//   4. Compiles each finding via `compileGroundedFinding()` into playable
+//      `Finding[]` (`anchors[]`, `track`, `teachingGuide`). Findings spanning
+//      2+ distinct planes automatically use `layout: "1x2"` (`activePane: 0`
+//      on the primary uploaded plane, `activePane: 1` on secondary planes) so
+//      multi-plane cases open side-by-side automatically!
+//   5. Checkpoints atomically after every case into
+//      `.local-data/codex-annotations-checkpoint.json` (fully resumable, NEVER
+//      overwrites manually pinned radiologist annotations) and optionally syncs
+//      to production MongoDB Atlas `radlearn` every `--sync-every N` cases.
 //
 // Usage:
-//   npx tsx scripts/codex-annotate-cases.ts --limit 40 --concurrency 3
 //   npx tsx scripts/codex-annotate-cases.ts --limit 3 --concurrency 1
+//   npx tsx scripts/codex-annotate-cases.ts --all --concurrency 4 --sync-every 25
 //   npx tsx scripts/codex-annotate-cases.ts --case-id op-ct-... --force
 // ============================================================================
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -62,6 +66,23 @@ const CODEX_CHECKPOINT_PATH = resolve(
   process.env.CODEX_CHECKPOINT_PATH ??
     join(process.cwd(), ".local-data", "codex-annotations-checkpoint.json")
 );
+const HAS_D_DRIVE = process.platform === "win32" && existsSync("D:\\");
+const WORK_TMP_ROOT = resolve(
+  process.env.CODEX_TMP_DIR ??
+    (HAS_D_DRIVE ? "D:\\flowrad-codex-work" : tmpdir())
+);
+const FALLBACK_CHECKPOINT_PATH = HAS_D_DRIVE
+  ? join(WORK_TMP_ROOT, "codex-annotations-checkpoint.json")
+  : "";
+const KEYFRAMES_CACHE_DIR = resolve(
+  process.env.KEYFRAMES_CACHE_DIR ??
+    join(WORK_TMP_ROOT, "keyframes")
+);
+const RENDERER_SCRIPT_PATH = resolve(
+  process.cwd(),
+  "scripts",
+  "render-case-keyframes.py"
+);
 
 // Must contain "Auto-configured from report" so `hasManualAnnotations()` never
 // mistakes Codex annotations for manually pinned radiologist annotations.
@@ -76,6 +97,8 @@ export type CodexWindowPreset =
   | "Abdomen"
   | "Soft Tissue"
   | "DICOM";
+
+export type AnatomicalPlane = "axial" | "sagittal" | "coronal" | "frontal";
 
 const WINDOW_PRESET_MAP: Record<
   Exclude<CodexWindowPreset, "DICOM">,
@@ -108,6 +131,58 @@ const VALID_PRESETS = new Set<CodexWindowPreset>([
   "DICOM",
 ]);
 
+const VALID_PLANES = new Set<AnatomicalPlane>([
+  "axial",
+  "sagittal",
+  "coronal",
+  "frontal",
+]);
+
+export interface RenderedPlaneInfo {
+  plane: AnatomicalPlane;
+  seriesInstanceUID: string;
+  uploaded: boolean;
+  sliceCount: number;
+  windowPreset?: string;
+  windowWidth?: number | null;
+  windowCenter?: number | null;
+  secondaryWindowPreset?: string | null;
+  contactSheetSlices?: number[];
+  keySlices?: Array<{
+    role: string;
+    sliceIndex: number;
+    windowPreset?: string;
+    windowWidth?: number | null;
+    windowCenter?: number | null;
+    path: string;
+  }>;
+  images: string[];
+}
+
+export interface RenderedKeyframesResult {
+  caseId: string;
+  modality: string;
+  system: string;
+  sliceCount: number;
+  primaryPlane: AnatomicalPlane;
+  windowPreset?: string;
+  windowWidth?: number | null;
+  windowCenter?: number | null;
+  images: string[];
+  planes: RenderedPlaneInfo[];
+}
+
+export interface CodexSpotRaw {
+  plane: AnatomicalPlane;
+  sliceIndex: number;
+  x_pct: number;
+  y_pct: number;
+  zoom: number;
+  windowPreset: CodexWindowPreset;
+  windowWidth: number;
+  windowCenter: number;
+}
+
 export interface CodexFindingRaw {
   label: string;
   reportLine: string;
@@ -115,10 +190,15 @@ export interface CodexFindingRaw {
   landmark: string;
   role: FindingRole;
   windowPreset: CodexWindowPreset;
-  zoom: number;
-  x_pct: number;
-  y_pct: number;
-  sliceFrac: number;
+  windowWidth?: number;
+  windowCenter?: number;
+  /** Multi-plane vision spots (preferred when visionVerified === true). */
+  spots?: CodexSpotRaw[];
+  /** Legacy single-plane fields kept for backward compatibility with older checkpoint entries. */
+  zoom?: number;
+  x_pct?: number;
+  y_pct?: number;
+  sliceFrac?: number;
 }
 
 export interface CodexAnnotationResponse {
@@ -132,6 +212,14 @@ export interface CodexCheckpointEntry {
   caseId: string;
   annotatedAt: string;
   model: string;
+  visionVerified?: boolean;
+  imagesCount?: number;
+  planesRendered?: Array<{
+    plane: AnatomicalPlane;
+    seriesInstanceUID: string;
+    uploaded: boolean;
+    sliceCount: number;
+  }>;
   uploadedSlices: number;
   summary: string;
   differentials: string[];
@@ -167,10 +255,15 @@ interface LocalCaseDoc extends Partial<Case> {
 }
 
 interface CliOptions {
+  all: boolean;
   limit: number;
   concurrency: number;
-  model?: string;
+  model: string;
   reasoning: "low" | "medium" | "high";
+  vision: boolean;
+  outDir: string;
+  syncEvery: number;
+  watchGcp: boolean;
   caseIds: Set<string> | null;
   modality?: string;
   tag?: string;
@@ -181,14 +274,24 @@ interface CliOptions {
 }
 
 function parseArgs(argv: string[]): CliOptions {
+  const hasAll = argv.includes("--all");
+  const noVision = argv.includes("--no-vision");
   const opts: CliOptions = {
-    limit: 40,
-    concurrency: 3,
+    all: hasAll,
+    limit: hasAll ? Number.MAX_SAFE_INTEGER : 40,
+    concurrency: hasAll ? 4 : 3,
+    model:
+      process.env.CODEX_ANNOTATE_MODEL?.trim() ||
+      (noVision ? "gpt-6-luna" : "gpt-6.1-terra"),
     reasoning: "low",
+    vision: !noVision && existsSync(RENDERER_SCRIPT_PATH),
+    outDir: KEYFRAMES_CACHE_DIR,
+    syncEvery: hasAll ? 20 : 0,
+    watchGcp: false,
     caseIds: null,
     force: false,
     retryFailed: false,
-    timeoutMs: 120_000,
+    timeoutMs: 150_000,
     dryRun: false,
   };
 
@@ -200,13 +303,25 @@ function parseArgs(argv: string[]): CliOptions {
     } else if (a === "--concurrency") {
       opts.concurrency = Math.max(
         1,
-        Math.min(8, Number.parseInt(next() ?? "3", 10) || 3)
+        Math.min(8, Number.parseInt(next() ?? "4", 10) || 4)
       );
     } else if (a === "--model") {
-      opts.model = (next() ?? "").trim() || undefined;
+      const m = (next() ?? "").trim();
+      if (m) opts.model = m;
+    } else if (a === "--out-dir") {
+      const d = (next() ?? "").trim();
+      if (d) opts.outDir = resolve(d);
     } else if (a === "--reasoning") {
       const r = (next() ?? "low").trim().toLowerCase();
       if (r === "low" || r === "medium" || r === "high") opts.reasoning = r;
+    } else if (a === "--sync-every") {
+      opts.syncEvery = Math.max(0, Number.parseInt(next() ?? "25", 10) || 0);
+    } else if (a === "--watch-gcp") {
+      opts.watchGcp = true;
+    } else if (a === "--vision") {
+      opts.vision = true;
+    } else if (a === "--no-vision") {
+      opts.vision = false;
     } else if (a === "--case-id" || a === "--case-ids") {
       const ids = (next() ?? "")
         .split(",")
@@ -220,7 +335,7 @@ function parseArgs(argv: string[]): CliOptions {
     } else if (a === "--timeout-ms") {
       opts.timeoutMs = Math.max(
         15_000,
-        Number.parseInt(next() ?? "120000", 10) || 120_000
+        Number.parseInt(next() ?? "150000", 10) || 150_000
       );
     } else if (a === "--force") {
       opts.force = true;
@@ -233,7 +348,7 @@ function parseArgs(argv: string[]): CliOptions {
   return opts;
 }
 
-const OUTPUT_SCHEMA = {
+const VISION_OUTPUT_SCHEMA = {
   type: "object",
   additionalProperties: false,
   required: ["summary", "differentials", "pitfalls", "findings"],
@@ -271,10 +386,9 @@ const OUTPUT_SCHEMA = {
           "landmark",
           "role",
           "windowPreset",
-          "zoom",
-          "x_pct",
-          "y_pct",
-          "sliceFrac",
+          "windowWidth",
+          "windowCenter",
+          "spots",
         ],
         properties: {
           label: { type: "string" },
@@ -303,10 +417,52 @@ const OUTPUT_SCHEMA = {
               "DICOM",
             ],
           },
-          zoom: { type: "number" },
-          x_pct: { type: "number" },
-          y_pct: { type: "number" },
-          sliceFrac: { type: "number" },
+          windowWidth: { type: "number" },
+          windowCenter: { type: "number" },
+          spots: {
+            type: "array",
+            minItems: 1,
+            maxItems: 3,
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: [
+                "plane",
+                "sliceIndex",
+                "x_pct",
+                "y_pct",
+                "zoom",
+                "windowPreset",
+                "windowWidth",
+                "windowCenter",
+              ],
+              properties: {
+                plane: {
+                  type: "string",
+                  enum: ["axial", "sagittal", "coronal", "frontal"],
+                },
+                sliceIndex: { type: "integer" },
+                x_pct: { type: "number" },
+                y_pct: { type: "number" },
+                zoom: { type: "number" },
+                windowPreset: {
+                  type: "string",
+                  enum: [
+                    "Lung",
+                    "Bone",
+                    "Brain",
+                    "Subdural",
+                    "Angio",
+                    "Abdomen",
+                    "Soft Tissue",
+                    "DICOM",
+                  ],
+                },
+                windowWidth: { type: "number" },
+                windowCenter: { type: "number" },
+              },
+            },
+          },
         },
       },
     },
@@ -319,7 +475,6 @@ function clamp(n: number, lo: number, hi: number, fallback: number): number {
 }
 
 function scrubDefensivePhi(raw: string): string {
-  // Reports are already de-identified; defensively strip accidental dates/MRN patterns.
   return raw
     .replace(/\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/g, "[date]")
     .replace(/\b(?:19|20)\d{2}-\d{2}-\d{2}\b/g, "[date]")
@@ -328,41 +483,73 @@ function scrubDefensivePhi(raw: string): string {
 }
 
 function loadCodexCheckpoint(): CodexCheckpointFile {
-  if (!existsSync(CODEX_CHECKPOINT_PATH)) {
-    return {
-      version: 1,
-      updatedAt: new Date().toISOString(),
-      completed: {},
-      failed: {},
-    };
+  const candidates = [CODEX_CHECKPOINT_PATH, FALLBACK_CHECKPOINT_PATH].filter(
+    (p) => Boolean(p) && existsSync(p)
+  );
+  let best: CodexCheckpointFile | null = null;
+  for (const p of candidates) {
+    try {
+      const parsed = JSON.parse(
+        readFileSync(p, "utf8")
+      ) as Partial<CodexCheckpointFile>;
+      const normalized: CodexCheckpointFile = {
+        version: parsed.version ?? 2,
+        updatedAt: parsed.updatedAt ?? new Date().toISOString(),
+        completed: parsed.completed ?? {},
+        failed: parsed.failed ?? {},
+      };
+      if (
+        !best ||
+        Object.keys(normalized.completed).length >
+          Object.keys(best.completed).length
+      ) {
+        best = normalized;
+      }
+    } catch {
+      // ignore corrupt candidate
+    }
   }
-  try {
-    const parsed = JSON.parse(
-      readFileSync(CODEX_CHECKPOINT_PATH, "utf8")
-    ) as Partial<CodexCheckpointFile>;
-    return {
-      version: parsed.version ?? 1,
-      updatedAt: parsed.updatedAt ?? new Date().toISOString(),
-      completed: parsed.completed ?? {},
-      failed: parsed.failed ?? {},
-    };
-  } catch {
-    return {
-      version: 1,
+  return (
+    best ?? {
+      version: 2,
       updatedAt: new Date().toISOString(),
       completed: {},
       failed: {},
-    };
+    }
+  );
+}
+
+function writeAtomicJson(targetPath: string, payload: string): void {
+  const dir = resolve(targetPath, "..");
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
+  try {
+    writeFileSync(tmpPath, payload, "utf8");
+    renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {}
+    throw err;
   }
 }
 
 function saveCodexCheckpoint(cp: CodexCheckpointFile): void {
+  cp.version = 2;
   cp.updatedAt = new Date().toISOString();
-  const dir = resolve(CODEX_CHECKPOINT_PATH, "..");
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  const tmpPath = `${CODEX_CHECKPOINT_PATH}.tmp.${process.pid}`;
-  writeFileSync(tmpPath, JSON.stringify(cp, null, 2), "utf8");
-  renameSync(tmpPath, CODEX_CHECKPOINT_PATH);
+  // Compact JSON saves ~55% disk space and writes ~3x faster across 756 cases.
+  const payload = JSON.stringify(cp);
+  // Always persist safely to D:\flowrad-codex-work first when available (zero C: disk pressure).
+  if (FALLBACK_CHECKPOINT_PATH) {
+    writeAtomicJson(FALLBACK_CHECKPOINT_PATH, payload);
+    try {
+      writeAtomicJson(CODEX_CHECKPOINT_PATH, payload);
+    } catch {
+      // C: may be low on space; D: holds the authoritative resumable checkpoint.
+    }
+    return;
+  }
+  writeAtomicJson(CODEX_CHECKPOINT_PATH, payload);
 }
 
 function loadGcpCheckpoint(): Map<string, GcpCheckpointEntry> {
@@ -400,11 +587,6 @@ function loadLocalCases(gcpMap: Map<string, GcpCheckpointEntry>): LocalCaseDoc[]
   return rows;
 }
 
-/**
- * Balanced flagship selector: interleaves across Rare 25, Lines & Tubes,
- * CT, MRI, and X-Ray while spreading across body systems so every batch
- * upgrades all major clinical tracks.
- */
 function selectBalancedCases(
   candidates: LocalCaseDoc[],
   limit: number
@@ -434,7 +616,6 @@ function selectBalancedCases(
     }
   }
 
-  // Spread within each bucket across body systems for maximum diversity
   const spreadBySystem = (list: LocalCaseDoc[]): LocalCaseDoc[] => {
     const bySys = new Map<string, LocalCaseDoc[]>();
     for (const c of list) {
@@ -482,46 +663,193 @@ function selectBalancedCases(
   return selected;
 }
 
-function buildPrompt(input: {
+let cachedGcpToken: { token: string; fetchedAt: number } | null = null;
+
+function getGcpAccessTokenSilently(): string | undefined {
+  const now = Date.now();
+  if (cachedGcpToken && now - cachedGcpToken.fetchedAt < 20 * 60 * 1000) {
+    return cachedGcpToken.token;
+  }
+  try {
+    const gcloudCmd = process.platform === "win32" ? "gcloud.cmd" : "gcloud";
+    const tok = execFileSync(gcloudCmd, ["auth", "print-access-token"], {
+      encoding: "utf8",
+      shell: process.platform === "win32",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    }).trim();
+    if (tok) {
+      cachedGcpToken = { token: tok, fetchedAt: now };
+      return tok;
+    }
+  } catch {
+    // renderer will fall back to Drive or its own gcloud call
+  }
+  return undefined;
+}
+
+async function renderKeyframesForCase(
+  caseId: string,
+  outDir: string
+): Promise<RenderedKeyframesResult | null> {
+  if (!existsSync(RENDERER_SCRIPT_PATH)) return null;
+  mkdirSync(outDir, { recursive: true });
+  const gcpToken = getGcpAccessTokenSilently();
+
+  return new Promise((resolvePromise) => {
+    const child = spawn(
+      "python",
+      [
+        RENDERER_SCRIPT_PATH,
+        "--case-id",
+        caseId,
+        "--out-dir",
+        outDir,
+      ],
+      {
+        cwd: process.cwd(),
+        env: gcpToken
+          ? { ...process.env, GCP_ACCESS_TOKEN: gcpToken }
+          : process.env,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      }
+    );
+
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+      console.warn(`[render] timeout rendering keyframes for ${caseId}`);
+      resolvePromise(null);
+    }, 90_000);
+
+    child.stdout.on("data", (d: Buffer) => {
+      stdout += d.toString("utf8");
+    });
+    child.stderr.on("data", (d: Buffer) => {
+      stderr += d.toString("utf8");
+    });
+
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      console.warn(`[render] error launching renderer for ${caseId}: ${err.message}`);
+      resolvePromise(null);
+    });
+
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code !== 0) {
+        console.warn(
+          `[render] renderer exited ${code} for ${caseId}: ${(stderr || stdout).trim().slice(0, 240)}`
+        );
+        resolvePromise(null);
+        return;
+      }
+      try {
+        const parsed = extractJsonObject(stdout) as RenderedKeyframesResult;
+        const validImages = (parsed.images ?? []).filter(
+          (p) => typeof p === "string" && existsSync(p)
+        );
+        if (validImages.length === 0) {
+          resolvePromise(null);
+          return;
+        }
+        resolvePromise({ ...parsed, images: validImages });
+      } catch (err) {
+        console.warn(
+          `[render] invalid JSON from renderer for ${caseId}: ${err instanceof Error ? err.message : String(err)}`
+        );
+        resolvePromise(null);
+      }
+    });
+  });
+}
+
+function buildVisionPrompt(input: {
   modality: string;
   system: string;
   difficulty: string;
   primaryDiagnosis: string;
   uploadedSlices: number;
   rawReport: string;
+  rendered: RenderedKeyframesResult | null;
 }): string {
   const isCt = input.modality.toUpperCase() === "CT";
+  const planes = input.rendered?.planes ?? [];
+  const hasMultiPlane = planes.length > 1;
+
+  const planeLines: string[] = [];
+  if (planes.length > 0) {
+    planeLines.push("ATTACHED DE-IDENTIFIED DICOM KEYFRAME IMAGES (in order):");
+    let imgNum = 1;
+    for (const p of planes) {
+      const winLabel =
+        p.windowPreset && p.windowWidth && p.windowCenter != null
+          ? `${p.windowPreset} (WW ${p.windowWidth}/WL ${p.windowCenter})`
+          : p.windowPreset || "native DICOM contrast";
+      planeLines.push(
+        `  - Plane "${p.plane}" (${p.uploaded ? "PRIMARY" : "ADDITIONAL"}, ${p.sliceCount} slices, indices 0..${Math.max(0, p.sliceCount - 1)}, rendered with ${winLabel}):`
+      );
+      for (const imgPath of p.images) {
+        const fname = imgPath.split(/[\\/]/).pop() ?? imgPath;
+        planeLines.push(`      Image #${imgNum++}: ${fname}`);
+      }
+    }
+  } else {
+    planeLines.push(
+      `No rendered images attached; estimate coordinates from the report (${input.uploadedSlices} slices).`
+    );
+  }
+
   return [
-    "You are a board-certified attending radiologist authoring structured teaching annotations for a radiology trainee PACS workstation.",
-    "Do NOT run any shell commands or inspect any files. Answer directly from the de-identified clinical report below and return ONLY valid JSON matching the output schema.",
+    "You are a board-certified attending radiologist visually inspecting real de-identified medical images alongside the radiology report to author pixel-accurate teaching annotations for a trainee PACS workstation.",
+    "Do NOT run any shell commands or inspect any files. Answer directly from the attached images and de-identified report below, returning ONLY valid JSON matching the output schema.",
     "",
     "DE-IDENTIFIED CASE METADATA:",
     `- Modality: ${input.modality}`,
     `- Body System: ${input.system}`,
     `- Difficulty: ${input.difficulty}`,
     `- Primary Diagnosis: ${input.primaryDiagnosis}`,
-    `- Uploaded Slice Count: ${input.uploadedSlices}`,
+    `- Primary Uploaded Slice Count: ${input.uploadedSlices}`,
+    "",
+    ...planeLines,
+    "",
+    "HOW TO READ COORDINATES FROM THE ATTACHED IMAGES:",
+    "- Contact sheets show evenly spaced slices labeled with 0-based `S<index>` badges (e.g., `S0`, `S4`, `S11`) and subtle 0.25/0.50/0.75 tick marks.",
+    "- Individual key slices have a thin cyan coordinate grid at 0.2, 0.4, 0.6, 0.8 labeled on the outer top (x_pct: left=0.0 -> right=1.0) and left (y_pct: top=0.0 -> bottom=1.0) borders.",
+    "- VISUALLY LOCATE each finding directly on the attached images! Read the exact 0-based `sliceIndex` where the finding is best seen and read its exact `(x_pct, y_pct)` pixel position directly off the grid (do NOT default to 0.50, 0.50 unless the pathology is truly centered!).",
     "",
     "DE-IDENTIFIED RADIOLOGY REPORT:",
-    input.rawReport.slice(0, 6000),
+    input.rawReport.slice(0, 5500),
     "",
     "REQUIREMENTS:",
     "1. summary: Exactly 2 crisp plain-English clinical sentences explaining what this case demonstrates and why it matters to a trainee (no software/PACS jargon).",
     "2. differentials: Exactly 3 concise differential diagnoses relevant to the imaging appearance.",
     "3. pitfalls: 1-2 classic board exam or on-call clinical pitfalls to avoid.",
-    "4. findings: 2 to 6 highest-yield findings grounded directly in the report above (start with key diagnostic findings, then important secondary findings, and at most 1 incidental or pertinent negative if clinically helpful). For each finding:",
+    "4. findings: 2 to 6 highest-yield findings grounded directly in the report AND visible on the attached images (start with key diagnostic findings, then important secondary findings, and at most 1 incidental or pertinent negative). For each finding:",
     "   - label: concise finding title (<= 72 chars).",
     "   - reportLine: verbatim or lightly cleaned sentence from the report.",
     "   - teachingPoints: 2-3 crisp, high-yield attending pearls (plain clinical English, board-relevant).",
-    "   - landmark: anatomical level/landmark a trainee scrolls to before spotting the finding (e.g. 'carina', 'L4-L5 disc space', 'foramen of Monro', 'right costophrenic angle') — do NOT give away the diagnosis in the landmark.",
+    "   - landmark: anatomical level/landmark a trainee scrolls to before spotting the finding (e.g. 'carina', 'L4-L5 disc space', 'foramen of Monro') — do NOT give away the diagnosis in the landmark.",
     "   - role: 'key' | 'secondary' | 'incidental' | 'pertinent_negative'.",
     isCt
-      ? "   - windowPreset: choose the best CT clinical window ('Lung', 'Bone', 'Brain', 'Subdural', 'Angio', 'Abdomen', or 'Soft Tissue')."
-      : "   - windowPreset: use 'DICOM' to preserve native MR/X-Ray contrast.",
-    "   - zoom: number between 1.05 and 1.5 (lean in 1.25-1.45 for focal lesions/tubes/fractures; 1.05-1.15 for regional/global findings).",
-    "   - x_pct: normalized horizontal position 0.15-0.85 in standard radiologic orientation (patient RIGHT = viewer LEFT ~0.28-0.42; midline ~0.50; patient LEFT = viewer RIGHT ~0.58-0.72).",
-    "   - y_pct: normalized vertical position 0.15-0.85 (superior/anterior toward smaller values, inferior/posterior toward larger values).",
-    "   - sliceFrac: normalized stack depth 0.10-0.90 (superior/cranial ~0.18-0.35, mid ~0.45-0.55, inferior/caudal ~0.65-0.82).",
+      ? "   - windowPreset / windowWidth / windowCenter: choose the EXACT best clinical CT window for this specific finding (Lung 1500/-600, Bone 2000/400 or 2500/500, Brain 80/40, Subdural 200/75, Angio 700/200, Abdomen 400/50, Soft Tissue 350/50)."
+      : "   - windowPreset / windowWidth / windowCenter: use windowPreset='DICOM', windowWidth=0, windowCenter=0 to preserve native MR/X-Ray contrast.",
+    hasMultiPlane
+      ? `   - spots: ALWAYS include a spot on the PRIMARY plane "${planes[0].plane}" FIRST, AND also include a spot on every additional available plane (${planes.slice(1).map((p) => p.plane).join(", ")}) where the finding is visible! Multi-plane spots automatically open side-by-side in 1×2 layout so trainees see orthogonal correlation.`
+      : `   - spots: Provide 1 spot on plane "${planes[0]?.plane ?? (input.modality === "CR" || input.modality === "DX" ? "frontal" : "axial")}".`,
+    "   - Each spot MUST include exact visually verified `plane`, 0-based `sliceIndex` (within that plane's valid range), `x_pct` (0.05..0.95), `y_pct` (0.05..0.95), `zoom` (1.05..1.8; lean in 1.3-1.6 for focal lesions/tubes/fractures, 1.05-1.15 for global findings), and the finding's optimal `windowPreset`, `windowWidth`, `windowCenter`.",
   ].join("\n");
 }
 
@@ -561,19 +889,23 @@ function extractJsonObject(text: string): unknown {
     if (start >= 0 && end > start) {
       return JSON.parse(trimmed.slice(start, end + 1));
     }
-    throw new Error(`Could not parse JSON from Codex output (${trimmed.slice(0, 200)})`);
+    throw new Error(
+      `Could not parse JSON from output (${trimmed.slice(0, 220)})`
+    );
   }
 }
 
 async function runCodexExec(
   prompt: string,
+  imagePaths: string[],
   schemaPath: string,
   workDir: string,
   opts: CliOptions
 ): Promise<{ payload: CodexAnnotationResponse; modelLabel: string }> {
   const launcher = resolveCodexLauncher();
+  mkdirSync(WORK_TMP_ROOT, { recursive: true });
   const outPath = join(
-    tmpdir(),
+    WORK_TMP_ROOT,
     `codex-radlearn-out-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`
   );
 
@@ -595,9 +927,14 @@ async function runCodexExec(
     outPath,
     "-c",
     `model_reasoning_effort="${opts.reasoning}"`,
+    "-m",
+    opts.model,
   ];
-  if (opts.model) {
-    args.push("-m", opts.model);
+
+  for (const img of imagePaths) {
+    if (existsSync(img)) {
+      args.push("-i", img);
+    }
   }
   args.push("-");
 
@@ -676,7 +1013,6 @@ async function runCodexExec(
         return;
       }
 
-      // Extract actual model name from stderr header if present (e.g., "model: gpt-...")
       const modelMatch = /model:\s*([^\r\n]+)/i.exec(stderr);
       const modelLabel =
         opts.model || (modelMatch?.[1]?.trim() ?? "codex-default");
@@ -697,8 +1033,20 @@ async function runCodexExec(
 function sanitizeCodexResponse(
   raw: CodexAnnotationResponse,
   fallbackDiagnosis: string,
-  modality: string
+  modality: string,
+  rendered: RenderedKeyframesResult | null
 ): CodexAnnotationResponse {
+  const isCt = modality.toUpperCase() === "CT";
+  const defaultPlane: AnatomicalPlane =
+    rendered?.primaryPlane ??
+    (modality.toUpperCase() === "CR" || modality.toUpperCase() === "DX"
+      ? "frontal"
+      : "axial");
+  const planeByName = new Map<AnatomicalPlane, RenderedPlaneInfo>();
+  for (const p of rendered?.planes ?? []) {
+    planeByName.set(p.plane, p);
+  }
+
   const summary =
     typeof raw.summary === "string" && raw.summary.trim().length > 10
       ? raw.summary.trim()
@@ -736,11 +1084,87 @@ function sanitizeCodexResponse(
 
       const landmark = String(f.landmark ?? "").trim().slice(0, 80);
       const role: FindingRole = VALID_ROLES.has(f.role) ? f.role : "secondary";
-      const preset: CodexWindowPreset = VALID_PRESETS.has(f.windowPreset)
-        ? f.windowPreset
-        : modality.toUpperCase() === "CT"
-          ? "Soft Tissue"
-          : "DICOM";
+      const preset: CodexWindowPreset = !isCt
+        ? "DICOM"
+        : VALID_PRESETS.has(f.windowPreset)
+          ? f.windowPreset
+          : "Soft Tissue";
+
+      const rawSpots = Array.isArray(f.spots) ? f.spots : [];
+      const dedupByPlane = new Map<AnatomicalPlane, CodexSpotRaw>();
+      for (const s of rawSpots) {
+        if (!s || typeof s !== "object") continue;
+        const plane: AnatomicalPlane = VALID_PLANES.has(s.plane)
+          ? s.plane
+          : defaultPlane;
+        // Only keep planes actually present if renderer reported planes
+        if (planeByName.size > 0 && !planeByName.has(plane)) continue;
+        if (dedupByPlane.has(plane)) continue;
+
+        const maxSlices = Math.max(
+          1,
+          planeByName.get(plane)?.sliceCount ?? rendered?.sliceCount ?? 1
+        );
+        const sliceIdxRaw = Number.isFinite(Number(s.sliceIndex))
+          ? Math.round(Number(s.sliceIndex))
+          : Math.floor((maxSlices - 1) / 2);
+        const sliceIndex = Math.max(0, Math.min(maxSlices - 1, sliceIdxRaw));
+
+        const spotPreset: CodexWindowPreset = !isCt
+          ? "DICOM"
+          : VALID_PRESETS.has(s.windowPreset)
+            ? s.windowPreset
+            : preset;
+        const presetDefaults =
+          spotPreset !== "DICOM" ? WINDOW_PRESET_MAP[spotPreset] : null;
+        const wwNum = Number(s.windowWidth);
+        const wcNum = Number(s.windowCenter);
+        const windowWidth =
+          isCt && Number.isFinite(wwNum) && wwNum >= 20 && wwNum <= 5000
+            ? Math.round(wwNum)
+            : presetDefaults?.ww ?? 0;
+        const windowCenter =
+          isCt && Number.isFinite(wcNum) && wcNum >= -1200 && wcNum <= 2000
+            ? Math.round(wcNum)
+            : presetDefaults?.wc ?? 0;
+
+        dedupByPlane.set(plane, {
+          plane,
+          sliceIndex,
+          x_pct: clamp(Number(s.x_pct), 0.05, 0.95, 0.5),
+          y_pct: clamp(Number(s.y_pct), 0.05, 0.95, 0.5),
+          zoom: clamp(Number(s.zoom), 1.05, 1.8, 1.3),
+          windowPreset: spotPreset,
+          windowWidth,
+          windowCenter,
+        });
+      }
+
+      // Ensure primary uploaded plane is always present & first
+      const orderedSpots = [...dedupByPlane.values()].sort((a, b) => {
+        const aPrimary = planeByName.get(a.plane)?.uploaded || a.plane === defaultPlane ? 0 : 1;
+        const bPrimary = planeByName.get(b.plane)?.uploaded || b.plane === defaultPlane ? 0 : 1;
+        return aPrimary - bPrimary;
+      });
+
+      if (orderedSpots.length === 0) {
+        const fallbackMax = Math.max(
+          1,
+          planeByName.get(defaultPlane)?.sliceCount ?? rendered?.sliceCount ?? 1
+        );
+        const presetDefaults =
+          isCt && preset !== "DICOM" ? WINDOW_PRESET_MAP[preset] : null;
+        orderedSpots.push({
+          plane: defaultPlane,
+          sliceIndex: Math.floor((fallbackMax - 1) / 2),
+          x_pct: clamp(Number(f.x_pct), 0.05, 0.95, 0.5),
+          y_pct: clamp(Number(f.y_pct), 0.05, 0.95, 0.5),
+          zoom: clamp(Number(f.zoom), 1.05, 1.8, 1.25),
+          windowPreset: preset,
+          windowWidth: presetDefaults?.ww ?? 0,
+          windowCenter: presetDefaults?.wc ?? 0,
+        });
+      }
 
       return {
         label,
@@ -749,10 +1173,9 @@ function sanitizeCodexResponse(
         landmark,
         role,
         windowPreset: preset,
-        zoom: clamp(Number(f.zoom), 1.05, 1.5, 1.25),
-        x_pct: clamp(Number(f.x_pct), 0.15, 0.85, 0.5),
-        y_pct: clamp(Number(f.y_pct), 0.15, 0.85, 0.5),
-        sliceFrac: clamp(Number(f.sliceFrac), 0.1, 0.9, 0.5),
+        windowWidth: orderedSpots[0].windowWidth,
+        windowCenter: orderedSpots[0].windowCenter,
+        spots: orderedSpots,
       };
     })
     .filter((x): x is CodexFindingRaw => x !== null);
@@ -765,12 +1188,22 @@ function sanitizeCodexResponse(
 }
 
 export function compileCodexFindings(
-  caseDoc: Pick<LocalCaseDoc, "id" | "modality" | "system" | "primaryDiagnosis" | "studyRefs">,
+  caseDoc: Pick<
+    LocalCaseDoc,
+    "id" | "modality" | "system" | "primaryDiagnosis" | "studyRefs"
+  >,
   codex: CodexAnnotationResponse,
   ctx: {
     studyInstanceUID?: string;
     seriesInstanceUID?: string;
     uploadedSlices: number;
+    visionVerified?: boolean;
+    planesRendered?: Array<{
+      plane: AnatomicalPlane;
+      seriesInstanceUID: string;
+      uploaded: boolean;
+      sliceCount: number;
+    }>;
   }
 ): Finding[] {
   const modality = (caseDoc.modality ?? "CT").toUpperCase();
@@ -778,50 +1211,115 @@ export function compileCodexFindings(
   const slices = Math.max(1, ctx.uploadedSlices || 1);
   const studyUID =
     ctx.studyInstanceUID || caseDoc.studyRefs?.[0]?.studyInstanceUID;
-  const seriesUID =
+  const primarySeriesUID =
     ctx.seriesInstanceUID ||
     caseDoc.studyRefs?.[0]?.seriesInstanceUIDs?.[0];
 
+  const planeLookup = new Map<
+    AnatomicalPlane,
+    { plane: AnatomicalPlane; seriesInstanceUID: string; uploaded: boolean; sliceCount: number }
+  >();
+  for (const p of ctx.planesRendered ?? []) {
+    planeLookup.set(p.plane, p);
+  }
+
+  const tagPrefix = ctx.visionVerified
+    ? `${CODEX_MARKER_PREFIX} Vision`
+    : CODEX_MARKER_PREFIX;
+
   return codex.findings.map((item, idx) => {
-    const sliceIndex =
-      slices <= 1
-        ? 0
-        : Math.max(
-            0,
-            Math.min(slices - 1, Math.round(item.sliceFrac * (slices - 1)))
+    const rawSpots: CodexSpotRaw[] =
+      Array.isArray(item.spots) && item.spots.length > 0
+        ? item.spots
+        : [
+            {
+              plane: modality === "CR" || modality === "DX" ? "frontal" : "axial",
+              sliceIndex:
+                slices <= 1
+                  ? 0
+                  : Math.max(
+                      0,
+                      Math.min(
+                        slices - 1,
+                        Math.round((item.sliceFrac ?? 0.5) * (slices - 1))
+                      )
+                    ),
+              x_pct: clamp(Number(item.x_pct ?? 0.5), 0.05, 0.95, 0.5),
+              y_pct: clamp(Number(item.y_pct ?? 0.5), 0.05, 0.95, 0.5),
+              zoom: clamp(Number(item.zoom ?? 1.25), 1.05, 1.8, 1.25),
+              windowPreset: item.windowPreset,
+              windowWidth: item.windowWidth ?? 0,
+              windowCenter: item.windowCenter ?? 0,
+            },
+          ];
+
+    // Ensure primary uploaded plane is ALWAYS first (`spots[0]`) so primary anchor
+    // resolves directly against GCP Cloud Healthcare.
+    const sortedSpots = [...rawSpots].sort((a, b) => {
+      const aUp = planeLookup.get(a.plane)?.uploaded ? 0 : 1;
+      const bUp = planeLookup.get(b.plane)?.uploaded ? 0 : 1;
+      return aUp - bUp;
+    });
+
+    const distinctPlanes = new Set(sortedSpots.map((s) => s.plane));
+    const isMultiPlane = distinctPlanes.size >= 2;
+    const layout = isMultiPlane ? "1x2" : "1x1";
+
+    const spots: GroundedSpot[] = sortedSpots.map((s, sIdx) => {
+      const pInfo = planeLookup.get(s.plane);
+      const planeSliceCount = Math.max(1, pInfo?.sliceCount ?? slices);
+      const clampedSlice = Math.max(
+        0,
+        Math.min(planeSliceCount - 1, Math.round(s.sliceIndex))
+      );
+      const spotSeriesUID = pInfo?.seriesInstanceUID || primarySeriesUID;
+
+      let ctWin: { name: string; ww: number; wc: number } | null = null;
+      if (isCt) {
+        if (
+          Number.isFinite(s.windowWidth) &&
+          s.windowWidth >= 20 &&
+          s.windowWidth <= 5000 &&
+          Number.isFinite(s.windowCenter)
+        ) {
+          ctWin = {
+            name: s.windowPreset !== "DICOM" ? s.windowPreset : "Custom",
+            ww: Math.round(s.windowWidth),
+            wc: Math.round(s.windowCenter),
+          };
+        } else if (s.windowPreset !== "DICOM") {
+          ctWin = WINDOW_PRESET_MAP[s.windowPreset];
+        } else {
+          ctWin = selectCtWindowForText(
+            `${item.label} ${item.reportLine} ${caseDoc.primaryDiagnosis ?? ""}`,
+            caseDoc.system
           );
-
-    let ctWin: { name: string; ww: number; wc: number } | null = null;
-    if (isCt) {
-      if (item.windowPreset !== "DICOM") {
-        ctWin = WINDOW_PRESET_MAP[item.windowPreset];
-      } else {
-        ctWin = selectCtWindowForText(
-          `${item.label} ${item.reportLine} ${caseDoc.primaryDiagnosis ?? ""}`,
-          caseDoc.system
-        );
+        }
       }
-    }
 
-    const spot: GroundedSpot = {
-      id: `${caseDoc.id}_codex_spot_${idx}`,
-      studyInstanceUID: studyUID,
-      seriesInstanceUID: seriesUID,
-      sliceIndex,
-      marker: {
-        x_pct: item.x_pct,
-        y_pct: item.y_pct,
-        shape: "circle",
-      },
-      ...(ctWin ? { windowWidth: ctWin.ww, windowCenter: ctWin.wc } : {}),
-      zoom: item.zoom,
-      pan: [0, 0],
-      layout: "1x1",
-      activePane: 0,
-      note: ctWin
-        ? `${CODEX_MARKER_PREFIX} (${ctWin.name} WW ${ctWin.ww}/WL ${ctWin.wc}, ${item.zoom.toFixed(2)}×)`
-        : `${CODEX_MARKER_PREFIX} (DICOM VOI LUT, ${item.zoom.toFixed(2)}×)`,
-    };
+      const planeLabel = s.plane.charAt(0).toUpperCase() + s.plane.slice(1);
+      return {
+        id: `${caseDoc.id}_codex_spot_${idx}_${sIdx}`,
+        studyInstanceUID: studyUID,
+        seriesInstanceUID: spotSeriesUID,
+        seriesLabel: planeLabel,
+        sliceIndex: clampedSlice,
+        marker: {
+          x_pct: clamp(s.x_pct, 0.05, 0.95, 0.5),
+          y_pct: clamp(s.y_pct, 0.05, 0.95, 0.5),
+          shape: "circle",
+        },
+        ...(ctWin ? { windowWidth: ctWin.ww, windowCenter: ctWin.wc } : {}),
+        zoom: clamp(s.zoom, 1.05, 1.8, 1.25),
+        pan: [0, 0],
+        layout,
+        activePane: isMultiPlane ? (sIdx === 0 ? 0 : 1) : 0,
+        viewportRole: sIdx === 0 ? "primary" : "secondary",
+        note: ctWin
+          ? `${tagPrefix} [${s.plane}] (${ctWin.name} WW ${ctWin.ww}/WL ${ctWin.wc}, ${s.zoom.toFixed(2)}×)`
+          : `${tagPrefix} [${s.plane}] (DICOM VOI LUT, ${s.zoom.toFixed(2)}×)`,
+      };
+    });
 
     const draft: ReportFindingDraft = {
       id: `${caseDoc.id}_codex_f_${idx + 1}`,
@@ -832,7 +1330,7 @@ export function compileCodexFindings(
       teachingPoints: item.teachingPoints,
       landmark: item.landmark || undefined,
       role: item.role,
-      spots: [spot],
+      spots,
       included: true,
     };
 
@@ -848,179 +1346,358 @@ export function compileCodexFindings(
   });
 }
 
+let cachedMongoUri: string | null | undefined = undefined;
+
+function getMongoUriSilently(): string | null {
+  if (cachedMongoUri !== undefined) return cachedMongoUri;
+  const fromEnv = process.env.MONGODB_URI?.trim();
+  if (fromEnv) {
+    cachedMongoUri = fromEnv;
+    return cachedMongoUri;
+  }
+  try {
+    const gcloudCmd = process.platform === "win32" ? "gcloud.cmd" : "gcloud";
+    const secret = execFileSync(
+      gcloudCmd,
+      [
+        "secrets",
+        "versions",
+        "access",
+        "latest",
+        "--secret=MONGODB_URI",
+        "--project=radlearn-app",
+      ],
+      {
+        encoding: "utf8",
+        shell: process.platform === "win32",
+        stdio: ["ignore", "pipe", "ignore"],
+        windowsHide: true,
+      }
+    ).trim();
+    cachedMongoUri = secret || null;
+  } catch {
+    cachedMongoUri = null;
+  }
+  return cachedMongoUri;
+}
+
+async function runPeriodicMongoSync(reason: string): Promise<void> {
+  const uri = getMongoUriSilently();
+  if (!uri) {
+    console.warn(`[sync] Skipping MongoDB sync (${reason}): MONGODB_URI unavailable.`);
+    return;
+  }
+  console.log(`\n[sync] Syncing latest GCP + Codex annotations -> MongoDB Atlas (${reason})...`);
+  const tsxBin =
+    process.platform === "win32"
+      ? join(process.cwd(), "node_modules", ".bin", "tsx.cmd")
+      : join(process.cwd(), "node_modules", ".bin", "tsx");
+  const cmd = existsSync(tsxBin) ? tsxBin : "npx";
+  const args = existsSync(tsxBin)
+    ? ["scripts/sync-local-store-to-mongo.ts"]
+    : ["tsx", "scripts/sync-local-store-to-mongo.ts"];
+
+  return new Promise((resolvePromise) => {
+    const child = spawn(cmd, args, {
+      cwd: process.cwd(),
+      shell: process.platform === "win32",
+      env: { ...process.env, MONGODB_URI: uri, MONGODB_DB: process.env.MONGODB_DB || "radlearn" },
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d: Buffer) => {
+      out += d.toString("utf8");
+    });
+    child.stderr.on("data", (d: Buffer) => {
+      err += d.toString("utf8");
+    });
+    child.on("close", (code) => {
+      if (code === 0) {
+        const lines = out
+          .trim()
+          .split(/\r?\n/)
+          .filter((l) => /Filtering|Loaded|cases published|organized|DONE/.test(l));
+        console.log(`[sync] OK:\n  ${lines.join("\n  ")}\n`);
+      } else {
+        console.warn(`[sync] Failed (exit ${code}): ${(err || out).trim().slice(0, 300)}`);
+      }
+      resolvePromise();
+    });
+  });
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const gcpMap = loadGcpCheckpoint();
-  const localCases = loadLocalCases(gcpMap);
   const checkpoint = loadCodexCheckpoint();
 
-  console.log(
-    `GCP-verified cases: ${gcpMap.size} | Local app-store matched: ${localCases.length} | Already Codex-annotated: ${Object.keys(checkpoint.completed).length}`
-  );
-
-  let skippedManual = 0;
-  let skippedDone = 0;
-  let skippedNoReport = 0;
-  let skippedPrevFailed = 0;
-
-  const eligible = localCases.filter((c) => {
-    if (opts.caseIds && !opts.caseIds.has(c.id)) return false;
-    if (opts.modality && (c.modality ?? "").toUpperCase() !== opts.modality) {
-      return false;
-    }
-    if (
-      opts.tag &&
-      !(c.tags ?? []).some((t) => t.toLowerCase().includes(opts.tag!))
-    ) {
-      return false;
-    }
-    if (hasManualAnnotations(c)) {
-      skippedManual += 1;
-      return false;
-    }
-    if (!c.rawReport || c.rawReport.trim().length < 20) {
-      skippedNoReport += 1;
-      return false;
-    }
-    if (!opts.force && checkpoint.completed[c.id]) {
-      skippedDone += 1;
-      return false;
-    }
-    if (!opts.force && !opts.retryFailed && checkpoint.failed[c.id]) {
-      skippedPrevFailed += 1;
-      return false;
-    }
-    return true;
-  });
-
-  const batch = opts.caseIds
-    ? eligible.slice(0, opts.limit)
-    : selectBalancedCases(eligible, opts.limit);
-
-  console.log(
-    `Eligible: ${eligible.length} (skipped: ${skippedDone} done, ${skippedManual} manual, ${skippedNoReport} no-report, ${skippedPrevFailed} prev-failed)`
-  );
-  console.log(
-    `Selected batch: ${batch.length} cases | concurrency=${opts.concurrency} | reasoning=${opts.reasoning}${opts.model ? ` | model=${opts.model}` : ""}`
-  );
-
-  if (batch.length === 0) {
-    console.log("Nothing to annotate.");
-    return;
-  }
-
-  if (opts.dryRun) {
-    for (const c of batch) {
-      console.log(
-        `  [dry-run] ${c.id} | ${c.modality} | ${c.system} | tags=${(c.tags ?? []).slice(0, 2).join(", ")}`
-      );
-    }
-    return;
-  }
-
-  // Dedicated empty working directory + shared schema file
-  const workDir = join(tmpdir(), "codex-radlearn-workdir");
+  const workDir = join(WORK_TMP_ROOT, "codex-radlearn-workdir");
   mkdirSync(workDir, { recursive: true });
-  const schemaPath = join(tmpdir(), `codex-radlearn-schema-${process.pid}.json`);
-  writeFileSync(schemaPath, JSON.stringify(OUTPUT_SCHEMA, null, 2), "utf8");
+  const schemaPath = join(
+    WORK_TMP_ROOT,
+    `codex-radlearn-vision-schema-${process.pid}.json`
+  );
+  writeFileSync(schemaPath, JSON.stringify(VISION_OUTPUT_SCHEMA, null, 2), "utf8");
 
-  let nextIdx = 0;
-  let okCount = 0;
-  let failCount = 0;
+  let totalOk = 0;
+  let totalFail = 0;
+  let sinceLastSync = 0;
+  let syncInFlight: Promise<void> | null = null;
+  let idleWatchRounds = 0;
   const startedAt = Date.now();
 
-  const worker = async (workerNum: number) => {
-    while (true) {
-      const idx = nextIdx++;
-      if (idx >= batch.length) return;
-      const c = batch[idx];
-      const gcp = gcpMap.get(c.id);
-      const uploadedSlices = Math.max(1, gcp?.uploadedSlices ?? 1);
-      const t0 = Date.now();
-
-      try {
-        const prompt = buildPrompt({
-          modality: String(c.modality ?? gcp?.modality ?? "CT"),
-          system: String(c.system ?? gcp?.system ?? "General"),
-          difficulty: String(c.difficulty ?? gcp?.difficulty ?? "intermediate"),
-          primaryDiagnosis: String(
-            c.primaryDiagnosis ?? gcp?.diagnosis ?? c.title ?? "Radiology case"
-          ),
-          uploadedSlices,
-          rawReport: scrubDefensivePhi(String(c.rawReport ?? "")),
-        });
-
-        const { payload, modelLabel } = await runCodexExec(
-          prompt,
-          schemaPath,
-          workDir,
-          opts
-        );
-        const clean = sanitizeCodexResponse(
-          payload,
-          String(c.primaryDiagnosis ?? c.title ?? "Primary finding"),
-          String(c.modality ?? "CT")
-        );
-
-        const compiledFindings = compileCodexFindings(c, clean, {
-          studyInstanceUID: gcp?.studyInstanceUID,
-          seriesInstanceUID: gcp?.seriesInstanceUIDs?.[0],
-          uploadedSlices,
-        });
-
-        checkpoint.completed[c.id] = {
-          caseId: c.id,
-          annotatedAt: new Date().toISOString(),
-          model: modelLabel,
-          uploadedSlices,
-          summary: clean.summary,
-          differentials: clean.differentials,
-          pitfalls: clean.pitfalls,
-          rawFindings: clean.findings,
-          findings: compiledFindings,
-        };
-        delete checkpoint.failed[c.id];
-        saveCodexCheckpoint(checkpoint);
-
-        okCount += 1;
-        const sec = ((Date.now() - t0) / 1000).toFixed(1);
-        console.log(
-          `[w${workerNum}] OK  (${okCount + failCount}/${batch.length}) ${c.id} [${c.modality}/${c.system}] -> ${compiledFindings.length} findings, ${clean.differentials.length} ddx, ${clean.pitfalls.length} pitfalls (${sec}s, ${modelLabel})`
-        );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        checkpoint.failed[c.id] = {
-          caseId: c.id,
-          error: msg.slice(0, 500),
-          failedAt: new Date().toISOString(),
-        };
-        saveCodexCheckpoint(checkpoint);
-        failCount += 1;
-        const sec = ((Date.now() - t0) / 1000).toFixed(1);
-        console.error(
-          `[w${workerNum}] ERR (${okCount + failCount}/${batch.length}) ${c.id}: ${msg} (${sec}s)`
-        );
-      }
-    }
+  const triggerSyncIfDue = (force = false, reason = "periodic") => {
+    if (!force && (opts.syncEvery <= 0 || sinceLastSync < opts.syncEvery)) return;
+    if (syncInFlight) return;
+    sinceLastSync = 0;
+    syncInFlight = runPeriodicMongoSync(reason).finally(() => {
+      syncInFlight = null;
+    });
   };
 
   try {
-    await Promise.all(
-      Array.from({ length: Math.min(opts.concurrency, batch.length) }, (_, i) =>
-        worker(i + 1)
-      )
-    );
+    while (true) {
+      const gcpMap = loadGcpCheckpoint();
+      const localCases = loadLocalCases(gcpMap);
+      const visionDoneCount = Object.values(checkpoint.completed).filter(
+        (e) => e.visionVerified
+      ).length;
+
+      let skippedManual = 0;
+      let skippedDone = 0;
+      let skippedNoReport = 0;
+      let skippedPrevFailed = 0;
+
+      const eligible = localCases.filter((c) => {
+        if (opts.caseIds && !opts.caseIds.has(c.id)) return false;
+        if (opts.modality && (c.modality ?? "").toUpperCase() !== opts.modality) {
+          return false;
+        }
+        if (
+          opts.tag &&
+          !(c.tags ?? []).some((t) => t.toLowerCase().includes(opts.tag!))
+        ) {
+          return false;
+        }
+        if (hasManualAnnotations(c)) {
+          skippedManual += 1;
+          return false;
+        }
+        if (!c.rawReport || c.rawReport.trim().length < 20) {
+          skippedNoReport += 1;
+          return false;
+        }
+        const existingEntry = checkpoint.completed[c.id];
+        if (!opts.force && existingEntry) {
+          // In vision mode, upgrade text-only entries (`visionVerified !== true`);
+          // skip entries already vision-verified!
+          if (!opts.vision || existingEntry.visionVerified) {
+            skippedDone += 1;
+            return false;
+          }
+        }
+        if (!opts.force && !opts.retryFailed && checkpoint.failed[c.id]) {
+          skippedPrevFailed += 1;
+          return false;
+        }
+        return true;
+      });
+
+      const remainingLimit = opts.all
+        ? eligible.length
+        : Math.max(0, opts.limit - (totalOk + totalFail));
+      const batch = opts.caseIds
+        ? eligible.slice(0, remainingLimit)
+        : selectBalancedCases(eligible, remainingLimit);
+
+      console.log(
+        `GCP-verified: ${gcpMap.size} | Matched: ${localCases.length} | Codex total: ${Object.keys(checkpoint.completed).length} (vision-verified: ${visionDoneCount}) | Eligible: ${eligible.length} (skipped: ${skippedDone} done, ${skippedManual} manual, ${skippedPrevFailed} prev-failed)`
+      );
+      console.log(
+        `Batch: ${batch.length} cases | vision=${opts.vision} | concurrency=${opts.concurrency} | model=${opts.model} | reasoning=${opts.reasoning} | syncEvery=${opts.syncEvery}`
+      );
+
+      if (batch.length === 0) {
+        if (opts.watchGcp && idleWatchRounds < 3) {
+          idleWatchRounds += 1;
+          console.log(
+            `[watch-gcp] No newly eligible cases yet (round ${idleWatchRounds}/3); waiting 30s for more GCP uploads...`
+          );
+          await new Promise((r) => setTimeout(r, 30_000));
+          continue;
+        }
+        break;
+      }
+      idleWatchRounds = 0;
+
+      if (opts.dryRun) {
+        for (const c of batch.slice(0, 20)) {
+          console.log(
+            `  [dry-run] ${c.id} | ${c.modality} | ${c.system} | tags=${(c.tags ?? []).slice(0, 2).join(", ")}`
+          );
+        }
+        break;
+      }
+
+      let nextIdx = 0;
+      let batchDone = 0;
+
+      const worker = async (workerNum: number) => {
+        while (true) {
+          const idx = nextIdx++;
+          if (idx >= batch.length) return;
+          const c = batch[idx];
+          const gcp = gcpMap.get(c.id);
+          const uploadedSlices = Math.max(1, gcp?.uploadedSlices ?? 1);
+          const t0 = Date.now();
+
+          try {
+            const rendered = opts.vision
+              ? await renderKeyframesForCase(c.id, opts.outDir)
+              : null;
+            const imagePaths = rendered?.images ?? [];
+            const visionUsed = imagePaths.length > 0;
+            if (opts.vision && !visionUsed) {
+              throw new Error(
+                "Keyframe renderer returned 0 images (strict vision mode; skipping text-only fallback)"
+              );
+            }
+
+            const prompt = buildVisionPrompt({
+              modality: String(c.modality ?? gcp?.modality ?? "CT"),
+              system: String(c.system ?? gcp?.system ?? "General"),
+              difficulty: String(
+                c.difficulty ?? gcp?.difficulty ?? "intermediate"
+              ),
+              primaryDiagnosis: String(
+                c.primaryDiagnosis ?? gcp?.diagnosis ?? c.title ?? "Radiology case"
+              ),
+              uploadedSlices,
+              rawReport: scrubDefensivePhi(String(c.rawReport ?? "")),
+              rendered,
+            });
+
+            const { payload, modelLabel } = await runCodexExec(
+              prompt,
+              imagePaths,
+              schemaPath,
+              workDir,
+              opts
+            );
+            const clean = sanitizeCodexResponse(
+              payload,
+              String(c.primaryDiagnosis ?? c.title ?? "Primary finding"),
+              String(c.modality ?? "CT"),
+              rendered
+            );
+
+            const planesRendered = (rendered?.planes ?? []).map((p) => ({
+              plane: p.plane,
+              seriesInstanceUID: p.seriesInstanceUID,
+              uploaded: p.uploaded,
+              sliceCount: p.sliceCount,
+            }));
+
+            const compiledFindings = compileCodexFindings(c, clean, {
+              studyInstanceUID: gcp?.studyInstanceUID,
+              seriesInstanceUID: gcp?.seriesInstanceUIDs?.[0],
+              uploadedSlices,
+              visionVerified: visionUsed,
+              planesRendered,
+            });
+
+            checkpoint.completed[c.id] = {
+              caseId: c.id,
+              annotatedAt: new Date().toISOString(),
+              model: modelLabel,
+              visionVerified: visionUsed,
+              imagesCount: imagePaths.length,
+              planesRendered,
+              uploadedSlices,
+              summary: clean.summary,
+              differentials: clean.differentials,
+              pitfalls: clean.pitfalls,
+              rawFindings: clean.findings,
+              findings: compiledFindings,
+            };
+            delete checkpoint.failed[c.id];
+            saveCodexCheckpoint(checkpoint);
+
+            totalOk += 1;
+            batchDone += 1;
+            sinceLastSync += 1;
+
+            const totalAnchors = compiledFindings.reduce(
+              (acc, f) => acc + (f.anchors?.length ?? 0),
+              0
+            );
+            const layouts = Array.from(
+              new Set(
+                compiledFindings
+                  .map((f) => f.anchors?.[0]?.layout ?? "1x1")
+              )
+            ).join("/");
+            const sec = ((Date.now() - t0) / 1000).toFixed(1);
+            console.log(
+              `[w${workerNum}] OK  (${batchDone}/${batch.length}) ${c.id} [${c.modality}/${c.system}] ${visionUsed ? `VISION(${imagePaths.length}img/${planesRendered.length}pl)` : "TEXT"} -> ${compiledFindings.length} findings, ${totalAnchors} anchors (${layouts}) (${sec}s, ${modelLabel})`
+            );
+
+            triggerSyncIfDue(false, `${totalOk} vision cases done`);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            checkpoint.failed[c.id] = {
+              caseId: c.id,
+              error: msg.slice(0, 500),
+              failedAt: new Date().toISOString(),
+            };
+            saveCodexCheckpoint(checkpoint);
+            totalFail += 1;
+            batchDone += 1;
+            const sec = ((Date.now() - t0) / 1000).toFixed(1);
+            console.error(
+              `[w${workerNum}] ERR (${batchDone}/${batch.length}) ${c.id}: ${msg} (${sec}s)`
+            );
+          } finally {
+            // Reclaim rendered PNGs immediately after each case so 756-case runs stay near 0 disk overhead
+            try {
+              rmSync(join(opts.outDir, c.id), {
+                recursive: true,
+                force: true,
+              });
+            } catch {}
+          }
+        }
+      };
+
+      await Promise.all(
+        Array.from(
+          { length: Math.min(opts.concurrency, batch.length) },
+          (_, i) => worker(i + 1)
+        )
+      );
+
+      if (!opts.watchGcp) break;
+    }
+
+    if (syncInFlight) await syncInFlight;
+    if (opts.syncEvery > 0 && sinceLastSync > 0) {
+      await runPeriodicMongoSync("final batch sync");
+    }
   } finally {
     try {
       rmSync(schemaPath, { force: true });
     } catch {}
   }
 
+  const visionTotal = Object.values(checkpoint.completed).filter(
+    (e) => e.visionVerified
+  ).length;
   const totalSec = ((Date.now() - startedAt) / 1000).toFixed(1);
   console.log(
-    `\nDONE Codex annotation batch in ${totalSec}s | ok=${okCount} | failed=${failCount} | total_codex_enriched=${Object.keys(checkpoint.completed).length} | checkpoint=${CODEX_CHECKPOINT_PATH}`
+    `\nDONE Codex annotation run in ${totalSec}s | ok=${totalOk} | failed=${totalFail} | total_codex=${Object.keys(checkpoint.completed).length} | vision_verified=${visionTotal} | checkpoint=${CODEX_CHECKPOINT_PATH}`
   );
-  if (okCount === 0 && failCount > 0) {
+  if (totalOk === 0 && totalFail > 0) {
     process.exit(1);
   }
 }

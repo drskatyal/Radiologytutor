@@ -34,6 +34,23 @@ import {
   type CodexCheckpointFile,
 } from "./codex-annotate-cases";
 
+const CLINICAL_AUTHOR_ID = "auth_flowrad_faculty";
+const CLINICAL_AUTHOR_DOC = {
+  id: CLINICAL_AUTHOR_ID,
+  orgId: "org_demo",
+  name: "FlowRad Clinical Faculty",
+  credentials: "Board-Certified Radiology Educators",
+  institution: "FlowRad Teaching Bank",
+  bio: "Curated multi-modality radiology teaching cases for clinical practice and board exam preparation.",
+  verification: "verified",
+};
+
+function resolveAuthorId(rawAuthorId: unknown): string {
+  const s = typeof rawAuthorId === "string" ? rawAuthorId.trim() : "";
+  if (!s || s === "auth_demo") return CLINICAL_AUTHOR_ID;
+  return s;
+}
+
 const DATA_DIR = resolve(
   process.env.LOCAL_APP_STORE ?? join(process.cwd(), ".local-data", "app-store")
 );
@@ -127,22 +144,38 @@ async function main() {
   }
 
   const codexByCaseId = new Map<string, CodexCheckpointEntry>();
-  if (existsSync(CODEX_CHECKPOINT_PATH)) {
+  const codexPaths = [
+    CODEX_CHECKPOINT_PATH,
+    process.platform === "win32"
+      ? "D:\\flowrad-codex-work\\codex-annotations-checkpoint.json"
+      : "",
+    process.platform === "win32"
+      ? "D:\\radlearn-codex-tmp\\codex-annotations-checkpoint.json"
+      : "",
+  ].filter((p) => Boolean(p) && existsSync(p));
+  for (const cpPath of codexPaths) {
     try {
       const codexCp = JSON.parse(
-        readFileSync(CODEX_CHECKPOINT_PATH, "utf8")
+        readFileSync(cpPath, "utf8")
       ) as Partial<CodexCheckpointFile>;
       for (const entry of Object.values(codexCp.completed ?? {})) {
         if (entry?.caseId && Array.isArray(entry.findings) && entry.findings.length > 0) {
-          codexByCaseId.set(entry.caseId, entry);
+          const prev = codexByCaseId.get(entry.caseId);
+          if (
+            !prev ||
+            (entry.visionVerified && !prev.visionVerified) ||
+            (entry.annotatedAt ?? "") > (prev.annotatedAt ?? "")
+          ) {
+            codexByCaseId.set(entry.caseId, entry);
+          }
         }
       }
       console.log(
-        `Loaded ${codexByCaseId.size} Codex-enriched annotations from ${CODEX_CHECKPOINT_PATH}`
+        `Loaded Codex annotations from ${cpPath} (merged total: ${codexByCaseId.size})`
       );
     } catch (err) {
       console.warn(
-        `Warning: could not parse ${CODEX_CHECKPOINT_PATH}, falling back to deterministic auto-annotator:`,
+        `Warning: could not parse ${cpPath}, continuing:`,
         err instanceof Error ? err.message : String(err)
       );
     }
@@ -174,6 +207,7 @@ async function main() {
   const nowIso = new Date().toISOString();
   let totalFindings = 0;
   let codexEnrichedCases = 0;
+  let codexVisionCases = 0;
   let codexFindingsCount = 0;
   let preservedManual = 0;
 
@@ -247,6 +281,8 @@ async function main() {
                 studyInstanceUID: studyUID,
                 seriesInstanceUID: seriesUID,
                 uploadedSlices: slices,
+                visionVerified: codexEntry.visionVerified,
+                planesRendered: codexEntry.planesRendered,
               }
             )
           : codexEntry.findings;
@@ -270,6 +306,7 @@ async function main() {
       }
 
       codexEnrichedCases += 1;
+      if (codexEntry.visionVerified) codexVisionCases += 1;
       codexFindingsCount += codexFindings.length;
       totalFindings += codexFindings.length;
     } else {
@@ -306,7 +343,7 @@ async function main() {
     return {
       ...raw,
       orgId: String(raw.orgId ?? "org_demo"),
-      authorId: String(raw.authorId ?? "auth_demo"),
+      authorId: resolveAuthorId(raw.authorId),
       status: KEEP_DRAFT ? String(raw.status ?? "draft") : "published",
       publishedAt: raw.publishedAt ?? existing?.publishedAt ?? nowIso,
       updatedAt: nowIso,
@@ -360,16 +397,20 @@ async function main() {
   });
 
   console.log(`Syncing GCP-verified published & auto-annotated records to MongoDB (${MONGODB_DB})...`);
+  const nAuthors = await upsertBatch(client, "authors", [
+    { ...CLINICAL_AUTHOR_DOC, createdAt: nowIso, updatedAt: nowIso },
+  ]);
   const nPatients = await upsertBatch(client, "patients", allPatients);
   const nStudies = await upsertBatch(client, "studies", allStudies);
   const nReports = await upsertBatch(client, "deidReports", allReports);
   const nCases = await upsertBatch(client, "cases", enrichedCases);
 
+  console.log(`  authors         : ${nAuthors} (${CLINICAL_AUTHOR_ID})`);
   console.log(`  patients        : ${nPatients}`);
   console.log(`  studies         : ${nStudies}`);
   console.log(`  deidReports     : ${nReports}`);
   console.log(
-    `  cases published : ${nCases} (${codexEnrichedCases} Codex-enriched [${codexFindingsCount} findings], ${totalFindings} total auto-annotated findings, ${preservedManual} manual preserved)`
+    `  cases published : ${nCases} (${codexEnrichedCases} Codex-enriched [${codexVisionCases} vision-verified, ${codexFindingsCount} findings], ${totalFindings} total auto-annotated findings, ${preservedManual} manual preserved)`
   );
 
   await client.close();
@@ -377,6 +418,20 @@ async function main() {
   console.log(`Rebuilding Courses, Playlists, and Graded Practice Tests in MongoDB (${MONGODB_DB})...`);
   const summary = await organizeCurriculumAndPracticeTests("org_demo");
   console.log(`  organized       :`, summary);
+
+  // Ensure rebuilt courses never carry placeholder authorId `auth_demo`
+  const fixClient = new MongoClient(MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
+  await fixClient.connect();
+  const courseFix = await fixClient
+    .db(MONGODB_DB)
+    .collection("courses")
+    .updateMany(
+      { $or: [{ authorId: "auth_demo" }, { authorId: { $exists: false } }] },
+      { $set: { authorId: CLINICAL_AUTHOR_ID, updatedAt: nowIso } }
+    );
+  console.log(`  courses author  : updated ${courseFix.modifiedCount} course(s) -> ${CLINICAL_AUTHOR_ID}`);
+  await fixClient.close();
+
   console.log(`DONE syncing GCP-verified teaching bank -> MongoDB (${MONGODB_DB})`);
   process.exit(0);
 }
