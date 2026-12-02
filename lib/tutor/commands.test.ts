@@ -82,9 +82,13 @@ test('published grounded Codex-style cases dynamically resolve sliceIndex -> SOP
     modality: 'CT',
     pacsbinBaseUrl: '',
     studyRefs: [{ studyInstanceUID: study.studyUID, seriesInstanceUIDs: [instance.seriesUID], role: 'current', order: 0 }],
+    // Live synced op-* MongoDB docs carry findingVersions with findingApprovals: [] and no currentVersion/approvedVersion on findings.
+    findingVersions: [{ findingId: 'op-ct-malpositioned-et-tube-398042_f_1', version: 1, contentHash: 'legacy-hash', content: {}, evidence: [], createdBy: 'codex', createdAt: '2026-12-01T00:00:00Z', parentVersion: null }],
+    findingApprovals: [],
     findings: [
       {
         id: 'op-ct-malpositioned-et-tube-398042_f_1',
+        status: 'needs_review',
         order: 0,
         label: 'Right mainstem ET tube',
         description: 'Endotracheal tube tip extends into the right mainstem bronchus.',

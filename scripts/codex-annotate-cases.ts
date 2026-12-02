@@ -753,6 +753,8 @@ async function renderKeyframesForCase(
             cwd: process.cwd(),
             env: {
               ...process.env,
+              TEMP: join(WORK_TMP_ROOT, "tmp"),
+              TMP: join(WORK_TMP_ROOT, "tmp"),
               OPENBLAS_NUM_THREADS: "1",
               OMP_NUM_THREADS: "1",
               MKL_NUM_THREADS: "1",
@@ -776,7 +778,7 @@ async function renderKeyframesForCase(
       } catch {}
       console.warn(`[render] timeout rendering keyframes for ${caseId}`);
       resolvePromise(null);
-    }, 90_000);
+    }, 180_000);
 
     child.stdout.on("data", (d: Buffer) => {
       stdout += d.toString("utf8");
@@ -1493,6 +1495,7 @@ async function main() {
 
   const workDir = join(WORK_TMP_ROOT, "codex-radlearn-workdir");
   mkdirSync(workDir, { recursive: true });
+  mkdirSync(join(WORK_TMP_ROOT, "tmp"), { recursive: true });
   const schemaPath = join(
     WORK_TMP_ROOT,
     `codex-radlearn-vision-schema-${process.pid}.json`

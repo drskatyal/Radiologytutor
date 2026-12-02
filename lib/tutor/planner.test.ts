@@ -26,3 +26,32 @@ test('M9 planner request exposes ack-capable commands only and preserves the ent
     await assert.rejects(() => runTeachingPlan({ ...planInput, renderConfirmed: true }), /allowed range/);
   } finally { globalThis.fetch = original; if (key === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = key; }
 });
+
+test('generate falls back cleanly to gemini-3.5-flash on 429/503 without falling back on 400', async () => {
+  const original = globalThis.fetch, key = process.env.GEMINI_API_KEY, savedModel = process.env.GEMINI_MODEL;
+  process.env.GEMINI_API_KEY = 'synthetic-test-key';
+  delete process.env.GEMINI_MODEL;
+  const urls: string[] = [];
+  globalThis.fetch = (async (url) => {
+    const u = String(url);
+    urls.push(u);
+    if (u.includes('gemini-3.8-flash')) {
+      return new Response(JSON.stringify({ error: { message: 'Resource exhausted' } }), { status: 429 });
+    }
+    return Response.json({
+      modelVersion: 'gemini-3.5-flash-001',
+      candidates: [{ content: { parts: [{ text: 'Look at the carina.' }, { functionCall: { name: 'show_finding', args: { findingId: 'synthetic-finding' } } }] } }],
+    });
+  }) as typeof fetch;
+  try {
+    const plan = await runTeachingPlan({ ...planInput, renderConfirmed: true });
+    assert.equal(plan.modelMetadata?.requestedModel, 'gemini-3.5-flash');
+    assert.equal(plan.action.type, 'show_finding');
+    assert.ok(urls.some((u) => u.includes('gemini-3.8-flash')));
+    assert.ok(urls.some((u) => u.includes('gemini-3.5-flash')));
+  } finally {
+    globalThis.fetch = original;
+    if (key === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = key;
+    if (savedModel === undefined) delete process.env.GEMINI_MODEL; else process.env.GEMINI_MODEL = savedModel;
+  }
+});

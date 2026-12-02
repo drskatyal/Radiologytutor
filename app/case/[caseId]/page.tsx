@@ -137,7 +137,6 @@ export default async function CasePage({
   const storedCase = caseData;
   const rawAuthorId = storedCase.authorId;
   const hasVersionedWorkflow = Boolean(
-    storedCase.findingVersions?.length ||
     storedCase.findingApprovals?.length ||
     storedCase.findings.some((f) => f.currentVersion != null || f.approvedVersion != null)
   );

@@ -304,24 +304,45 @@ function recordRequest(model: string, apiSurface: GeminiRequestMetadata["apiSurf
   return metadata;
 }
 
+const TEXT_FALLBACK_MODELS = ["gemini-3.5-flash", "gemini-2.5-flash-lite"] as const;
+
 export async function generate(opts: GenerateOptions): Promise<GeminiResult> {
-  const model = opts.model ?? (process.env.GEMINI_MODEL?.trim() || GEMINI_MODEL_DEFAULT);
-  const body = buildGenerateRequest(opts, model);
-  const res = await callGemini(model, requireKey(), body, opts.timeoutMs);
-  const data = await res.json();
-  const candidate = data?.candidates?.[0];
-  const parts: GeminiPart[] = candidate?.content?.parts ?? [];
+  const primaryModel = opts.model ?? (process.env.GEMINI_MODEL?.trim() || GEMINI_MODEL_DEFAULT);
+  const candidates = opts.model
+    ? [primaryModel]
+    : [primaryModel, ...TEXT_FALLBACK_MODELS.filter((m) => m !== primaryModel)];
 
-  const text = parts
-    .map((p) => p.text)
-    .filter(Boolean)
-    .join("");
+  let lastError: unknown;
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i]!;
+    const body = buildGenerateRequest(opts, model);
+    try {
+      const res = await callGemini(model, requireKey(), body, opts.timeoutMs);
+      const data = await res.json();
+      const candidate = data?.candidates?.[0];
+      const parts: GeminiPart[] = candidate?.content?.parts ?? [];
 
-  const functionCalls = parts
-    .filter((p) => p.functionCall)
-    .map((p) => ({ name: p.functionCall!.name, args: p.functionCall!.args ?? {} }));
+      const text = parts
+        .map((p) => p.text)
+        .filter(Boolean)
+        .join("");
 
-  return { text, functionCalls, sources: extractSources(candidate), modelMetadata: recordRequest(model, "generateContent", body, data?.modelVersion) };
+      const functionCalls = parts
+        .filter((p) => p.functionCall)
+        .map((p) => ({ name: p.functionCall!.name, args: p.functionCall!.args ?? {} }));
+
+      return { text, functionCalls, sources: extractSources(candidate), modelMetadata: recordRequest(model, "generateContent", body, data?.modelVersion) };
+    } catch (err) {
+      lastError = err;
+      const canFallback =
+        err instanceof GeminiApiError &&
+        (err.status === 429 || err.status === 503) &&
+        i < candidates.length - 1;
+      if (!canFallback) throw err;
+      console.warn(`[gemini] ${model} returned ${err.status}; falling back to ${candidates[i + 1]}`);
+    }
+  }
+  throw lastError;
 }
 
 /**

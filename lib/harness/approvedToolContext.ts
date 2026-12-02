@@ -37,7 +37,6 @@ function isVersionedWorkflow(data: Case, f: Finding): boolean {
   return Boolean(
     f.currentVersion != null ||
     f.approvedVersion != null ||
-    data.findingVersions?.some(v => v.findingId === f.id) ||
     data.findingApprovals?.some(a => a.findingId === f.id)
   );
 }

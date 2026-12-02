@@ -53,7 +53,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ mode: "exam", ...await submitExamAnswer(orgId, user.id, attempt.id, { kind: "report", text: report }, body.close === true) });
     }
     const hasVersionedWorkflow = Boolean(
-      stored?.findingVersions?.length ||
       stored?.findingApprovals?.length ||
       stored?.findings.some((f) => f.currentVersion != null || f.approvedVersion != null)
     );
