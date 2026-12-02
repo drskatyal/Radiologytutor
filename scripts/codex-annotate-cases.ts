@@ -54,6 +54,15 @@ import {
   type ReportFindingDraft,
 } from "../lib/reportParser";
 import type { Case, Finding, FindingRole } from "../lib/types";
+import {
+  STAGE1_SCHEMA,
+  STAGE2_SCHEMA,
+  annotateCaseFullStack,
+  loadFullStackCheckpoint,
+  saveFullStackCheckpoint,
+  writeSchemaFile,
+  type CaseMeta as FullStackCaseMeta,
+} from "./fullstack-pipeline";
 
 const DATA_DIRS = Array.from(
   new Set(
@@ -278,6 +287,7 @@ interface CliOptions {
   retryFailed: boolean;
   timeoutMs: number;
   dryRun: boolean;
+  fullStack: boolean;
 }
 
 function parseArgs(argv: string[]): CliOptions {
@@ -300,6 +310,7 @@ function parseArgs(argv: string[]): CliOptions {
     retryFailed: false,
     timeoutMs: 150_000,
     dryRun: false,
+    fullStack: argv.includes("--full-stack"),
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -1442,7 +1453,7 @@ function getMongoUriSilently(): string | null {
   return cachedMongoUri;
 }
 
-async function runPeriodicMongoSync(reason: string): Promise<void> {
+async function runPeriodicMongoSync(reason: string, extraArgs: string[] = []): Promise<void> {
   const uri = getMongoUriSilently();
   if (!uri) {
     console.warn(`[sync] Skipping MongoDB sync (${reason}): MONGODB_URI unavailable.`);
@@ -1455,8 +1466,8 @@ async function runPeriodicMongoSync(reason: string): Promise<void> {
       : join(process.cwd(), "node_modules", ".bin", "tsx");
   const cmd = existsSync(tsxBin) ? tsxBin : "npx";
   const args = existsSync(tsxBin)
-    ? ["scripts/sync-local-store-to-mongo.ts"]
-    : ["tsx", "scripts/sync-local-store-to-mongo.ts"];
+    ? ["scripts/sync-local-store-to-mongo.ts", ...extraArgs]
+    : ["tsx", "scripts/sync-local-store-to-mongo.ts", ...extraArgs];
 
   return new Promise((resolvePromise) => {
     const child = spawn(cmd, args, {
@@ -1489,8 +1500,238 @@ async function runPeriodicMongoSync(reason: string): Promise<void> {
   });
 }
 
+function modalityMatches(spec: string, modality: string | undefined): boolean {
+  const m = (modality ?? "").toUpperCase();
+  const set = new Set(
+    spec
+      .split(",")
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean)
+      .flatMap((s) => (s === "CR" || s === "DX" || s === "XR" ? ["CR", "DX"] : [s]))
+  );
+  return set.has(m);
+}
+
+// ---------------------------------------------------------------------------
+// FULL-STACK mode (--full-stack): two-stage sweep -> pinpoint over ALL series
+// ---------------------------------------------------------------------------
+
+const FULLSTACK_GCP_CHECKPOINT = join(WORK_TMP_ROOT, "gcp-fullstack-checkpoint.json");
+const FULLSTACK_CODEX_CHECKPOINT = join(WORK_TMP_ROOT, "codex-fullstack-checkpoint.json");
+const FULLSTACK_CLAUDE_CHECKPOINT = join(WORK_TMP_ROOT, "claude-fullstack-checkpoint.json");
+
+/** Difficulty-tiered GPT routing (all IDs verified against this machine's `codex` CLI). */
+export function modelsForDifficulty(difficulty: string): { stage1: string; stage2: string; tier: string } {
+  const d = difficulty.toLowerCase();
+  const env = (k: string, fb: string) => process.env[k]?.trim() || fb;
+  if (d === "advanced") {
+    const m = env("CODEX_MODEL_ADVANCED", "gpt-6.1-terra");
+    return { stage1: m, stage2: m, tier: "advanced" };
+  }
+  if (d === "beginner") {
+    const m = env("CODEX_MODEL_BEGINNER", "gpt-6-luna");
+    return { stage1: m, stage2: m, tier: "beginner" };
+  }
+  return {
+    stage1: env("CODEX_MODEL_INTERMEDIATE_SWEEP", "gpt-6.2-sol"),
+    stage2: env("CODEX_MODEL_INTERMEDIATE_PINPOINT", "gpt-6.1-terra"),
+    tier: "intermediate",
+  };
+}
+
+function loadFullStackGcpMap(): Map<string, GcpCheckpointEntry & { fullStack?: boolean }> {
+  const map = new Map<string, GcpCheckpointEntry & { fullStack?: boolean }>();
+  if (!existsSync(FULLSTACK_GCP_CHECKPOINT)) return map;
+  try {
+    const parsed = JSON.parse(readFileSync(FULLSTACK_GCP_CHECKPOINT, "utf8")) as {
+      completed?: Record<string, GcpCheckpointEntry & { fullStack?: boolean }>;
+    };
+    for (const e of Object.values(parsed.completed ?? {})) {
+      if (e.caseId) map.set(e.caseId, { ...e, fullStack: true });
+    }
+  } catch {
+    // mid-write; next loop picks it up
+  }
+  return map;
+}
+
+async function runFullStackMain(opts: CliOptions) {
+  const workDir = join(WORK_TMP_ROOT, "codex-radlearn-workdir");
+  const tmpDir = join(WORK_TMP_ROOT, "tmp");
+  mkdirSync(workDir, { recursive: true });
+  mkdirSync(tmpDir, { recursive: true });
+  const schemaDir = join(WORK_TMP_ROOT, "schemas");
+  const schema1 = writeSchemaFile(schemaDir, "fullstack-stage1.json", STAGE1_SCHEMA);
+  const schema2 = writeSchemaFile(schemaDir, "fullstack-stage2.json", STAGE2_SCHEMA);
+  const schemaPaths: Record<number, string> = { 1: schema1, 2: schema2 };
+
+  let ownCp = loadFullStackCheckpoint(FULLSTACK_CODEX_CHECKPOINT);
+  // Shard (per coordinator #124): Codex owns CT + X-Ray (incl. Lines & Tubes / Anatomical Variants);
+  // Claude owns MR; Neon owns Rare 25. Override with --modality (e.g. `--modality MR` to take over).
+  const modalitySpec = opts.modality ?? "CT,CR,DX";
+  const includeRare25 = process.argv.includes("--include-rare25");
+  let totalOk = 0;
+  let totalFail = 0;
+  let sinceSync = 0;
+  let syncInFlight: Promise<void> | null = null;
+  let idle = 0;
+  const started = Date.now();
+
+  const maybeSync = (force = false) => {
+    if (!force && (opts.syncEvery <= 0 || sinceSync < opts.syncEvery)) return;
+    if (syncInFlight || sinceSync === 0) return;
+    sinceSync = 0;
+    syncInFlight = runPeriodicMongoSync("full-stack batch", ["--only-fullstack"]).finally(() => {
+      syncInFlight = null;
+    });
+  };
+
+  while (true) {
+    const fsMap = loadFullStackGcpMap();
+    const claudeCp = loadFullStackCheckpoint(FULLSTACK_CLAUDE_CHECKPOINT);
+    const neonCp = loadFullStackCheckpoint(join(WORK_TMP_ROOT, "neon-fullstack-checkpoint.json"));
+    ownCp = { ...loadFullStackCheckpoint(FULLSTACK_CODEX_CHECKPOINT), failed: ownCp.failed };
+    const localCases = loadLocalCases(fsMap);
+    const eligible = localCases.filter((c) => {
+      if (opts.caseIds && !opts.caseIds.has(c.id)) return false;
+      if (modalitySpec && !modalityMatches(modalitySpec, c.modality)) return false;
+      if (hasManualAnnotations(c)) return false;
+      if (!c.rawReport || c.rawReport.trim().length < 20) return false;
+      if (!includeRare25 && (c.tags ?? []).some((t) => t.toLowerCase().includes("rare 25"))) return false;
+      if (!opts.force && (ownCp.completed[c.id] || claudeCp.completed[c.id] || neonCp.completed[c.id])) return false;
+      if (!opts.force && !opts.retryFailed && ownCp.failed[c.id]) return false;
+      return true;
+    });
+    const batch = opts.caseIds
+      ? eligible.slice(0, opts.limit)
+      : selectBalancedCases(eligible, Math.max(0, opts.all ? eligible.length : opts.limit - (totalOk + totalFail)));
+    console.log(
+      `[full-stack] fullstack-GCP: ${fsMap.size} | codex done: ${Object.keys(ownCp.completed).length} | claude done: ${Object.keys(claudeCp.completed).length} | eligible: ${eligible.length} | batch: ${batch.length} | shard: ${modalitySpec ?? "ALL"} | concurrency=${opts.concurrency}`
+    );
+
+    if (batch.length === 0) {
+      if (opts.watchGcp && idle < 240) {
+        idle += 1;
+        maybeSync(true);
+        await new Promise((r) => setTimeout(r, 30_000));
+        continue;
+      }
+      break;
+    }
+    idle = 0;
+    if (opts.dryRun) {
+      for (const c of batch.slice(0, 20)) {
+        const t = modelsForDifficulty(String(c.difficulty ?? "intermediate"));
+        console.log(`  [dry-run] ${c.id} ${c.modality} ${c.difficulty} -> ${t.stage1}/${t.stage2}`);
+      }
+      break;
+    }
+
+    let next = 0;
+    let done = 0;
+    const worker = async (n: number) => {
+      while (true) {
+        const idx = next++;
+        if (idx >= batch.length) return;
+        const c = batch[idx];
+        const fsEntry = fsMap.get(c.id)!;
+        const t0 = Date.now();
+        const route = modelsForDifficulty(String(c.difficulty ?? fsEntry.difficulty ?? "intermediate"));
+        const caseOut = join(opts.outDir, c.id);
+        try {
+          const meta: FullStackCaseMeta = {
+            id: c.id,
+            modality: String(c.modality ?? fsEntry.modality ?? "CT"),
+            system: String(c.system ?? fsEntry.system ?? "General"),
+            difficulty: String(c.difficulty ?? fsEntry.difficulty ?? "intermediate"),
+            primaryDiagnosis: String(c.primaryDiagnosis ?? fsEntry.diagnosis ?? c.title ?? "Radiology case"),
+            rawReport: scrubDefensivePhi(String(c.rawReport ?? "")),
+          };
+          const gcpToken = getGcpAccessTokenSilently();
+          const result = await annotateCaseFullStack({
+            meta,
+            studyInstanceUID: fsEntry.studyInstanceUID,
+            renderer: {
+              rendererScript: RENDERER_SCRIPT_PATH,
+              outDir: caseOut, // renderer writes flat files: isolate per case so workers never collide
+              env: {
+                TEMP: tmpDir,
+                TMP: tmpDir,
+                ...(gcpToken ? { GCP_ACCESS_TOKEN: gcpToken } : {}),
+              },
+              timeoutMs: 420_000,
+            },
+            modelTag: `Codex ${route.tier}`,
+            runModel: async ({ stage, prompt, images, schema }) => {
+              void schema;
+              const model = stage === 1 ? route.stage1 : route.stage2;
+              const { payload, modelLabel } = await runCodexExec(prompt, images, schemaPaths[stage], workDir, {
+                ...opts,
+                model,
+                timeoutMs: Math.max(opts.timeoutMs, stage === 1 ? 300_000 : 240_000),
+              });
+              return { payload, modelLabel };
+            },
+          });
+          ownCp.completed[c.id] = {
+            caseId: c.id,
+            annotatedAt: new Date().toISOString(),
+            model: result.modelLabel,
+            provider: "codex",
+            fullStackVerified: true,
+            visionVerified: true,
+            uploadedSlices: Math.max(1, fsEntry.uploadedSlices ?? 1),
+            seriesMeta: result.seriesMeta,
+            imagesStage1: result.imagesStage1,
+            imagesStage2: result.imagesStage2,
+            summary: result.summary,
+            differentials: result.differentials,
+            pitfalls: result.pitfalls,
+            findings: result.findings,
+          };
+          delete ownCp.failed[c.id];
+          saveFullStackCheckpoint(FULLSTACK_CODEX_CHECKPOINT, ownCp);
+          totalOk += 1;
+          done += 1;
+          sinceSync += 1;
+          const anchors = result.findings.reduce((a, f) => a + (f.anchors?.length ?? 0), 0);
+          const layouts = Array.from(new Set(result.findings.map((f) => f.anchors?.[0]?.layout ?? "1x1"))).join("/");
+          console.log(
+            `[w${n}] OK  (${done}/${batch.length}) ${c.id} [${meta.modality}/${route.tier}] ${result.seriesMeta.length} series, ${result.imagesStage1}+${result.imagesStage2} img -> ${result.findings.length} findings, ${anchors} anchors (${layouts}) (${((Date.now() - t0) / 1000).toFixed(0)}s, ${result.modelLabel})`
+          );
+          maybeSync(false);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          ownCp.failed[c.id] = { caseId: c.id, error: msg.slice(0, 500), failedAt: new Date().toISOString() };
+          totalFail += 1;
+          done += 1;
+          console.error(`[w${n}] ERR (${done}/${batch.length}) ${c.id}: ${msg.slice(0, 300)} (${((Date.now() - t0) / 1000).toFixed(0)}s)`);
+        } finally {
+          try {
+            rmSync(caseOut, { recursive: true, force: true });
+          } catch {}
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(opts.concurrency, batch.length) }, (_, i) => worker(i + 1)));
+    if (!opts.watchGcp) break;
+  }
+
+  if (syncInFlight) await syncInFlight;
+  maybeSync(true);
+  if (syncInFlight) await syncInFlight;
+  console.log(
+    `\nDONE full-stack Codex run in ${((Date.now() - started) / 1000).toFixed(0)}s | ok=${totalOk} | failed=${totalFail} | total_fullstack=${Object.keys(ownCp.completed).length} | checkpoint=${FULLSTACK_CODEX_CHECKPOINT}`
+  );
+  if (totalOk === 0 && totalFail > 0) process.exit(1);
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
+  if (opts.fullStack) {
+    await runFullStackMain(opts);
+    return;
+  }
   const checkpoint = loadCodexCheckpoint();
 
   const workDir = join(WORK_TMP_ROOT, "codex-radlearn-workdir");
@@ -1533,7 +1774,10 @@ async function main() {
 
       const eligible = localCases.filter((c) => {
         if (opts.caseIds && !opts.caseIds.has(c.id)) return false;
-        if (opts.modality && (c.modality ?? "").toUpperCase() !== opts.modality) {
+        if (
+          opts.modality &&
+          !modalityMatches(opts.modality, c.modality)
+        ) {
           return false;
         }
         if (

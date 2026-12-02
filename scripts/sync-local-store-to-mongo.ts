@@ -73,6 +73,7 @@ const MONGODB_DB = process.env.MONGODB_DB?.trim() || "radlearn";
 const INCLUDE_ALL_LOCAL = process.argv.includes("--all");
 const KEEP_DRAFT = process.argv.includes("--keep-draft");
 const SKIP_SOPS = process.argv.includes("--skip-sops");
+const ONLY_FULLSTACK = process.argv.includes("--only-fullstack");
 const HEALTHCARE_ROOT = (
   process.env.HEALTHCARE_DICOMWEB_URL ??
   "https://healthcare.googleapis.com/v1/projects/radlearn-app/locations/europe-west2/datasets/radlearn/dicomStores/radlearn-dicom/dicomWeb"
@@ -165,7 +166,7 @@ async function resolveSeriesSopsFromGcp(
       if (idx >= missing.length) return;
       const { key, studyUID, seriesUID } = missing[idx];
       try {
-        const url = `${HEALTHCARE_ROOT}/studies/${encodeURIComponent(studyUID)}/series/${encodeURIComponent(seriesUID)}/instances?includefield=00080018&includefield=00200013&includefield=00201041&limit=500`;
+        const url = `${HEALTHCARE_ROOT}/studies/${encodeURIComponent(studyUID)}/series/${encodeURIComponent(seriesUID)}/instances?includefield=00080018&includefield=00200013&includefield=00201041&limit=5000`;
         const res = await fetch(url, {
           headers: { Authorization: `Bearer ${token}`, Accept: "application/dicom+json" },
         });
@@ -330,9 +331,13 @@ async function main() {
   }
 
   const checkpointByCaseId = new Map<string, CheckpointEntry>();
+  const fullStackGcp = new Set<string>();
   let gcpStudyUids: Set<string> | null = null;
   if (!INCLUDE_ALL_LOCAL) {
     const gcpPaths = [
+      process.platform === "win32"
+        ? "D:\\flowrad-codex-work\\gcp-fullstack-checkpoint.json"
+        : "",
       CHECKPOINT_PATH,
       process.platform === "win32"
         ? "D:\\flowrad-codex-work\\gcp-upload-checkpoint.json"
@@ -343,9 +348,14 @@ async function main() {
         const cp = JSON.parse(readFileSync(gp, "utf8")) as {
           completed?: Record<string, CheckpointEntry>;
         };
+        const isFullStackFile = gp.toLowerCase().includes("fullstack");
         for (const entry of Object.values(cp.completed ?? {})) {
-          if (entry.caseId && !checkpointByCaseId.has(entry.caseId)) {
+          if (!entry.caseId) continue;
+          const prev = checkpointByCaseId.get(entry.caseId);
+          // Full-stack entries (all series, all slices) always win over legacy 1-series entries.
+          if (!prev || (isFullStackFile && !fullStackGcp.has(entry.caseId))) {
             checkpointByCaseId.set(entry.caseId, entry);
+            if (isFullStackFile) fullStackGcp.add(entry.caseId);
           }
         }
       } catch (err) {
@@ -362,12 +372,12 @@ async function main() {
           .filter((x): x is string => Boolean(x))
       );
       console.log(
-        `Filtering to ${checkpointByCaseId.size} GCP-verified cases (merged from ${gcpPaths.length} checkpoint file(s))`
+        `Filtering to ${checkpointByCaseId.size} GCP-verified cases (${fullStackGcp.size} full-stack, merged from ${gcpPaths.length} checkpoint file(s))`
       );
     }
   }
 
-  const codexByCaseId = new Map<string, CodexCheckpointEntry>();
+  const codexByCaseId = new Map<string, CodexCheckpointEntry & { fullStackVerified?: boolean }>();
   const codexPaths = [
     CODEX_CHECKPOINT_PATH,
     process.platform === "win32"
@@ -376,26 +386,35 @@ async function main() {
     process.platform === "win32"
       ? "D:\\radlearn-codex-tmp\\codex-annotations-checkpoint.json"
       : "",
+    ...["codex", "claude", "neon"].map((p) =>
+      process.platform === "win32"
+        ? `D:\\flowrad-codex-work\\${p}-fullstack-checkpoint.json`
+        : ""
+    ),
   ].filter((p) => Boolean(p) && existsSync(p));
   for (const cpPath of codexPaths) {
     try {
       const codexCp = JSON.parse(
         readFileSync(cpPath, "utf8")
       ) as Partial<CodexCheckpointFile>;
-      for (const entry of Object.values(codexCp.completed ?? {})) {
+      for (const entry of Object.values(codexCp.completed ?? {}) as Array<
+        CodexCheckpointEntry & { fullStackVerified?: boolean }
+      >) {
         if (entry?.caseId && Array.isArray(entry.findings) && entry.findings.length > 0) {
           const prev = codexByCaseId.get(entry.caseId);
           if (
             !prev ||
-            (entry.visionVerified && !prev.visionVerified) ||
-            (entry.annotatedAt ?? "") > (prev.annotatedAt ?? "")
+            (entry.fullStackVerified && !prev.fullStackVerified) ||
+            (!!entry.fullStackVerified === !!prev.fullStackVerified &&
+              ((entry.visionVerified && !prev.visionVerified) ||
+                (entry.annotatedAt ?? "") > (prev.annotatedAt ?? "")))
           ) {
             codexByCaseId.set(entry.caseId, entry);
           }
         }
       }
       console.log(
-        `Loaded Codex annotations from ${cpPath} (merged total: ${codexByCaseId.size})`
+        `Loaded annotations from ${cpPath} (merged total: ${codexByCaseId.size}, full-stack: ${Array.from(codexByCaseId.values()).filter((e) => e.fullStackVerified).length})`
       );
     } catch (err) {
       console.warn(
@@ -460,6 +479,8 @@ async function main() {
     const id = String(c.id ?? "");
     if (!id.startsWith("op-")) return false;
     if (checkpointByCaseId.size > 0 && !checkpointByCaseId.has(id)) return false;
+    // Incremental mode: only push cases that now have full-stack annotations (fast periodic syncs).
+    if (ONLY_FULLSTACK && !codexByCaseId.get(id)?.fullStackVerified) return false;
     return true;
   });
 
@@ -539,7 +560,10 @@ async function main() {
       // so studyUID/seriesUID/sopInstanceUID/sliceCount stay 100% aligned with GCP.
       const slices = Math.max(1, cp?.uploadedSlices ?? codexEntry.uploadedSlices ?? 1);
       const codexFindingsRaw: Finding[] =
-        Array.isArray(codexEntry.rawFindings) && codexEntry.rawFindings.length > 0
+        codexEntry.fullStackVerified
+          ? // Full-stack entries are already compiled against exact series/SOPs; use as-is.
+            codexEntry.findings
+          : Array.isArray(codexEntry.rawFindings) && codexEntry.rawFindings.length > 0
           ? compileCodexFindings(
               {
                 id,
@@ -656,7 +680,7 @@ async function main() {
     const id = String(s.id ?? "");
     const uid = String(s.studyInstanceUID ?? "");
     if (linkedStudyIds.has(id)) return true;
-    if (uid && (linkedStudyUids.has(uid) || gcpStudyUids?.has(uid))) return true;
+    if (uid && (linkedStudyUids.has(uid) || (!ONLY_FULLSTACK && gcpStudyUids?.has(uid)))) return true;
     return false;
   });
 
@@ -674,7 +698,7 @@ async function main() {
     const uid = String(r.studyInstanceUID ?? "");
     const sid = String(r.studyId ?? "");
     return (
-      (uid && (linkedStudyUids.has(uid) || gcpStudyUids?.has(uid))) ||
+      (uid && (linkedStudyUids.has(uid) || (!ONLY_FULLSTACK && gcpStudyUids?.has(uid)))) ||
       (sid && linkedStudyIds.has(sid))
     );
   });
@@ -697,6 +721,11 @@ async function main() {
   );
 
   await client.close();
+
+  if (ONLY_FULLSTACK) {
+    console.log(`DONE incremental full-stack sync -> MongoDB (${MONGODB_DB})`);
+    process.exit(0);
+  }
 
   console.log(`Rebuilding Courses, Playlists, and Graded Practice Tests in MongoDB (${MONGODB_DB})...`);
   const summary = await organizeCurriculumAndPracticeTests("org_demo");
