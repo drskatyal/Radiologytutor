@@ -316,7 +316,10 @@ async function upsertBatch(
     });
   }
   if (ops.length === 0) return 0;
-  await col.bulkWrite(ops as never[], { ordered: false });
+  const CHUNK_SIZE = 200;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    await col.bulkWrite(ops.slice(i, i + CHUNK_SIZE) as never[], { ordered: false });
+  }
   return ops.length;
 }
 
@@ -406,22 +409,43 @@ async function main() {
   await client.connect();
   const db = client.db(MONGODB_DB);
 
-  // Check existing production cases so we NEVER overwrite manually authored pins
+  // Check existing production cases with a lightweight projection so we NEVER
+  // download 50MB+ of auto-generated findings over Atlas just to check manual pins.
   const existingDocs = await db
     .collection("cases")
-    .find({ _id: { $regex: /^op-/ } as never })
+    .find(
+      { _id: { $regex: /^op-/ } as never },
+      { projection: { _id: 1, publishedAt: 1, "findings.anchors.note": 1 } }
+    )
     .toArray();
   const existingById = new Map<
     string,
     Partial<Case> & { id?: string; publishedAt?: string }
   >();
+  const manualIds: string[] = [];
   for (const doc of existingDocs) {
     const id = String(doc._id ?? "");
-    if (id) {
-      existingById.set(
-        id,
-        { ...doc, id } as unknown as Partial<Case> & { id?: string; publishedAt?: string }
-      );
+    if (!id) continue;
+    const partial = { ...doc, id } as unknown as Partial<Case> & {
+      id?: string;
+      publishedAt?: string;
+    };
+    existingById.set(id, partial);
+    if (hasManualAnnotations(partial)) manualIds.push(id);
+  }
+  if (manualIds.length > 0) {
+    const fullManualDocs = await db
+      .collection("cases")
+      .find({ _id: { $in: manualIds } as never }, { projection: { _id: 1, findings: 1, publishedAt: 1 } })
+      .toArray();
+    for (const doc of fullManualDocs) {
+      const id = String(doc._id ?? "");
+      if (id) {
+        existingById.set(
+          id,
+          { ...doc, id } as unknown as Partial<Case> & { id?: string; publishedAt?: string }
+        );
+      }
     }
   }
 
