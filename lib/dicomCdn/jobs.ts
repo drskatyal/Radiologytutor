@@ -19,15 +19,18 @@
 // ============================================================================
 
 import { dicomCdnConfig } from "./config";
-import { NotConvertibleError, buildSeriesBundle } from "./pack";
+import { NotConvertibleError, buildSeriesBundle, readSeriesIndex } from "./pack";
 import { openBundleStore } from "./store";
-import { isDicomUid } from "./format";
+import { isDicomUid, isUsableIndex } from "./format";
+import { dicomWebRoot, imagingAuthHeader, orthancConfigured } from "../orthanc";
 
 const SETTLE_MS = Number(process.env.DICOM_CDN_UPLOAD_SETTLE_MS ?? 45_000);
 /** Let the current reader's opening slices load before transcoding saturates the container. */
 const FIRST_VIEW_DELAY_MS = Number(
   process.env.DICOM_CDN_FIRST_VIEW_DELAY_MS ?? (process.env.NODE_ENV === "production" ? 8_000 : 0)
 );
+/** Startup grace before auto-backfilling unconverted cases on a production instance. */
+const AUTO_BACKFILL_DELAY_MS = Number(process.env.DICOM_CDN_AUTO_BACKFILL_DELAY_MS ?? 20_000);
 /** Don't retry a failed series on every page view. */
 const FAILURE_BACKOFF_MS = 10 * 60_000;
 /** Builds at once in one process: each holds ~32 decoded frames. */
@@ -38,6 +41,7 @@ const running = new Map<string, Promise<void>>();
 const failedAt = new Map<string, number>();
 const queue: Array<{ key: string; study: string; series: string }> = [];
 let active = 0;
+let autoBackfillScheduled = false;
 
 const keyOf = (study: string, series: string) => `${study}|${series}`;
 
@@ -123,4 +127,142 @@ export function ensureSeriesBundle(study: string, series: string): "queued" | "r
   }
   enqueue(study, series);
   return "queued";
+}
+
+export interface BundleWarmRef {
+  studyInstanceUID: string;
+  seriesInstanceUIDs: string[];
+}
+
+export interface BundleWarmSummary {
+  enabled: boolean;
+  checked: number;
+  alreadyReady: number;
+  queued: number;
+  running: number;
+  skipped: number;
+}
+
+async function listArchiveSeriesForStudy(study: string): Promise<string[]> {
+  if (!orthancConfigured()) return [];
+  try {
+    const res = await fetch(
+      `${dicomWebRoot()}/studies/${encodeURIComponent(study)}/series?includefield=0020000E`,
+      {
+        headers: { Authorization: await imagingAuthHeader(), Accept: "application/dicom+json" },
+        cache: "no-store",
+        signal: AbortSignal.timeout(10_000),
+      }
+    );
+    if (!res.ok) return [];
+    const rows = (await res.json()) as Array<Record<string, { Value?: unknown[] }>>;
+    return rows
+      .map((r) => r["0020000E"]?.Value?.[0])
+      .filter((v): v is string => typeof v === "string" && isDicomUid(v));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Inspect each study/series and enqueue any missing HTJ2K + preview bundles
+ * into the bounded background worker queue. Idempotent and safe to call
+ * repeatedly.
+ */
+export async function warmCaseBundles(refs: readonly BundleWarmRef[]): Promise<BundleWarmSummary> {
+  const config = dicomCdnConfig();
+  if (!config?.autoBuild || !orthancConfigured()) {
+    return { enabled: false, checked: 0, alreadyReady: 0, queued: 0, running: active, skipped: 0 };
+  }
+  const store = openBundleStore(config.store);
+  const seen = new Set<string>();
+  let checked = 0;
+  let alreadyReady = 0;
+  let queued = 0;
+  let skipped = 0;
+
+  for (const ref of refs) {
+    const study = ref.studyInstanceUID?.trim();
+    if (!study || !isDicomUid(study)) continue;
+    const seriesList =
+      ref.seriesInstanceUIDs.length > 0
+        ? ref.seriesInstanceUIDs
+        : await listArchiveSeriesForStudy(study);
+    for (const rawSeries of seriesList) {
+      const series = rawSeries?.trim();
+      if (!series || !isDicomUid(series)) continue;
+      const key = keyOf(study, series);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      checked += 1;
+
+      if (running.has(key) || timers.has(key)) {
+        queued += 1;
+        continue;
+      }
+      const existing = await readSeriesIndex(store, study, series).catch(() => null);
+      if (isUsableIndex(existing) && existing.studyInstanceUID === study && existing.seriesInstanceUID === series) {
+        alreadyReady += 1;
+        continue;
+      }
+      const failed = failedAt.get(key);
+      if (failed && Date.now() - failed < FAILURE_BACKOFF_MS) {
+        skipped += 1;
+        continue;
+      }
+      enqueue(study, series);
+      queued += 1;
+    }
+  }
+
+  return {
+    enabled: true,
+    checked,
+    alreadyReady,
+    queued,
+    running: active,
+    skipped,
+  };
+}
+
+export function bundleQueueStatus() {
+  return {
+    enabled: Boolean(dicomCdnConfig()?.autoBuild && orthancConfigured()),
+    active,
+    pending: queue.length,
+    delayed: timers.size,
+    recentFailures: failedAt.size,
+  };
+}
+
+/**
+ * Once per production container boot, scan existing cases in the background
+ * after a startup grace period and build missing HTJ2K + preview bundles so
+ * every case opens immediately without requiring a manual CLI backfill.
+ */
+export function kickstartAutoBackfill(
+  loadRefs: () => Promise<readonly BundleWarmRef[]>
+): void {
+  if (autoBackfillScheduled) return;
+  if (process.env.NODE_ENV !== "production") return;
+  if (process.env.DICOM_CDN_AUTO_BACKFILL?.trim() === "0") return;
+  const config = dicomCdnConfig();
+  if (!config?.autoBuild || !orthancConfigured()) return;
+  autoBackfillScheduled = true;
+
+  const timer = setTimeout(() => {
+    void loadRefs()
+      .then((refs) => warmCaseBundles(refs))
+      .then((summary) => {
+        if (summary.queued > 0) {
+          console.info("[dicom-cdn] auto-backfill queued", summary);
+        }
+      })
+      .catch((err) => {
+        console.warn("[dicom-cdn] auto-backfill skipped", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+  }, AUTO_BACKFILL_DELAY_MS);
+  (timer as { unref?: () => void }).unref?.();
 }

@@ -27,7 +27,10 @@ import { CourseReviews } from "@/components/catalog/CourseReviews";
 import { CourseCertificateCTA } from "@/components/catalog/CourseCertificateCTA";
 import { CourseAssessment } from "@/components/catalog/CourseAssessment";
 import { RelatedCourses } from "@/components/catalog/RelatedCourses";
+import CasesPrefetcher from "@/components/CasesPrefetcher";
+import type { CaseWarmTarget } from "@/components/viewer/caseWarmIntent";
 import { isPlaceholderCourse } from "@/lib/catalogPlaceholders";
+import { firstTeacherSlice, seriesHintFromCase } from "@/lib/viewerLoad";
 
 export const dynamic = "force-dynamic";
 
@@ -218,6 +221,28 @@ export default async function CoursePage({ params }: { params: { id: string } })
           <RelatedCourses orgId={orgId} course={course} />
         </Suspense>
       </PageContainer>
+      {cases.length > 0 ? (
+        <CasesPrefetcher
+          caseIds={cases.map((c) => c.caseId)}
+          targets={cases
+            .map((c): CaseWarmTarget | null => {
+              const firstSeries = seriesHintFromCase(
+                { modality: c.modality, findings: c.findings, studyRefs: c.studyRefs },
+                "/api/dicomweb"
+              )[0];
+              if (!firstSeries) return null;
+              const open = firstTeacherSlice(c.findings, firstSeries.seriesInstanceUID);
+              return {
+                studyInstanceUID: firstSeries.studyInstanceUID,
+                seriesInstanceUID: firstSeries.seriesInstanceUID,
+                ...(open?.sopInstanceUID ? { sopInstanceUID: open.sopInstanceUID } : {}),
+                ...(open?.sliceIndex != null ? { sliceIndex: open.sliceIndex } : {}),
+              };
+            })
+            .filter((t): t is CaseWarmTarget => t != null)}
+          signedIn={Boolean(session)}
+        />
+      ) : null}
     </>
   );
 }

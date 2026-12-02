@@ -14,6 +14,7 @@ import {
 } from "@/components/ui";
 import { caseTeachHref, caseViewHref } from "@/lib/caseShare";
 import type { CaseStatus } from "@/lib/types";
+import { warmCaseIntent, type CaseWarmTarget } from "@/components/viewer/caseWarmIntent";
 import { ShareLinkControls } from "./ShareLinkControls";
 
 export interface LockerCase {
@@ -25,6 +26,7 @@ export interface LockerCase {
   studyCount: number;
   hasPack: boolean;
   sharePath: string | null;
+  warmTarget?: CaseWarmTarget | null;
 }
 
 function formatUpdated(iso?: string): string {
@@ -38,10 +40,12 @@ export function CaseLocker({
   cases,
   canManageShare,
   addCaseHref,
+  signedIn = false,
 }: {
   cases: LockerCase[];
   canManageShare: boolean;
   addCaseHref?: string;
+  signedIn?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [layout, setLayout] = useState<"grid" | "list">("grid");
@@ -127,7 +131,7 @@ export function CaseLocker({
         <ul className="grid list-none gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {visible.map((item) => (
             <li key={item.caseId}>
-              <CaseCard item={item} canManageShare={canManageShare} />
+              <CaseCard item={item} canManageShare={canManageShare} signedIn={signedIn} />
             </li>
           ))}
         </ul>
@@ -135,7 +139,7 @@ export function CaseLocker({
         <ul className="flex list-none flex-col gap-3">
           {visible.map((item) => (
             <li key={item.caseId}>
-              <CaseRow item={item} canManageShare={canManageShare} />
+              <CaseRow item={item} canManageShare={canManageShare} signedIn={signedIn} />
             </li>
           ))}
         </ul>
@@ -159,16 +163,24 @@ function Meta({ item }: { item: LockerCase }) {
   );
 }
 
-function Actions({ item, canManageShare }: { item: LockerCase; canManageShare: boolean }) {
+function Actions({
+  item,
+  canManageShare,
+  onWarm,
+}: {
+  item: LockerCase;
+  canManageShare: boolean;
+  onWarm: () => void;
+}) {
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <Link href={caseViewHref(item.caseId)}>
+      <Link href={caseViewHref(item.caseId)} onPointerEnter={onWarm} onFocus={onWarm}>
         <Button size="sm" leadingIcon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}>
           View
         </Button>
       </Link>
       {item.hasPack ? (
-        <Link href={caseTeachHref(item.caseId)}>
+        <Link href={caseTeachHref(item.caseId)} onPointerEnter={onWarm} onFocus={onWarm}>
           <Button
             size="sm"
             variant="secondary"
@@ -185,31 +197,52 @@ function Actions({ item, canManageShare }: { item: LockerCase; canManageShare: b
   );
 }
 
-function CaseCard({ item, canManageShare }: { item: LockerCase; canManageShare: boolean }) {
+function CaseCard({
+  item,
+  canManageShare,
+  signedIn,
+}: {
+  item: LockerCase;
+  canManageShare: boolean;
+  signedIn: boolean;
+}) {
+  const onWarm = () => warmCaseIntent(signedIn ? item.warmTarget : null);
   return (
-    <Card className="flex h-full flex-col gap-3">
+    <Card className="flex h-full flex-col gap-3" onPointerEnter={onWarm}>
       <div className="min-w-0">
         <h2 className="truncate text-sm font-semibold text-primary">{item.title}</h2>
         <p className="mt-1 truncate font-mono text-xs text-muted">{item.caseId}</p>
       </div>
       <Meta item={item} />
       <div className="mt-auto pt-1">
-        <Actions item={item} canManageShare={canManageShare} />
+        <Actions item={item} canManageShare={canManageShare} onWarm={onWarm} />
       </div>
     </Card>
   );
 }
 
-function CaseRow({ item, canManageShare }: { item: LockerCase; canManageShare: boolean }) {
+function CaseRow({
+  item,
+  canManageShare,
+  signedIn,
+}: {
+  item: LockerCase;
+  canManageShare: boolean;
+  signedIn: boolean;
+}) {
+  const onWarm = () => warmCaseIntent(signedIn ? item.warmTarget : null);
   return (
-    <Card className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <Card
+      className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+      onPointerEnter={onWarm}
+    >
       <div className="min-w-0">
         <h2 className="truncate text-sm font-semibold text-primary">{item.title}</h2>
         <div className="mt-2">
           <Meta item={item} />
         </div>
       </div>
-      <Actions item={item} canManageShare={canManageShare} />
+      <Actions item={item} canManageShare={canManageShare} onWarm={onWarm} />
     </Card>
   );
 }

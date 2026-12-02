@@ -10,9 +10,12 @@ import {
   listProgressForUser,
   listCasesForOrg,
   listActiveSharesForOrg,
+  listCaseImagingRefsAllOrgs,
   type CatalogFacets,
 } from "@/lib/cases";
 import { demoAuthEnabled, getSession } from "@/lib/auth";
+import { kickstartAutoBackfill } from "@/lib/dicomCdn/jobs";
+import { firstTeacherSlice, seriesHintFromCase } from "@/lib/viewerLoad";
 import { Breadcrumbs, Button, PageContainer, SectionHeading, Skeleton } from "@/components/ui";
 import { PageHeader } from "@/components/AppShell";
 import { Catalog } from "@/components/catalog/Catalog";
@@ -24,6 +27,7 @@ import { DashboardError } from "@/components/home/DashboardError";
 import { isPlaceholderCatalogCase, isPlaceholderCourse, toLearnerCatalog } from "@/lib/catalogPlaceholders";
 import { caseHasTeachingPack, sharePath, studyUidsForCase } from "@/lib/caseShare";
 import { CaseLocker, type LockerCase } from "@/components/library/CaseLocker";
+import type { CaseWarmTarget } from "@/components/viewer/caseWarmIntent";
 import type { AppSession } from "@/lib/auth";
 import type { BodySystem, Case, Difficulty } from "@/lib/types";
 
@@ -60,11 +64,27 @@ function facetsFromCases(all: readonly Case[]): CatalogFacets {
   };
 }
 
+function warmTargetForCase(item: Case): CaseWarmTarget | null {
+  const firstSeries = seriesHintFromCase(
+    { modality: item.modality, findings: item.findings, studyRefs: item.studyRefs },
+    "/api/dicomweb"
+  )[0];
+  if (!firstSeries) return null;
+  const open = firstTeacherSlice(item.findings, firstSeries.seriesInstanceUID);
+  return {
+    studyInstanceUID: firstSeries.studyInstanceUID,
+    seriesInstanceUID: firstSeries.seriesInstanceUID,
+    ...(open?.sopInstanceUID ? { sopInstanceUID: open.sopInstanceUID } : {}),
+    ...(open?.sliceIndex != null ? { sliceIndex: open.sliceIndex } : {}),
+  };
+}
+
 /**
  * Case locker. Courses stay on this page for the teach catalog, under the
  * studies you can open and share without starting the tutor.
  */
 export default async function LibraryPage() {
+  kickstartAutoBackfill(listCaseImagingRefsAllOrgs);
   const session = await getSession();
   const orgId = session?.user.activeOrgId || DEFAULT_ORG_ID;
   const canManage = sessionCanTeach(session);
@@ -104,6 +124,7 @@ export default async function LibraryPage() {
         studyCount: studyUidsForCase(item).length,
         hasPack: caseHasTeachingPack(item),
         sharePath: live ? sharePath(live.id) : null,
+        warmTarget: warmTargetForCase(item),
       };
     });
   }
@@ -154,6 +175,10 @@ export default async function LibraryPage() {
     catalogError = err instanceof Error ? err.message : "Something went wrong.";
   }
 
+  const warmTargets: CaseWarmTarget[] = rows
+    .map((item) => item.warmTarget)
+    .filter((target): target is CaseWarmTarget => target != null);
+
   return (
     <>
       <PageHeader
@@ -183,6 +208,7 @@ export default async function LibraryPage() {
           cases={rows}
           canManageShare={canManage}
           addCaseHref={canManage ? "/studio/new" : undefined}
+          signedIn={Boolean(session)}
         />
       )}
 
@@ -213,7 +239,13 @@ export default async function LibraryPage() {
         </section>
       </PageContainer>
 
-      {rows.length > 0 ? <CasesPrefetcher caseIds={rows.map((item) => item.caseId)} /> : null}
+      {rows.length > 0 ? (
+        <CasesPrefetcher
+          caseIds={rows.map((item) => item.caseId)}
+          targets={warmTargets}
+          signedIn={Boolean(session)}
+        />
+      ) : null}
     </>
   );
 }
