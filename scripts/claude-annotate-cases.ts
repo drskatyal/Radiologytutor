@@ -14,7 +14,7 @@
 // (`claude -p --model sonnet`). It never reads, prints or forwards credentials;
 // if the CLI is not signed in the runner stops and prints the login command.
 //
-// Shard defaults: MR + CR + DX (Codex owns CT). Eligible = case present in
+// Shard defaults per coordinator #124: MR only, excluding Rare 25 (neon owns it);\n// Codex owns CT/CR/DX. Eligible = case present in
 // D:\flowrad-codex-work\gcp-fullstack-checkpoint.json AND absent from both
 // codex-fullstack-checkpoint.json and claude-fullstack-checkpoint.json.
 //
@@ -113,6 +113,7 @@ interface Opts {
   dryRun: boolean;
   checkAuth: boolean;
   includeLegacyGcp: boolean;
+  includeRare25: boolean;
   timeoutMs: number;
 }
 
@@ -123,7 +124,7 @@ function parseArgs(argv: string[]): Opts {
     limit: all ? Number.MAX_SAFE_INTEGER : 20,
     concurrency: 2,
     model: process.env.CLAUDE_ANNOTATE_MODEL?.trim() || "sonnet",
-    modalities: new Set(["MR", "CR", "DX"]),
+    modalities: new Set(["MR"]),
     caseIds: null,
     force: false,
     retryFailed: false,
@@ -131,6 +132,7 @@ function parseArgs(argv: string[]): Opts {
     dryRun: false,
     checkAuth: false,
     includeLegacyGcp: false,
+    includeRare25: false,
     timeoutMs: 600_000,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -156,6 +158,7 @@ function parseArgs(argv: string[]): Opts {
     else if (a === "--dry-run") o.dryRun = true;
     else if (a === "--check-auth") o.checkAuth = true;
     else if (a === "--include-legacy-gcp") o.includeLegacyGcp = true;
+    else if (a === "--include-rare25") o.includeRare25 = true;
     else if (a === "--timeout-ms")
       o.timeoutMs = Math.max(60_000, Number.parseInt(next() ?? "600000", 10) || 600_000);
   }
@@ -386,6 +389,11 @@ function loadLocalCases(ids: Set<string>): LocalCase[] {
   return [...byId.values()];
 }
 
+function isRare25(c: LocalCase, g?: GcpEntry & { collection?: string }): boolean {
+  const col = String((c as { collection?: string }).collection ?? g?.collection ?? "").toLowerCase();
+  return col.includes("rare_25") || col.includes("rare 25") || (c.tags ?? []).some((t) => t.toLowerCase().includes("rare 25"));
+}
+
 const DIFF_RANK: Record<string, number> = { advanced: 0, intermediate: 1, beginner: 2 };
 
 function orderCases(list: LocalCase[]): LocalCase[] {
@@ -477,6 +485,7 @@ async function main() {
       const mod = String(c.modality ?? gcpMap.get(c.id)?.modality ?? "").toUpperCase();
       if (!opts.caseIds && !opts.modalities.has(mod)) return false;
       if (opts.tag && !(c.tags ?? []).some((t) => t.toLowerCase().includes(opts.tag!))) return false;
+      if (!opts.includeRare25 && !opts.caseIds && isRare25(c, gcpMap.get(c.id))) return false;
       if (hasManualAnnotations(c as Case)) {
         skippedManual += 1;
         return false;
