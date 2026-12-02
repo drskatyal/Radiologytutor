@@ -312,10 +312,22 @@ export async function generate(opts: GenerateOptions): Promise<GeminiResult> {
     ? [primaryModel]
     : [primaryModel, ...TEXT_FALLBACK_MODELS.filter((m) => m !== primaryModel)];
 
+  const attempts: Array<{ model: string; googleSearch: boolean }> = [];
+  for (const model of candidates) {
+    const allowSearch = Boolean(opts.googleSearch) && !model.includes("2.5-flash-lite");
+    if (allowSearch) {
+      attempts.push({ model, googleSearch: true });
+      attempts.push({ model, googleSearch: false });
+    } else {
+      attempts.push({ model, googleSearch: false });
+    }
+  }
+
   let lastError: unknown;
-  for (let i = 0; i < candidates.length; i++) {
-    const model = candidates[i]!;
-    const body = buildGenerateRequest(opts, model);
+  for (let i = 0; i < attempts.length; i++) {
+    const { model, googleSearch } = attempts[i]!;
+    const attemptOpts = googleSearch === Boolean(opts.googleSearch) ? opts : { ...opts, googleSearch };
+    const body = buildGenerateRequest(attemptOpts, model);
     try {
       const res = await callGemini(model, requireKey(), body, opts.timeoutMs);
       const data = await res.json();
@@ -334,12 +346,16 @@ export async function generate(opts: GenerateOptions): Promise<GeminiResult> {
       return { text, functionCalls, sources: extractSources(candidate), modelMetadata: recordRequest(model, "generateContent", body, data?.modelVersion) };
     } catch (err) {
       lastError = err;
-      const canFallback =
-        err instanceof GeminiApiError &&
-        (err.status === 429 || err.status === 503) &&
-        i < candidates.length - 1;
+      const isRetryableStatus =
+        err instanceof GeminiApiError && (err.status === 429 || err.status === 503);
+      const isSearchToolRefusal =
+        err instanceof GeminiApiError && err.status === 400 && googleSearch && Boolean(opts.tools?.length);
+      const canFallback = (isRetryableStatus || isSearchToolRefusal) && i < attempts.length - 1;
       if (!canFallback) throw err;
-      console.warn(`[gemini] ${model} returned ${err.status}; falling back to ${candidates[i + 1]}`);
+      const next = attempts[i + 1]!;
+      console.warn(
+        `[gemini] ${model} (googleSearch=${googleSearch}) returned ${err.status}; falling back to ${next.model} (googleSearch=${next.googleSearch})`
+      );
     }
   }
   throw lastError;
@@ -583,8 +599,11 @@ export async function runTeachingPlan(input: TeachingPlanInput): Promise<Teachin
           return tool;
         })
       : TEACHING_TOOLS,
-    // Web-grounded teaching: answers cite current radiology references.
-    googleSearch: true,
+    // Reading-room teaching is grounded in the case's clinical findings; keep Google Search off
+    // on render-confirmed tutor turns unless explicitly enabled (avoids 429 search-grounding quota).
+    googleSearch: input.renderConfirmed
+      ? process.env.GEMINI_TUTOR_GOOGLE_SEARCH === "1"
+      : true,
     contents,
   });
 

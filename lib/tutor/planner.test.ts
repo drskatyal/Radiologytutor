@@ -49,6 +49,27 @@ test('generate falls back cleanly to gemini-3.5-flash on 429/503 without falling
     assert.equal(plan.action.type, 'show_finding');
     assert.ok(urls.some((u) => u.includes('gemini-3.8-flash')));
     assert.ok(urls.some((u) => u.includes('gemini-3.5-flash')));
+
+    // Verify renderConfirmed omits google_search by default, and googleSearch=true retries without google_search on 429.
+    const bodies: any[] = [];
+    globalThis.fetch = (async (_url, init) => {
+      const b = JSON.parse(String(init?.body));
+      bodies.push(b);
+      if (b.tools?.some((t: any) => 'google_search' in t)) {
+        return new Response(JSON.stringify({ error: { message: 'Search grounding quota exhausted' } }), { status: 429 });
+      }
+      return Response.json({
+        modelVersion: 'gemini-3.5-flash-001',
+        candidates: [{ content: { parts: [{ text: 'Look at the finding.' }, { functionCall: { name: 'show_finding', args: { findingId: 'synthetic-finding' } } }] } }],
+      });
+    }) as typeof fetch;
+    process.env.GEMINI_MODEL = 'gemini-3.5-flash';
+    const noSearchPlan = await runTeachingPlan({ ...planInput, renderConfirmed: true });
+    assert.equal(noSearchPlan.action.type, 'show_finding');
+    assert.equal(bodies.at(-1).tools.some((t: any) => 'google_search' in t), false);
+    const fallbackSearchPlan = await runTeachingPlan({ ...planInput, renderConfirmed: false });
+    assert.equal(fallbackSearchPlan.action.type, 'show_finding');
+    assert.equal(bodies.at(-1).tools.some((t: any) => 'google_search' in t), false);
   } finally {
     globalThis.fetch = original;
     if (key === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = key;
