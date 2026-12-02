@@ -1317,11 +1317,12 @@ def _plane_short(plane: str) -> str:
 def render_gridded_keyframe(
     gray_u8: np.ndarray,
     target_size: int,
-    mode: str,  # "xray_width" (1024px wide) or "key_max" (512px max side)
+    mode: str,  # "xray_width" (1024px wide) or "key_max" (512px or 768px max side)
     slice_index: int,
     plane: str,
     window: WindowSpec,
     out_path: Path,
+    series_index: int | None = None,
 ) -> None:
     """
     Render a single crisp zero-PHI PNG with subtle cyan 0.2/0.4/0.6/0.8 grid
@@ -1343,8 +1344,8 @@ def render_gridded_keyframe(
     draw = ImageDraw.Draw(overlay)
 
     grid_color = (0, 229, 255, 105)
-    label_font = get_font(15 if new_w >= 800 else 12)
-    badge_font = get_font(16 if new_w >= 800 else 13)
+    label_font = get_font(15 if new_w >= 700 else 12)
+    badge_font = get_font(16 if new_w >= 700 else 13)
 
     for frac in (0.2, 0.4, 0.6, 0.8):
         gx = int(round(frac * new_w))
@@ -1357,14 +1358,15 @@ def render_gridded_keyframe(
         _draw_pill_text(draw, (gx, 4), lbl, label_font, anchor="mt", pad_x=3, pad_y=1)
         _draw_pill_text(draw, (4, gy), lbl, label_font, anchor="lc", pad_x=3, pad_y=1)
 
-    # Compact zero-PHI bottom-right badge: Plane + 0-based SliceIndex + Window preset
+    # Compact zero-PHI bottom-right badge: [SER#] Plane + 0-based SliceIndex + Window preset
     # Placed at bottom-right so all 0.2/0.4/0.6/0.8 top & left grid labels stay 100% unobstructed.
     win_tag = (
         f"{window.name} {int(window.ww)}/{int(window.wc)}"
         if window.ww is not None and window.wc is not None
         else window.name
     )
-    badge = f"{_plane_short(plane)} S{slice_index} | {win_tag}"
+    ser_prefix = f"SER{series_index} " if series_index is not None else ""
+    badge = f"{ser_prefix}{_plane_short(plane)} S{slice_index} | {win_tag}"
     _draw_pill_text(
         draw,
         (new_w - 6, new_h - 6),
@@ -1782,25 +1784,1149 @@ def load_json(path: Path) -> dict[str, Any]:
         return json.load(fp)
 
 
+# ---------------------------------------------------------------------------
+# Full-Volume Multi-Series Sweep & High-Res Pinpoint Modes (GCP DICOMweb)
+# ---------------------------------------------------------------------------
+def _qido_num_list(item: dict[str, Any], tag: str) -> list[float] | None:
+    el = item.get(tag)
+    if not isinstance(el, dict):
+        return None
+    vals = el.get("Value")
+    if not isinstance(vals, list) or not vals:
+        return None
+    out: list[float] = []
+    for v in vals:
+        try:
+            f = float(v)
+        except Exception:
+            return None
+        if not math.isfinite(f):
+            return None
+        out.append(f)
+    return out
+
+
+def _qido_num(item: dict[str, Any], tag: str) -> float | None:
+    nums = _qido_num_list(item, tag)
+    return nums[0] if nums else None
+
+
+def _stack_geometry_from_qido(item: dict[str, Any]) -> tuple[float | None, float | None]:
+    """Exact port of lib/stackOrder.ts stackGeometry() on QIDO-RS DICOM JSON."""
+    inst_num = _qido_num(item, "00200013")
+    o = _qido_num_list(item, "00200037")
+    p = _qido_num_list(item, "00200032")
+    if o is None or p is None or len(o) < 6 or len(p) < 3:
+        return (None, inst_num)
+    r0, r1, r2, c0, c1, c2 = o[:6]
+    n0 = r1 * c2 - r2 * c1
+    n1 = r2 * c0 - r0 * c2
+    n2 = r0 * c1 - r1 * c0
+    length = math.sqrt(n0 * n0 + n1 * n1 + n2 * n2)
+    if not math.isfinite(length) or length < 1e-6:
+        return (None, inst_num)
+    pos = (n0 * p[0] + n1 * p[1] + n2 * p[2]) / length
+    return (pos, inst_num)
+
+
+def order_stack_qido(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    Exact port of lib/stackOrder.ts orderStackDatasets().
+    Matches FlowRad Cornerstone3D stack sliceIndex ordering 1:1.
+    """
+    if len(items) <= 1:
+        return list(items)
+    geom = [_stack_geometry_from_qido(it) for it in items]
+    positions = [g[0] for g in geom]
+    by_position = all(v is not None for v in positions) and len(set(positions)) > 1
+    numbered = [g for g in geom if g[1] is not None]
+    direction = -1
+    if by_position and len(numbered) >= 2:
+        first = min(numbered, key=lambda g: g[1])  # type: ignore[arg-type]
+        last = max(numbered, key=lambda g: g[1])   # type: ignore[arg-type]
+        if first[0] is not None and last[0] is not None and first[0] != last[0]:
+            direction = 1 if first[0] < last[0] else -1
+
+    indexed = list(enumerate(geom))
+
+    def _sort_key(entry: tuple[int, tuple[float | None, float | None]]) -> tuple[Any, ...]:
+        orig_idx, (pos, inst) = entry
+        pos_key = (direction * pos) if (by_position and pos is not None) else 0.0
+        has_inst = 0 if inst is not None else 1
+        inst_key = inst if inst is not None else 0.0
+        return (pos_key, has_inst, inst_key, orig_idx)
+
+    indexed.sort(key=_sort_key)
+    return [items[orig_idx] for orig_idx, _ in indexed]
+
+
+def infer_plane_from_qido(
+    iop: list[float] | None, modality: str, series_desc: str
+) -> str:
+    mod = (modality or "").upper()
+    if mod in ("CR", "DX", "MG", "RF"):
+        dl = (series_desc or "").lower()
+        if any(k in dl for k in ("lat", "lateral")):
+            return "lateral"
+        return "frontal"
+    if iop is not None and len(iop) >= 6:
+        r = iop[:3]
+        c = iop[3:6]
+        nx = abs(r[1] * c[2] - r[2] * c[1])
+        ny = abs(r[2] * c[0] - r[0] * c[2])
+        nz = abs(r[0] * c[1] - r[1] * c[0])
+        if max(nx, ny, nz) > 0.1:
+            if nz >= nx and nz >= ny:
+                return "axial"
+            if ny >= nx and ny >= nz:
+                return "coronal"
+            return "sagittal"
+    if SAGITTAL_RE.search(series_desc or ""):
+        return "sagittal"
+    if CORONAL_RE.search(series_desc or ""):
+        return "coronal"
+    if AXIAL_RE.search(series_desc or ""):
+        return "axial"
+    return "axial" if mod in ("CT", "MR") else "single"
+
+
+def qido_list_study_series(dicom_store: str, study_uid: str) -> list[dict[str, Any]]:
+    """List ALL series in a GCP Cloud Healthcare study with descriptions and numbers."""
+    store = dicom_store.rstrip("/")
+    all_rows: list[dict[str, Any]] = []
+    offset = 0
+    page_size = 200
+    while True:
+        url = (
+            f"{store}/studies/{study_uid}/series"
+            f"?limit={page_size}&offset={offset}"
+            f"&includefield=0008103E&includefield=00200011&includefield=00080060&includefield=00201209"
+        )
+        _, body = _gcp_http_get(url, accept="application/dicom+json", timeout=30)
+        rows = json.loads(body.decode("utf-8")) if body else []
+        if not rows:
+            break
+        all_rows.extend(rows)
+        if len(rows) < page_size:
+            break
+        offset += len(rows)
+    return all_rows
+
+
+def qido_list_series_instances(
+    dicom_store: str, study_uid: str, series_uid: str
+) -> list[dict[str, Any]]:
+    """
+    List ALL diagnostic instances in a GCP Cloud Healthcare series (paginating past
+    QIDO's default cap) and sort in exact Cornerstone3D stack order (`lib/stackOrder.ts`).
+    """
+    store = dicom_store.rstrip("/")
+    all_rows: list[dict[str, Any]] = []
+    offset = 0
+    page_size = 2000
+    while True:
+        url = (
+            f"{store}/studies/{study_uid}/series/{series_uid}/instances"
+            f"?limit={page_size}&offset={offset}"
+            f"&includefield=00200013&includefield=00200032&includefield=00200037"
+            f"&includefield=00201041&includefield=00280010&includefield=00280011"
+            f"&includefield=00080016&includefield=00080060&includefield=00280002"
+            f"&includefield=00280004&includefield=00280301"
+        )
+        _, body = _gcp_http_get(url, accept="application/dicom+json", timeout=45)
+        rows = json.loads(body.decode("utf-8")) if body else []
+        if not rows:
+            break
+        all_rows.extend(rows)
+        if len(rows) < page_size:
+            break
+        offset += len(rows)
+
+    # Filter out non-diagnostic SOP classes / tiny thumbnails / RGB / BurnedIn=YES
+    clean: list[dict[str, Any]] = []
+    for row in all_rows:
+        sop_uid = _qido_val(row, "00080018")
+        if not sop_uid:
+            continue
+        sop_class = _qido_val(row, "00080016")
+        if sop_class and any(
+            sop_class == pref or sop_class.startswith(pref)
+            for pref in EXCLUDED_SOP_CLASS_PREFIXES
+        ):
+            continue
+        if sop_class and sop_class.startswith(ULTRASOUND_SOP_PREFIXES):
+            continue
+        mod = _qido_val(row, "00080060").upper()
+        if mod in EXCLUDED_MODALITIES or mod == "US":
+            continue
+        burned = _qido_val(row, "00280301").upper()
+        if burned == "YES":
+            continue
+        samples = _qido_num(row, "00280002")
+        if samples is not None and samples > 1:
+            continue
+        photo = _qido_val(row, "00280004").upper()
+        if photo and photo not in ("MONOCHROME1", "MONOCHROME2"):
+            continue
+        rows_n = _qido_num(row, "00280010")
+        cols_n = _qido_num(row, "00280011")
+        if (rows_n is not None and rows_n < 32) or (cols_n is not None and cols_n < 32):
+            continue
+        clean.append(row)
+
+    return order_stack_qido(clean)
+
+
+def wado_fetch_instances_by_sop(
+    dicom_store: str,
+    study_uid: str,
+    series_uid: str,
+    needed_sops: list[str],
+    total_series_slices: int,
+) -> dict[str, pydicom.Dataset]:
+    """
+    Fetch ONLY the requested SOPInstanceUIDs from GCP Cloud Healthcare.
+    Uses a single WADO-RS series request when total_series_slices <= 25 (1 round-trip),
+    and parallel per-instance WADO-RS streams when total_series_slices > 25!
+    """
+    store = dicom_store.rstrip("/")
+    needed_set = set(needed_sops)
+    result: dict[str, pydicom.Dataset] = {}
+
+    if total_series_slices <= 25 and len(needed_set) >= max(1, int(total_series_slices * 0.5)):
+        ct, body = _gcp_http_get(
+            f"{store}/studies/{study_uid}/series/{series_uid}",
+            accept='multipart/related; type="application/dicom"; transfer-syntax=*',
+            timeout=90,
+        )
+        for part in _parse_multipart_dicom(ct, body):
+            try:
+                ds = pydicom.dcmread(io.BytesIO(part), force=False)
+            except Exception:
+                continue
+            sop = _tag_str(ds, "SOPInstanceUID")
+            if sop and (not needed_set or sop in needed_set):
+                result[sop] = ds
+        if len(result) == len(needed_set):
+            return result
+
+    missing = [s for s in needed_sops if s not in result]
+    if not missing:
+        return result
+
+    def _fetch_one(sop: str) -> tuple[str, pydicom.Dataset | None]:
+        try:
+            ct_i, body_i = _gcp_http_get(
+                f"{store}/studies/{study_uid}/series/{series_uid}/instances/{sop}",
+                accept='multipart/related; type="application/dicom"; transfer-syntax=*',
+                timeout=45,
+            )
+            parts = _parse_multipart_dicom(ct_i, body_i)
+            if not parts:
+                return sop, None
+            ds = pydicom.dcmread(io.BytesIO(parts[0]), force=False)
+            return sop, ds
+        except Exception:
+            return sop, None
+
+    workers = min(12, max(1, len(missing)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        for sop, ds in pool.map(_fetch_one, missing):
+            if ds is not None:
+                result[sop] = ds
+    return result
+
+
+def select_sweep_windows(
+    modality: str,
+    system: str,
+    diagnosis: str,
+    study_desc: str,
+    series_desc: str,
+) -> tuple[WindowSpec, WindowSpec | None]:
+    """
+    Clinical window selection for Stage 1 full-volume sweeps.
+    Ensures dual-window CT sweeps on Chest (Lung + Soft Tissue),
+    Neuro (Brain + Bone), and MSK/Spine (Bone + Soft Tissue).
+    """
+    primary, secondary = select_clinical_windows(
+        modality=modality,
+        system=system,
+        diagnosis=diagnosis,
+        study_desc=study_desc,
+        series_desc=series_desc,
+    )
+    if (modality or "").upper() == "CT" and secondary is None:
+        sys_l = (system or "").lower()
+        text = f"{system} {diagnosis} {study_desc} {series_desc}".lower()
+        if primary.name == "Bone":
+            secondary = WindowSpec("Soft Tissue", *CT_WINDOWS["Soft Tissue"])
+        elif primary.name == "Abdomen" and re.search(
+            r"\b(?:trauma|fracture|laceration|spine|vertebr|pelvic\s+ring|osseous|rib)\b",
+            text,
+        ):
+            secondary = WindowSpec("Bone", *CT_WINDOWS["Bone"])
+        elif "msk" in sys_l or "spine" in text:
+            secondary = WindowSpec("Soft Tissue", *CT_WINDOWS["Soft Tissue"])
+    return primary, secondary
+
+
+def resolve_window_preset(
+    preset_name: str | None,
+    modality: str,
+    system: str,
+    diagnosis: str,
+    study_desc: str = "",
+    series_desc: str = "",
+    custom_ww: float | None = None,
+    custom_wc: float | None = None,
+) -> WindowSpec:
+    """Resolve a requested Stage 2 pinpoint window preset or custom WW/WL."""
+    if custom_ww is not None and custom_wc is not None and custom_ww > 0:
+        name = (preset_name or "Custom").strip() or "Custom"
+        return WindowSpec(name, float(custom_ww), float(custom_wc))
+
+    raw = (preset_name or "").strip()
+    mod = (modality or "").upper()
+    if not raw or raw.lower() in ("auto", "default"):
+        prim, _ = select_clinical_windows(mod, system, diagnosis, study_desc, series_desc)
+        return prim
+
+    norm = raw.lower().replace("_", " ").replace("-", " ").strip()
+    if norm in ("dicom", "native", "mr", "mr contrast", "mri", "xray", "x ray", "x ray contrast", "cr", "dx"):
+        if mod in ("CR", "DX"):
+            return WindowSpec("X-Ray Contrast", None, None)
+        if mod == "MR":
+            return WindowSpec("MR Contrast", None, None)
+        return WindowSpec("DICOM", None, None)
+
+    alias_map: dict[str, tuple[str, float, float]] = {
+        "lung": ("Lung", 1500.0, -600.0),
+        "chest": ("Lung", 1500.0, -600.0),
+        "brain": ("Brain", 80.0, 40.0),
+        "neuro": ("Brain", 80.0, 40.0),
+        "stroke": ("Stroke", 40.0, 40.0),
+        "subdural": ("Subdural", 200.0, 75.0),
+        "bone": (
+            ("Bone", 2500.0, 500.0)
+            if "neuro" in (system or "").lower()
+            else ("Bone", 2000.0, 400.0)
+        ),
+        "bone neuro": ("Bone", 2500.0, 500.0),
+        "spine": ("Bone", 2000.0, 400.0),
+        "abdomen": ("Abdomen", 400.0, 50.0),
+        "abdominal": ("Abdomen", 400.0, 50.0),
+        "liver": ("Liver", 150.0, 30.0),
+        "angio": ("Angio", 700.0, 200.0),
+        "cta": ("Angio", 700.0, 200.0),
+        "vascular": ("Angio", 700.0, 200.0),
+        "soft tissue": ("Soft Tissue", 350.0, 50.0),
+        "mediastinum": ("Soft Tissue", 350.0, 50.0),
+        "mediastinal": ("Soft Tissue", 350.0, 50.0),
+    }
+    if norm in alias_map:
+        nm, ww, wc = alias_map[norm]
+        return WindowSpec(nm, ww, wc)
+
+    # Fallback to clinical auto-selection if unknown label
+    prim, _ = select_clinical_windows(mod, system, diagnosis, study_desc, series_desc)
+    return prim
+
+
+def render_sweep_contact_sheet(
+    slice_images: list[tuple[int, np.ndarray]],
+    series_index: int,
+    plane: str,
+    window: WindowSpec,
+    total_slices: int,
+    sheet_num: int,
+    total_sheets: int,
+    out_path: Path,
+    tile_size: int = 256,
+) -> None:
+    """
+    Render a high-density labeled full-volume contact sheet (up to 5x5 = 25 tiles
+    at 256x256 each) with exact 0-based `S<idx>` + `SER<idx> <PLANE>` badges and
+    subtle 0.25/0.50/0.75 tick marks (100% zero-PHI, 0 PNG metadata chunks).
+    """
+    k = len(slice_images)
+    if k == 0:
+        return
+    if k <= 4:
+        cols = k
+    elif k <= 9:
+        cols = 3
+    elif k <= 16:
+        cols = 4
+    else:
+        cols = 5
+    rows = int(math.ceil(k / cols))
+
+    header_h = 30
+    gap = 2
+    sheet_w = cols * tile_size + (cols - 1) * gap
+    sheet_h = header_h + rows * tile_size + (rows - 1) * gap
+
+    sheet = Image.new("RGB", (sheet_w, sheet_h), (14, 18, 24))
+    sdraw = ImageDraw.Draw(sheet)
+
+    win_tag = (
+        f"{window.name} ({int(window.ww)}/{int(window.wc)})"
+        if window.ww is not None and window.wc is not None
+        else window.name
+    )
+    s_first = slice_images[0][0]
+    s_last = slice_images[-1][0]
+    sheet_tag = f"Sheet {sheet_num}/{total_sheets}: " if total_sheets > 1 else ""
+    header_text = (
+        f"SER {series_index}  |  {plane.upper()}  |  {win_tag}  |  "
+        f"{total_slices} slices ({sheet_tag}S{s_first}..S{s_last})"
+    )
+    hfont = get_font(14 if sheet_w >= 900 else 12)
+    sdraw.text((8, 7), header_text, font=hfont, fill=(140, 235, 255))
+
+    tile_font = get_font(13)
+    sub_font = get_font(11)
+    tick_color = (0, 229, 255, 170)
+    faint_line = (0, 229, 255, 36)
+    pshort = _plane_short(plane)
+
+    for idx, (slice_idx, gray_u8) in enumerate(slice_images):
+        r = idx // cols
+        c = idx % cols
+        ox = c * (tile_size + gap)
+        oy = header_h + r * (tile_size + gap)
+
+        tile_bg = Image.new("RGBA", (tile_size, tile_size), (0, 0, 0, 255))
+        src_img = Image.fromarray(gray_u8, mode="L")
+        sw, sh = src_img.size
+        scale = min(tile_size / max(1, sw), tile_size / max(1, sh))
+        rw = max(1, int(round(sw * scale)))
+        rh = max(1, int(round(sh * scale)))
+        resized = src_img.resize((rw, rh), Image.Resampling.LANCZOS).convert("RGBA")
+        px = (tile_size - rw) // 2
+        py = (tile_size - rh) // 2
+        tile_bg.paste(resized, (px, py))
+
+        ov = Image.new("RGBA", (tile_size, tile_size), (0, 0, 0, 0))
+        tdraw = ImageDraw.Draw(ov)
+
+        for frac in (0.25, 0.50, 0.75):
+            tx = px + int(round(frac * rw))
+            ty = py + int(round(frac * rh))
+            tdraw.line([(tx, py), (tx, py + rh - 1)], fill=faint_line, width=1)
+            tdraw.line([(px, ty), (px + rw - 1, ty)], fill=faint_line, width=1)
+            tdraw.line([(tx, py), (tx, py + 7)], fill=tick_color, width=2)
+            tdraw.line([(tx, py + rh - 8), (tx, py + rh - 1)], fill=tick_color, width=2)
+            tdraw.line([(px, ty), (px + 7, ty)], fill=tick_color, width=2)
+            tdraw.line([(px + rw - 8, ty), (px + rw - 1, ty)], fill=tick_color, width=2)
+
+        # Top-left: exact 0-based slice index
+        _draw_pill_text(
+            tdraw,
+            (4, 4),
+            f"S{slice_idx}",
+            tile_font,
+            fg=(255, 240, 130, 250),
+            bg=(8, 12, 18, 220),
+            pad_x=5,
+            pad_y=2,
+            anchor="lt",
+        )
+        # Top-right: series index + plane short tag
+        _draw_pill_text(
+            tdraw,
+            (tile_size - 4, 4),
+            f"SER{series_index} {pshort}",
+            sub_font,
+            fg=(120, 235, 255, 235),
+            bg=(8, 12, 18, 200),
+            pad_x=4,
+            pad_y=1,
+            anchor="rt",
+        )
+
+        tile_rgb = Image.alpha_composite(tile_bg, ov).convert("RGB")
+        sheet.paste(tile_rgb, (ox, oy))
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(out_path, format="PNG", optimize=True)
+
+
+def _rank_series_for_sweep(
+    series_infos: list[dict[str, Any]],
+    case_modality: str,
+    max_series: int = 6,
+) -> list[dict[str, Any]]:
+    """
+    Prioritize diagnostic cross-sectional/radiograph series first so Codex doesn't
+    waste sweep tiles on scouts/localizers when axial/sag/cor stacks exist (#115).
+    Ensures multi-plane (axial/coronal/sagittal) and multi-sequence MRI coverage up to `max_series`.
+    """
+    is_xray = case_modality.upper() in ("CR", "DX")
+    non_scouts = [s for s in series_infos if not s["isScout"]]
+    pool = non_scouts if non_scouts else list(series_infos)
+    if not pool:
+        return []
+
+    if is_xray:
+        pool.sort(key=lambda s: (-s["sliceCount"], s["seriesNumber"], s["seriesInstanceUID"]))
+        return pool[:max_series]
+
+    # Prefer multi-slice clinical series over 1-slice summaries when multi-slice stacks exist
+    multi = [s for s in pool if s["sliceCount"] >= 2]
+    if multi:
+        pool = multi
+
+    def _quality_score(s: dict[str, Any]) -> tuple[int, int, int]:
+        desc_l = (s["description"] or "").lower()
+        pen = 0
+        if any(k in desc_l for k in ("mip", "minip", "3d", "vibe_sub", "adc", "exp", "reformat_temp")):
+            pen -= 10
+        if any(k in desc_l for k in ("t2", "flair", "stir", "dwi", "pd", "t1", "post", "std", "soft", "lung", "bone", "body", "brain", "abdomen")):
+            pen += 10
+        return (pen, s["sliceCount"], -s["seriesNumber"])
+
+    # Step 1: guarantee best representative of each orthogonal plane (axial -> coronal -> sagittal)
+    selected: list[dict[str, Any]] = []
+    seen_uids: set[str] = set()
+    for plane in ("axial", "coronal", "sagittal"):
+        cands = [s for s in pool if s["plane"] == plane and s["seriesInstanceUID"] not in seen_uids]
+        if cands:
+            cands.sort(key=_quality_score, reverse=True)
+            best = cands[0]
+            selected.append(best)
+            seen_uids.add(best["seriesInstanceUID"])
+
+    # Step 2: fill remaining slots (up to max_series) with distinct high-value clinical sequences
+    remaining = [s for s in pool if s["seriesInstanceUID"] not in seen_uids]
+    remaining.sort(key=_quality_score, reverse=True)
+    for s in remaining:
+        if len(selected) >= max_series:
+            break
+        selected.append(s)
+        seen_uids.add(s["seriesInstanceUID"])
+
+    return selected[:max_series]
+
+
+def _resolve_case_context(
+    case_id: str,
+    catalog_by_id: dict[str, dict[str, Any]],
+    checkpoint_completed: dict[str, dict[str, Any]],
+    study_uid_override: str | None = None,
+) -> dict[str, Any]:
+    cat_entry = catalog_by_id.get(case_id) or {}
+    cp_entry = checkpoint_completed.get(case_id) or {}
+    study_uid = (study_uid_override or str(cp_entry.get("studyInstanceUID") or "")).strip()
+    if not study_uid:
+        raise ValueError(
+            f"Case '{case_id}' has no studyInstanceUID in checkpoint (and --study-uid was not provided)."
+        )
+    modality = (cp_entry.get("modality") or cat_entry.get("modality") or "CT").upper()
+    system = cp_entry.get("system") or cat_entry.get("subspecialty") or ""
+    diagnosis = cp_entry.get("diagnosis") or cat_entry.get("diagnosis") or ""
+    study_desc = cat_entry.get("studyDescription") or ""
+    return {
+        "studyInstanceUID": study_uid,
+        "modality": modality,
+        "system": system,
+        "diagnosis": diagnosis,
+        "studyDescription": study_desc,
+        "uploadedSeriesUIDs": list(cp_entry.get("seriesInstanceUIDs") or []),
+    }
+
+
+def run_sweep_mode(
+    case_id: str,
+    out_dir: Path,
+    catalog_by_id: dict[str, dict[str, Any]],
+    checkpoint_completed: dict[str, dict[str, Any]],
+    dicom_store: str,
+    max_series: int = 6,
+    tile_size: int = 256,
+    study_uid_override: str | None = None,
+) -> dict[str, Any]:
+    """
+    Stage 1 — Full-Volume Multi-Series Sweep straight from GCP Cloud Healthcare.
+    Renders 0%->100% high-density contact sheets (25 slices/sheet, or 50 slices
+    across 2 sheets when sliceCount > 55) for up to `max_series` diagnostic series,
+    with dual-window sweeps for CT Chest/Neuro/MSK.
+    """
+    ctx = _resolve_case_context(case_id, catalog_by_id, checkpoint_completed, study_uid_override)
+    study_uid = ctx["studyInstanceUID"]
+    modality = ctx["modality"]
+    system = ctx["system"]
+    diagnosis = ctx["diagnosis"]
+    study_desc = ctx["studyDescription"]
+
+    # 1. Discover ALL series in the GCP study via QIDO-RS
+    qido_series_rows = qido_list_study_series(dicom_store, study_uid)
+    candidate_series: list[dict[str, Any]] = []
+    seen_suids: set[str] = set()
+    for row in qido_series_rows:
+        suid = _qido_val(row, "0020000E")
+        if not suid or suid in seen_suids:
+            continue
+        mod = _qido_val(row, "00080060").upper() or modality
+        desc = _qido_val(row, "0008103E")
+        if mod in EXCLUDED_MODALITIES or mod == "US":
+            continue
+        if desc and NON_DIAGNOSTIC_DESC_RE.search(desc):
+            continue
+        snum = _qido_num(row, "00200011")
+        seen_suids.add(suid)
+        candidate_series.append(
+            {
+                "seriesInstanceUID": suid,
+                "modality": mod,
+                "description": desc,
+                "seriesNumber": int(snum) if snum is not None else 9999,
+            }
+        )
+
+    # Fallback to checkpoint seriesInstanceUIDs if QIDO series returned empty
+    if not candidate_series and ctx["uploadedSeriesUIDs"]:
+        for idx_u, suid in enumerate(ctx["uploadedSeriesUIDs"]):
+            candidate_series.append(
+                {
+                    "seriesInstanceUID": suid,
+                    "modality": modality,
+                    "description": "",
+                    "seriesNumber": idx_u + 1,
+                }
+            )
+
+    if not candidate_series:
+        raise RuntimeError(f"No diagnostic series found in GCP study {study_uid} for '{case_id}'.")
+
+    # 2. Fetch QIDO-RS instance lists in parallel across all candidate series
+    def _inspect_series(smeta: dict[str, Any]) -> dict[str, Any] | None:
+        suid = smeta["seriesInstanceUID"]
+        try:
+            insts = qido_list_series_instances(dicom_store, study_uid, suid)
+        except Exception:
+            return None
+        if not insts:
+            return None
+        first = insts[0]
+        iop = _qido_num_list(first, "00200037")
+        mod = _qido_val(first, "00080060").upper() or smeta["modality"]
+        desc = smeta["description"]
+        plane = infer_plane_from_qido(iop, mod, desc)
+        is_scout = bool(SCOUT_RE.search(desc or ""))
+        if not is_scout and mod in ("CT", "MR") and len(insts) == 1:
+            # Single-slice CT/MR series with no multi-slice volume is usually a scout/summary
+            if any(k in (desc or "").lower() for k in ("topogram", "scout", "loc", "surview", "overview", "patient")):
+                is_scout = True
+        inst_table = []
+        for s_idx, it in enumerate(insts):
+            inst_table.append(
+                {
+                    "sliceIndex": s_idx,
+                    "sopInstanceUID": _qido_val(it, "00080018"),
+                    "instanceNumber": _qido_num(it, "00200013"),
+                    "rows": int(_qido_num(it, "00280010") or 0),
+                    "cols": int(_qido_num(it, "00280011") or 0),
+                }
+            )
+        return {
+            "seriesInstanceUID": suid,
+            "modality": mod,
+            "description": desc,
+            "seriesNumber": smeta["seriesNumber"],
+            "plane": plane,
+            "isScout": is_scout,
+            "sliceCount": len(inst_table),
+            "instances": inst_table,
+        }
+
+    all_series_infos: list[dict[str, Any]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(candidate_series))) as pool:
+        for info in pool.map(_inspect_series, candidate_series):
+            if info is not None:
+                all_series_infos.append(info)
+
+    if not all_series_infos:
+        raise RuntimeError(f"All series in GCP study {study_uid} had 0 diagnostic instances.")
+
+    # 3. Rank & pick up to `max_series` diagnostic series (prioritizing non-scouts per #115)
+    selected_series = _rank_series_for_sweep(all_series_infos, modality, max_series=max_series)
+    selected_uids = {s["seriesInstanceUID"] for s in selected_series}
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Save series_index_cache.json inside --out-dir (on D:\) for instant Stage 2 pinpoint!
+    cache_payload: dict[str, Any] = {
+        "caseId": case_id,
+        "studyInstanceUID": study_uid,
+        "modality": modality,
+        "system": system,
+        "diagnosis": diagnosis,
+        "studyDescription": study_desc,
+        "series": {},
+    }
+    for s_idx_sel, s_info in enumerate(selected_series):
+        cache_payload["series"][s_info["seriesInstanceUID"]] = {
+            "seriesIndex": s_idx_sel,
+            "plane": s_info["plane"],
+            "description": s_info["description"],
+            "modality": s_info["modality"],
+            "sliceCount": s_info["sliceCount"],
+            "instances": s_info["instances"],
+        }
+    for s_info in all_series_infos:
+        suid = s_info["seriesInstanceUID"]
+        if suid not in cache_payload["series"]:
+            cache_payload["series"][suid] = {
+                "seriesIndex": len(cache_payload["series"]),
+                "plane": s_info["plane"],
+                "description": s_info["description"],
+                "modality": s_info["modality"],
+                "sliceCount": s_info["sliceCount"],
+                "instances": s_info["instances"],
+            }
+    cache_path = out_dir / "series_index_cache.json"
+    with open(cache_path, "w", encoding="utf-8") as fp:
+        json.dump(cache_payload, fp, separators=(",", ":"))
+
+    # 4. Fetch sampled slices & render full-volume sweep sheets for each selected series
+    all_images: list[str] = []
+    series_output: list[dict[str, Any]] = []
+
+    for ser_idx, s_info in enumerate(selected_series):
+        suid = s_info["seriesInstanceUID"]
+        s_mod = s_info["modality"] or modality
+        plane = s_info["plane"]
+        desc = s_info["description"]
+        inst_table: list[dict[str, Any]] = s_info["instances"]
+        n_slices = len(inst_table)
+
+        primary_win, secondary_win = select_sweep_windows(
+            modality=s_mod,
+            system=system,
+            diagnosis=diagnosis,
+            study_desc=study_desc,
+            series_desc=desc,
+        )
+        # Apply dual-window sweep to primary CT series (and second CT series if <= 2 total series)
+        enable_dual = (
+            secondary_win is not None
+            and s_mod == "CT"
+            and n_slices >= 2
+            and (ser_idx == 0 or (ser_idx == 1 and len(selected_series) <= 2))
+        )
+
+        # Choose full-volume 0%->100% slice indices
+        if n_slices == 1:
+            sampled_indices = [0]
+        elif n_slices <= 25:
+            sampled_indices = list(range(n_slices))
+        elif n_slices <= 55:
+            sampled_indices = sample_indices_evenly(n_slices, 25)
+        else:
+            sampled_indices = sample_indices_evenly(n_slices, 50)
+
+        needed_sops = [inst_table[i]["sopInstanceUID"] for i in sampled_indices]
+        ds_by_sop = wado_fetch_instances_by_sop(
+            dicom_store=dicom_store,
+            study_uid=study_uid,
+            series_uid=suid,
+            needed_sops=needed_sops,
+            total_series_slices=n_slices,
+        )
+
+        ordered_ds: list[tuple[int, pydicom.Dataset]] = []
+        for s_idx in sampled_indices:
+            sop = inst_table[s_idx]["sopInstanceUID"]
+            ds = ds_by_sop.get(sop)
+            if ds is not None:
+                ordered_ds.append((s_idx, ds))
+
+        if not ordered_ds:
+            continue
+
+        sweep_images: list[str] = []
+        win_slug = re.sub(r"[^a-z0-9]+", "_", primary_win.name.lower()).strip("_")
+
+        if n_slices == 1:
+            s_idx, ds0 = ordered_ds[0]
+            out_path = (out_dir / f"ser{ser_idx:02d}_{plane}_{win_slug}_s00.png").resolve()
+            u8 = apply_window_to_uint8(ds0, primary_win)
+            render_gridded_keyframe(
+                gray_u8=u8,
+                target_size=1024,
+                mode="xray_width",
+                slice_index=s_idx,
+                plane=plane,
+                window=primary_win,
+                out_path=out_path,
+                series_index=ser_idx,
+            )
+            sweep_images.append(str(out_path))
+        else:
+            windows_to_render = [primary_win]
+            if enable_dual and secondary_win is not None:
+                windows_to_render.append(secondary_win)
+
+            for win_spec in windows_to_render:
+                wslug = re.sub(r"[^a-z0-9]+", "_", win_spec.name.lower()).strip("_")
+                rendered_pairs = [(s_idx, apply_window_to_uint8(ds, win_spec)) for s_idx, ds in ordered_ds]
+                # Split into 25-tile (5x5) contact sheets
+                chunks = [rendered_pairs[i : i + 25] for i in range(0, len(rendered_pairs), 25)]
+                total_sheets = len(chunks)
+                for ch_idx, chunk in enumerate(chunks, start=1):
+                    fname = f"ser{ser_idx:02d}_{plane}_{wslug}_sweep{ch_idx}.png"
+                    out_path = (out_dir / fname).resolve()
+                    render_sweep_contact_sheet(
+                        slice_images=chunk,
+                        series_index=ser_idx,
+                        plane=plane,
+                        window=win_spec,
+                        total_slices=n_slices,
+                        sheet_num=ch_idx,
+                        total_sheets=total_sheets,
+                        out_path=out_path,
+                        tile_size=tile_size,
+                    )
+                    sweep_images.append(str(out_path))
+
+        all_images.extend(sweep_images)
+        series_output.append(
+            {
+                "seriesInstanceUID": suid,
+                "seriesIndex": ser_idx,
+                "description": desc,
+                "plane": plane,
+                "isScout": s_info["isScout"],
+                "sliceCount": n_slices,
+                "windowPreset": primary_win.name,
+                "windowWidth": primary_win.ww,
+                "windowCenter": primary_win.wc,
+                "secondaryWindowPreset": secondary_win.name if (enable_dual and secondary_win) else None,
+                "sampledSlices": [s_idx for s_idx, _ in ordered_ds],
+                "sweepImages": sweep_images,
+            }
+        )
+
+    if not series_output:
+        raise RuntimeError(f"Failed to render any sweep images for '{case_id}' ({study_uid}).")
+
+    all_series_summary = [
+        {
+            "seriesInstanceUID": s["seriesInstanceUID"],
+            "description": s["description"],
+            "plane": s["plane"],
+            "isScout": s["isScout"],
+            "sliceCount": s["sliceCount"],
+            "swept": s["seriesInstanceUID"] in selected_uids,
+        }
+        for s in all_series_infos
+    ]
+
+    return {
+        "caseId": case_id,
+        "mode": "sweep",
+        "source": "gcp_dicomweb",
+        "studyInstanceUID": study_uid,
+        "modality": modality,
+        "system": system,
+        "totalSeries": len(all_series_infos),
+        "sweptSeries": len(series_output),
+        "images": all_images,
+        "series": series_output,
+        "allSeries": all_series_summary,
+    }
+
+
+def _parse_pinpoint_targets(targets_arg: str | None, targets_file: str | None) -> list[dict[str, Any]]:
+    raw_text = ""
+    if targets_file:
+        with open(targets_file, "r", encoding="utf-8-sig") as fp:
+            raw_text = fp.read()
+    elif targets_arg:
+        s = targets_arg.strip()
+        if s.startswith("@") and Path(s[1:]).is_file():
+            with open(s[1:], "r", encoding="utf-8-sig") as fp:
+                raw_text = fp.read()
+        else:
+            raw_text = s.lstrip("\ufeff")
+    if not raw_text.strip():
+        raise ValueError("--mode pinpoint requires --targets '<json>' or --targets-file <path>.")
+    parsed = json.loads(raw_text)
+    if isinstance(parsed, dict) and isinstance(parsed.get("targets"), list):
+        parsed = parsed["targets"]
+    if not isinstance(parsed, list) or not parsed:
+        raise ValueError("--targets must be a non-empty JSON array of target objects.")
+    return parsed
+
+
+def run_pinpoint_mode(
+    case_id: str,
+    out_dir: Path,
+    targets_raw: list[dict[str, Any]],
+    catalog_by_id: dict[str, dict[str, Any]],
+    checkpoint_completed: dict[str, dict[str, Any]],
+    dicom_store: str,
+    pinpoint_size: int = 768,
+    study_uid_override: str | None = None,
+) -> dict[str, Any]:
+    """
+    Stage 2 — High-Res Pinpoint Slices (768x768 with outer-border cyan 0.2/0.4/0.6/0.8
+    coordinate grid, exact clinical window, and exact SOPInstanceUID + columns/rows).
+    """
+    ctx = _resolve_case_context(case_id, catalog_by_id, checkpoint_completed, study_uid_override)
+    study_uid = ctx["studyInstanceUID"]
+    modality = ctx["modality"]
+    system = ctx["system"]
+    diagnosis = ctx["diagnosis"]
+    study_desc = ctx["studyDescription"]
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Load Stage 1 series_index_cache.json if present in out_dir (avoids redundant QIDO calls)
+    series_cache: dict[str, dict[str, Any]] = {}
+    by_series_index: dict[int, str] = {}
+    cache_path = out_dir / "series_index_cache.json"
+    if cache_path.is_file():
+        try:
+            cached = load_json(cache_path)
+            if cached.get("studyInstanceUID") == study_uid and isinstance(cached.get("series"), dict):
+                series_cache = cached["series"]
+                for suid, sdata in series_cache.items():
+                    if isinstance(sdata.get("seriesIndex"), int):
+                        by_series_index[sdata["seriesIndex"]] = suid
+        except Exception:
+            series_cache = {}
+
+    def ensure_series_indexed(suid: str) -> dict[str, Any]:
+        if suid in series_cache:
+            return series_cache[suid]
+        insts = qido_list_series_instances(dicom_store, study_uid, suid)
+        if not insts:
+            raise RuntimeError(f"Series {suid} in study {study_uid} returned 0 diagnostic instances.")
+        first = insts[0]
+        iop = _qido_num_list(first, "00200037")
+        mod = _qido_val(first, "00080060").upper() or modality
+        plane = infer_plane_from_qido(iop, mod, "")
+        inst_table = [
+            {
+                "sliceIndex": i,
+                "sopInstanceUID": _qido_val(it, "00080018"),
+                "instanceNumber": _qido_num(it, "00200013"),
+                "rows": int(_qido_num(it, "00280010") or 0),
+                "cols": int(_qido_num(it, "00280011") or 0),
+            }
+            for i, it in enumerate(insts)
+        ]
+        s_idx = len(series_cache)
+        entry = {
+            "seriesIndex": s_idx,
+            "plane": plane,
+            "description": "",
+            "modality": mod,
+            "sliceCount": len(inst_table),
+            "instances": inst_table,
+        }
+        series_cache[suid] = entry
+        by_series_index[s_idx] = suid
+        return entry
+
+    # Resolve all targets -> exact (seriesInstanceUID, sliceIndex, sopInstanceUID, windowSpec)
+    resolved_targets: list[dict[str, Any]] = []
+    sops_by_series: dict[str, set[str]] = {}
+
+    for t_idx, raw_t in enumerate(targets_raw):
+        suid = str(raw_t.get("seriesInstanceUID") or "").strip()
+        if not suid and raw_t.get("seriesIndex") is not None:
+            suid = by_series_index.get(int(raw_t["seriesIndex"]), "")
+        if not suid and ctx["uploadedSeriesUIDs"]:
+            suid = ctx["uploadedSeriesUIDs"][0]
+        if not suid:
+            raise ValueError(f"Pinpoint target #{t_idx} missing seriesInstanceUID.")
+
+        s_entry = ensure_series_indexed(suid)
+        inst_table: list[dict[str, Any]] = s_entry["instances"]
+        n_slices = len(inst_table)
+        req_slice = int(raw_t.get("sliceIndex", 0))
+        clamped_slice = max(0, min(n_slices - 1, req_slice))
+        inst_meta = inst_table[clamped_slice]
+        sop_uid = inst_meta["sopInstanceUID"]
+
+        custom_ww = raw_t.get("windowWidth")
+        custom_wc = raw_t.get("windowCenter")
+        win = resolve_window_preset(
+            preset_name=raw_t.get("windowPreset"),
+            modality=s_entry.get("modality") or modality,
+            system=system,
+            diagnosis=diagnosis,
+            study_desc=study_desc,
+            series_desc=s_entry.get("description") or "",
+            custom_ww=float(custom_ww) if custom_ww is not None else None,
+            custom_wc=float(custom_wc) if custom_wc is not None else None,
+        )
+
+        sops_by_series.setdefault(suid, set()).add(sop_uid)
+        resolved_targets.append(
+            {
+                "targetIndex": t_idx,
+                "seriesInstanceUID": suid,
+                "seriesIndex": s_entry["seriesIndex"],
+                "plane": s_entry["plane"],
+                "modality": s_entry.get("modality") or modality,
+                "sliceIndex": clamped_slice,
+                "sliceCount": n_slices,
+                "sopInstanceUID": sop_uid,
+                "window": win,
+            }
+        )
+
+    # Fetch all unique needed SOP instances in parallel across referenced series
+    ds_lookup: dict[tuple[str, str], pydicom.Dataset] = {}
+    for suid, sop_set in sops_by_series.items():
+        n_total = series_cache[suid]["sliceCount"]
+        fetched = wado_fetch_instances_by_sop(
+            dicom_store=dicom_store,
+            study_uid=study_uid,
+            series_uid=suid,
+            needed_sops=list(sop_set),
+            total_series_slices=n_total,
+        )
+        for sop, ds in fetched.items():
+            ds_lookup[(suid, sop)] = ds
+
+    # Render each requested pinpoint slice at crisp 768x768 with outer-border cyan grid
+    out_images: list[str] = []
+    targets_out: list[dict[str, Any]] = []
+
+    for rt in resolved_targets:
+        suid = rt["seriesInstanceUID"]
+        sop = rt["sopInstanceUID"]
+        ds = ds_lookup.get((suid, sop))
+        if ds is None:
+            raise RuntimeError(
+                f"Failed to fetch pinpoint DICOM instance {sop} (series {suid}, slice {rt['sliceIndex']})."
+            )
+        win: WindowSpec = rt["window"]
+        u8 = apply_window_to_uint8(ds, win)
+        rows_px, cols_px = int(u8.shape[0]), int(u8.shape[1])
+
+        wslug = re.sub(r"[^a-z0-9]+", "_", win.name.lower()).strip("_") or "win"
+        fname = f"pinpoint_{rt['targetIndex']:02d}_ser{rt['seriesIndex']}_{rt['plane']}_s{rt['sliceIndex']:03d}_{wslug}.png"
+        out_path = (out_dir / fname).resolve()
+        render_gridded_keyframe(
+            gray_u8=u8,
+            target_size=pinpoint_size,
+            mode="key_max",
+            slice_index=rt["sliceIndex"],
+            plane=rt["plane"],
+            window=win,
+            out_path=out_path,
+            series_index=rt["seriesIndex"],
+        )
+        p_str = str(out_path)
+        out_images.append(p_str)
+        targets_out.append(
+            {
+                "targetIndex": rt["targetIndex"],
+                "studyInstanceUID": study_uid,
+                "seriesInstanceUID": suid,
+                "sopInstanceUID": sop,
+                "seriesIndex": rt["seriesIndex"],
+                "plane": rt["plane"],
+                "sliceIndex": rt["sliceIndex"],
+                "sliceCount": rt["sliceCount"],
+                "windowPreset": win.name,
+                "windowWidth": win.ww,
+                "windowCenter": win.wc,
+                "columns": cols_px,
+                "rows": rows_px,
+                "path": p_str,
+            }
+        )
+
+    return {
+        "caseId": case_id,
+        "mode": "pinpoint",
+        "source": "gcp_dicomweb",
+        "studyInstanceUID": study_uid,
+        "modality": modality,
+        "images": out_images,
+        "targets": targets_out,
+    }
+
+
+def load_merged_checkpoints(
+    primary_checkpoint: Path, dicom_store_override: str | None
+) -> tuple[dict[str, dict[str, Any]], str]:
+    """
+    Merge GCP upload checkpoints in priority order:
+      1. --checkpoint (default .local-data/gcp-upload-checkpoint.json)
+      2. D:\\flowrad-codex-work\\gcp-upload-checkpoint.json
+      3. D:\\flowrad-codex-work\\gcp-fullstack-checkpoint.json (highest priority)
+    """
+    completed: dict[str, dict[str, Any]] = {}
+    dicom_store = (dicom_store_override or DEFAULT_HEALTHCARE_STORE).rstrip("/")
+    paths = [
+        primary_checkpoint,
+        Path(r"D:\flowrad-codex-work\gcp-upload-checkpoint.json"),
+        Path(r"D:\flowrad-codex-work\gcp-fullstack-checkpoint.json"),
+    ]
+    seen_resolved: set[str] = set()
+    for p in paths:
+        try:
+            key = str(p.resolve()).lower()
+        except Exception:
+            key = str(p).lower()
+        if key in seen_resolved or not p.is_file():
+            continue
+        seen_resolved.add(key)
+        try:
+            cp = load_json(p)
+        except Exception:
+            continue
+        if not dicom_store_override and cp.get("dicomStore"):
+            dicom_store = str(cp["dicomStore"]).rstrip("/")
+        comp = cp.get("completed")
+        if isinstance(comp, dict):
+            completed.update(comp)
+    return completed, dicom_store
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Render zero-PHI windowed DICOM keyframes & multi-plane contact sheets for Codex Vision."
+        description="Render zero-PHI windowed DICOM keyframes, full-volume multi-series sweeps, and high-res pinpoint slices for Codex Vision."
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("legacy", "sweep", "pinpoint"),
+        default="legacy",
+        help="Execution mode: 'sweep' (Stage 1 full-volume multi-series), 'pinpoint' (Stage 2 768x768 targets), or 'legacy' (default).",
     )
     parser.add_argument("--case-id", help="Single caseId to render.")
-    parser.add_argument("--out-dir", required=True, help="Output directory for rendered PNGs.")
-    parser.add_argument("--batch", type=int, default=0, help="Pre-render N completed cases from checkpoint.")
+    parser.add_argument("--study-uid", help="Optional explicit StudyInstanceUID override (for sweep/pinpoint).")
+    parser.add_argument("--out-dir", required=True, help="Output directory for rendered PNGs (use D:\\...).")
+    parser.add_argument("--batch", type=int, default=0, help="Pre-render N completed cases from checkpoint (legacy/sweep).")
     parser.add_argument("--modality", help="Optional modality filter for --batch (CT, MR, CR).")
-    parser.add_argument("--max-planes", type=int, default=3, help="Max orthogonal planes per study (default: 3).")
+    parser.add_argument("--max-planes", type=int, default=3, help="Max orthogonal planes per study in legacy mode (default: 3).")
+    parser.add_argument("--max-series", type=int, default=6, help="Max clinical series per study in sweep mode (default: 6).")
+    parser.add_argument("--tile-size", type=int, default=256, help="Contact-sheet tile size in sweep mode (default: 256).")
+    parser.add_argument("--pinpoint-size", type=int, default=768, help="Max dimension of pinpoint slices (default: 768).")
+    parser.add_argument(
+        "--targets",
+        help="JSON array (or @filepath) of pinpoint targets for --mode pinpoint: [{\"seriesInstanceUID\":\"...\",\"sliceIndex\":42,\"windowPreset\":\"Abdomen\"}].",
+    )
+    parser.add_argument("--targets-file", help="Path to JSON file containing pinpoint targets array.")
     parser.add_argument(
         "--uploaded-only",
         action="store_true",
-        help="Render only seriesInstanceUIDs present in gcp-upload-checkpoint.json.",
+        help="Render only seriesInstanceUIDs present in gcp-upload-checkpoint.json (legacy mode).",
     )
     parser.add_argument(
         "--source",
         choices=("auto", "drive", "gcp"),
         default="auto",
-        help="DICOM source: 'auto' (Drive with automatic GCP Healthcare DICOMweb fallback), 'drive', or 'gcp'.",
+        help="DICOM source for legacy mode: 'auto' (Drive with GCP DICOMweb fallback), 'drive', or 'gcp'.",
     )
     parser.add_argument("--dicom-store", help="Override GCP Cloud Healthcare DICOMweb store URL.")
     parser.add_argument("--force", action="store_true", help="Re-render even if manifest already exists in --batch mode.")
@@ -1818,16 +2944,75 @@ def main() -> int:
     drive_root = Path(args.drive_root or catalog.get("driveRoot") or r"G:\My Drive\OnePacs_MRI_Teaching_Platform")
     catalog_by_id = {c["id"]: c for c in catalog.get("cases", []) if "id" in c}
 
-    checkpoint_path = Path(args.checkpoint)
-    checkpoint_completed: dict[str, dict[str, Any]] = {}
-    dicom_store = (args.dicom_store or DEFAULT_HEALTHCARE_STORE).rstrip("/")
-    if checkpoint_path.is_file():
-        cp = load_json(checkpoint_path)
-        checkpoint_completed = cp.get("completed", {}) or {}
-        if not args.dicom_store and cp.get("dicomStore"):
-            dicom_store = str(cp["dicomStore"]).rstrip("/")
-
+    checkpoint_completed, dicom_store = load_merged_checkpoints(
+        Path(args.checkpoint), args.dicom_store
+    )
     out_dir = Path(args.out_dir).resolve()
+
+    if args.mode == "pinpoint":
+        if not args.case_id:
+            parser.error("--mode pinpoint requires --case-id <id>.")
+        targets_raw = _parse_pinpoint_targets(args.targets, args.targets_file)
+        res = run_pinpoint_mode(
+            case_id=args.case_id,
+            out_dir=out_dir,
+            targets_raw=targets_raw,
+            catalog_by_id=catalog_by_id,
+            checkpoint_completed=checkpoint_completed,
+            dicom_store=dicom_store,
+            pinpoint_size=args.pinpoint_size,
+            study_uid_override=args.study_uid,
+        )
+        print(json.dumps(res, separators=(",", ":")))
+        return 0
+
+    if args.mode == "sweep":
+        if args.case_id:
+            res = run_sweep_mode(
+                case_id=args.case_id,
+                out_dir=out_dir,
+                catalog_by_id=catalog_by_id,
+                checkpoint_completed=checkpoint_completed,
+                dicom_store=dicom_store,
+                max_series=args.max_series,
+                tile_size=args.tile_size,
+                study_uid_override=args.study_uid,
+            )
+            print(json.dumps(res, separators=(",", ":")))
+            return 0
+        # Batch sweep mode
+        candidates = list(checkpoint_completed.keys())
+        if args.modality:
+            m_up = args.modality.upper()
+            candidates = [
+                cid for cid in candidates
+                if (checkpoint_completed[cid].get("modality") or "").upper() == m_up
+            ]
+        chosen = candidates[: args.batch]
+        rendered_sw: list[dict[str, Any]] = []
+        errors_sw: list[dict[str, str]] = []
+        for cid in chosen:
+            case_out = out_dir / cid
+            try:
+                res = run_sweep_mode(
+                    case_id=cid,
+                    out_dir=case_out,
+                    catalog_by_id=catalog_by_id,
+                    checkpoint_completed=checkpoint_completed,
+                    dicom_store=dicom_store,
+                    max_series=args.max_series,
+                    tile_size=args.tile_size,
+                )
+                rendered_sw.append(res)
+                print(
+                    f"[ok:sweep] {cid} ({res['modality']}, {res['sweptSeries']}/{res['totalSeries']} series, {len(res['images'])} imgs)",
+                    file=sys.stderr,
+                )
+            except Exception as exc:
+                errors_sw.append({"caseId": cid, "error": str(exc)})
+                print(f"[err:sweep] {cid}: {exc}", file=sys.stderr)
+        print(json.dumps({"count": len(rendered_sw), "failed": len(errors_sw), "cases": rendered_sw, "errors": errors_sw}, separators=(",", ":")))
+        return 0 if rendered_sw or not errors_sw else 1
 
     if args.case_id:
         res = render_case(
