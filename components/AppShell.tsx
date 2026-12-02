@@ -19,6 +19,7 @@ import { DemoEntryButton, DemoRoleEntry, SignOutButton } from "./auth/AuthButton
 import { BrandMark, Wordmark as BrandWordmark } from "@/components/brand/BrandMark";
 import { CookieNotice } from "@/components/marketing/CookieNotice";
 import { SiteFooter } from "@/components/marketing/SiteFooter";
+import { NavigationProgress } from "@/components/NavigationProgress";
 import type { MembershipRole, PlatformRole } from "@/lib/types";
 
 export { BrandMark } from "@/components/brand/BrandMark";
@@ -299,6 +300,7 @@ export function AppShell({
 
   return (
     <ToastProvider>
+      <NavigationProgress />
       <a
         href="#main"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-accent focus:px-3 focus:py-2 focus:text-sm focus:font-semibold focus:text-accent-foreground"

@@ -149,6 +149,10 @@ const config: Config = {
           "0%, 100%": { transform: "scaleY(0.4)" },
           "50%": { transform: "scaleY(1)" },
         },
+        "nav-progress": {
+          "0%": { transform: "translateX(-100%)" },
+          "100%": { transform: "translateX(300%)" },
+        },
       },
       animation: {
         "marker-pulse": "marker-pulse 1.6s infinite",
@@ -160,6 +164,7 @@ const config: Config = {
         shimmer: "shimmer 1.6s infinite",
         "slice-drift": "slice-drift 4.8s cubic-bezier(0.22, 1, 0.36, 1) infinite",
         "voice-level": "voice-level 1.2s cubic-bezier(0.22, 1, 0.36, 1) infinite",
+        "nav-progress": "nav-progress 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite",
       },
     },
   },
