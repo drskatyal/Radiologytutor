@@ -1,7 +1,7 @@
 const PRODUCTS = [
   ["FlowRad", "https://www.flowrad.ai"],
   ["Viewer", "https://viewer.flowrad.ai"],
-  ["Open viewer", "https://app.viewer.flowrad.ai/viewer"],
+  ["Open viewer", "https://viewer.flowrad.ai/viewer"],
   ["Canvas", "https://canvas.flowrad.ai"],
   ["RadCalculator", "https://radcalculator.com"],
   ["RadCrate", "https://radcrate.com"],

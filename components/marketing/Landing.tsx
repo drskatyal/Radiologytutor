@@ -227,26 +227,20 @@ function HeroActions({ isSignedIn }: { isSignedIn: boolean }) {
       </div>
 
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm font-semibold">
-        {isSignedIn ? (
-          <Link
-            href="/learning"
-            className="inline-flex items-center gap-1.5 text-secondary transition-colors duration-150 ease-draw hover:text-accent"
-          >
-            My Learning
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </Link>
-        ) : (
-          <Link
-            href="/sign-up"
-            className="inline-flex items-center gap-1.5 text-secondary transition-colors duration-150 ease-draw hover:text-accent"
-          >
-            Create Free Account
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </Link>
+        {!isSignedIn && (
+          <>
+            <Link
+              href="/sign-up"
+              className="inline-flex items-center gap-1.5 text-secondary transition-colors duration-150 ease-draw hover:text-accent"
+            >
+              Create Free Account
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+            <span className="text-border-strong" aria-hidden="true">
+              ·
+            </span>
+          </>
         )}
-        <span className="text-border-strong" aria-hidden="true">
-          ·
-        </span>
         <a
           href="https://anatomy.flowrad.ai"
           target="_blank"
@@ -349,17 +343,17 @@ export function Landing({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Link href="/library?modality=CT">
+              <Link href="/library?modality=CT" prefetch={false}>
                 <Badge variant="neutral" className="cursor-pointer px-3 py-1.5 text-xs hover:border-strong">
                   CT Scans
                 </Badge>
               </Link>
-              <Link href="/library?modality=MR">
+              <Link href="/library?modality=MR" prefetch={false}>
                 <Badge variant="neutral" className="cursor-pointer px-3 py-1.5 text-xs hover:border-strong">
                   MRI Studies
                 </Badge>
               </Link>
-              <Link href="/library?modality=CR">
+              <Link href="/library?modality=CR" prefetch={false}>
                 <Badge variant="neutral" className="cursor-pointer px-3 py-1.5 text-xs hover:border-strong">
                   X-Ray &amp; Radiographs
                 </Badge>
@@ -372,6 +366,7 @@ export function Landing({
               <Link
                 key={col.title}
                 href={col.href}
+                prefetch={false}
                 className="group flex flex-col justify-between rounded-2xl border border-subtle bg-surface p-5 shadow-sm transition-[border-color,box-shadow,transform] duration-150 ease-draw hover:-translate-y-0.5 hover:border-accent/50 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <div>

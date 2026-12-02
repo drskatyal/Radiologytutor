@@ -1,6 +1,6 @@
 "use client";
 
-// Filterable radiology case library. Filters live in the URL
+// Filterable, server-paginated radiology case library. Filters live in the URL
 // (?system=&difficulty=&modality=&specialty=&author=&q=&sort=) so filtered
 // views are shareable and survive reload/back-forward.
 
@@ -34,7 +34,7 @@ import { CoursesRail, PlaylistsRail, TeachersRail } from "./Rails";
 import {
   fetchCatalog,
   type Author,
-  type BodySystem,
+  type CatalogCaseSummary,
   type CatalogQuery,
   type CatalogResponse,
 } from "./types";
@@ -81,64 +81,47 @@ export function Catalog({
   // The active filter, derived from the URL (single source of truth).
   const query = useMemo(() => readQuery(new URLSearchParams(searchParams.toString())), [searchParams]);
 
-  const [data, setData] = useState<CatalogResponse>(initial);
+  const [meta, setMeta] = useState<CatalogResponse>(initial);
+  const [cases, setCases] = useState<CatalogCaseSummary[]>(initial.cases);
+  const [total, setTotal] = useState<number>(initial.total);
+  const [page, setPage] = useState<number>(initial.page);
+  const [hasMore, setHasMore] = useState<boolean>(initial.hasMore);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   // Local, immediately-responsive search box mirrored into the URL (debounced).
   const [searchText, setSearchText] = useState(query.q ?? "");
 
   const authorById = useMemo<Record<string, Author>>(
-    () => Object.fromEntries(data.authors.map((a) => [a.id, a])),
-    [data.authors]
+    () => Object.fromEntries(meta.authors.map((a) => [a.id, a])),
+    [meta.authors]
   );
-
-  // Baseline catalog counts from the full initial catalog so modality and body-system
-  // quick pills always reflect library breadth cleanly even while filtered.
-  const libraryCounts = useMemo(() => {
-    const byMod = { CT: 0, MR: 0, CR: 0 };
-    const byDiff = { beginner: 0, intermediate: 0, advanced: 0 };
-    const bySys = new Map<BodySystem, number>();
-    for (const c of initial.cases) {
-      if (c.modality === "CT") byMod.CT += 1;
-      else if (c.modality === "MR") byMod.MR += 1;
-      else if (c.modality === "CR" || c.modality === "DX") byMod.CR += 1;
-      if (c.difficulty && c.difficulty in byDiff) byDiff[c.difficulty] += 1;
-      if (c.system) bySys.set(c.system, (bySys.get(c.system) ?? 0) + 1);
-    }
-    return {
-      total: initial.cases.length,
-      byMod,
-      byDiff,
-      systems: Array.from(bySys.entries()).sort((a, b) => b[1] - a[1]),
-    };
-  }, [initial.cases]);
 
   // Keep the search box in sync if the URL changes externally (e.g. back button).
   useEffect(() => {
     setSearchText(query.q ?? "");
   }, [query.q]);
 
-  // Reset pagination whenever filters or sort order change.
-  useEffect(() => {
-    setVisibleCount(PAGE_SIZE);
-  }, [searchParams]);
-
-  // Fetch whenever the URL-derived query changes. Skip the very first render —
-  // we already have server-rendered `initial` for the unfiltered view.
+  // Fetch page 1 whenever the URL-derived query changes. Skip the very first render —
+  // SSR (`app/library/page.tsx`) already fetched the exact initial URL-filtered page 1.
   const firstRun = useRef(true);
   useEffect(() => {
     if (firstRun.current) {
       firstRun.current = false;
-      if (FILTER_KEYS.every((k) => !query[k])) return;
+      return;
     }
     let active = true;
     setLoading(true);
     setError(null);
-    fetchCatalog(query)
+    fetchCatalog({ ...query, page: 1, limit: PAGE_SIZE })
       .then((res) => {
-        if (active) setData(res);
+        if (!active) return;
+        setMeta(res);
+        setCases(res.cases);
+        setTotal(res.total);
+        setPage(res.page);
+        setHasMore(res.hasMore);
       })
       .catch((e) => active && setError((e as Error).message))
       .finally(() => active && setLoading(false));
@@ -173,45 +156,71 @@ export function Catalog({
 
   const clearAll = useCallback(() => {
     setSearchText("");
-    setVisibleCount(PAGE_SIZE);
     router.replace(pathname, { scroll: false });
   }, [router, pathname]);
 
   const retryCatalog = useCallback(() => {
     setLoading(true);
     setError(null);
-    fetchCatalog(query)
-      .then((res) => setData(res))
+    fetchCatalog({ ...query, page: 1, limit: PAGE_SIZE })
+      .then((res) => {
+        setMeta(res);
+        setCases(res.cases);
+        setTotal(res.total);
+        setPage(res.page);
+        setHasMore(res.hasMore);
+      })
       .catch((e) => setError((e as Error).message))
       .finally(() => setLoading(false));
   }, [query]);
 
+  const loadMore = useCallback(async () => {
+    if (loadingMore || !hasMore) return;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      const nextPage = page + 1;
+      const res = await fetchCatalog({ ...query, page: nextPage, limit: PAGE_SIZE });
+      setMeta(res);
+      setTotal(res.total);
+      setPage(res.page);
+      setHasMore(res.hasMore);
+      setCases((prev) => {
+        const seen = new Set(prev.map((c) => c.caseId));
+        const added = res.cases.filter((c) => !seen.has(c.caseId));
+        return [...prev, ...added];
+      });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [loadingMore, hasMore, page, query]);
+
   const activeCount = FILTER_KEYS.filter((k) => k !== "sort" && query[k]).length;
-  const { facets } = data;
+  const { facets, counts } = meta;
 
   const caseCountByAuthor = useMemo(() => {
+    if (meta.caseCountByAuthor) return meta.caseCountByAuthor;
     const map: Record<string, number> = {};
-    for (const c of data.cases) {
+    for (const c of cases) {
       if (!c.authorId) continue;
       map[c.authorId] = (map[c.authorId] ?? 0) + 1;
     }
     return map;
-  }, [data.cases]);
+  }, [meta.caseCountByAuthor, cases]);
 
   const courseCountByAuthor = useMemo(() => {
+    if (meta.courseCountByAuthor) return meta.courseCountByAuthor;
     const map: Record<string, number> = {};
-    for (const c of data.courses) {
+    for (const c of meta.courses) {
       if (!c.authorId) continue;
       map[c.authorId] = (map[c.authorId] ?? 0) + 1;
     }
     return map;
-  }, [data.courses]);
+  }, [meta.courseCountByAuthor, meta.courses]);
 
-  const visibleCases = useMemo(
-    () => data.cases.slice(0, visibleCount),
-    [data.cases, visibleCount]
-  );
-  const remainingCount = Math.max(0, data.cases.length - visibleCases.length);
+  const remainingCount = Math.max(0, total - cases.length);
 
   // Rails only show in the unfiltered view (a clean library landing).
   const showRails = activeCount === 0 && !query.q;
@@ -238,7 +247,7 @@ export function Catalog({
     <div className="flex flex-col gap-8">
       {/* Unified, effortless search + 1-click clinical filter deck */}
       <div className="flex flex-col gap-4 rounded-2xl border border-subtle bg-surface p-4 shadow-sm sm:p-5">
-        {/* Row 1: Instant Search + Sort + View Toggle + Quick Links */}
+        {/* Row 1: Instant Search + Sort + View Toggle */}
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative min-w-[240px] flex-1">
             <MagnifyingGlass
@@ -348,10 +357,10 @@ export function Catalog({
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                { value: undefined, label: "All scans", count: libraryCounts.total },
-                { value: "CT", label: "CT", count: libraryCounts.byMod.CT },
-                { value: "MR", label: "MRI", count: libraryCounts.byMod.MR },
-                { value: "CR", label: "X-Ray", count: libraryCounts.byMod.CR },
+                { value: undefined, label: "All scans", count: counts.total },
+                { value: "CT", label: "CT", count: counts.byModality.CT },
+                { value: "MR", label: "MRI", count: counts.byModality.MR },
+                { value: "CR", label: "X-Ray", count: counts.byModality.CR },
               ] as const
             ).map((m) => {
               const active = query.modality === m.value;
@@ -375,7 +384,7 @@ export function Catalog({
                         active ? "text-white/85" : "text-muted"
                       )}
                     >
-                      {m.count}
+                      {m.count.toLocaleString()}
                     </span>
                   )}
                 </button>
@@ -386,9 +395,9 @@ export function Catalog({
 
             {(
               [
-                { value: "beginner", label: "Beginner", count: libraryCounts.byDiff.beginner },
-                { value: "intermediate", label: "Intermediate", count: libraryCounts.byDiff.intermediate },
-                { value: "advanced", label: "Advanced", count: libraryCounts.byDiff.advanced },
+                { value: "beginner", label: "Beginner", count: counts.byDifficulty.beginner },
+                { value: "intermediate", label: "Intermediate", count: counts.byDifficulty.intermediate },
+                { value: "advanced", label: "Advanced", count: counts.byDifficulty.advanced },
               ] as const
             ).map((d) => {
               const active = query.difficulty === d.value;
@@ -407,7 +416,7 @@ export function Catalog({
                   <span>{d.label}</span>
                   {d.count > 0 && (
                     <span className="font-mono text-[11px] tabular-nums opacity-75">
-                      {d.count}
+                      {d.count.toLocaleString()}
                     </span>
                   )}
                 </button>
@@ -435,10 +444,10 @@ export function Catalog({
         </div>
 
         {/* Row 3: One-click body system chips */}
-        {libraryCounts.systems.length > 0 && (
+        {counts.bySystem.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 border-t border-subtle/70 pt-3">
             <span className="mr-1 text-xs font-semibold text-muted">Body system:</span>
-            {libraryCounts.systems.map(([sys, count]) => {
+            {counts.bySystem.map(({ system: sys, count }) => {
               const active = query.system === sys;
               return (
                 <button
@@ -460,7 +469,7 @@ export function Catalog({
                       active ? "text-white/85" : "text-muted"
                     )}
                   >
-                    {count}
+                    {count.toLocaleString()}
                   </span>
                 </button>
               );
@@ -498,10 +507,10 @@ export function Catalog({
 
       {showRails && (
         <>
-          {data.courses.length > 0 && (
-            <CoursesRail id="courses" courses={data.courses} authorById={authorById} />
+          {meta.courses.length > 0 && (
+            <CoursesRail id="courses" courses={meta.courses} authorById={authorById} />
           )}
-          <PlaylistsRail playlists={data.playlists} />
+          <PlaylistsRail playlists={meta.playlists} />
         </>
       )}
 
@@ -515,9 +524,9 @@ export function Catalog({
               <Skeleton className="h-6 w-28 rounded-md" />
             ) : (
               <Badge variant="neutral" className="font-mono tabular-nums">
-                {data.cases.length > visibleCases.length
-                  ? `Showing 1–${visibleCases.length} of ${data.cases.length}`
-                  : `${data.cases.length} case${data.cases.length === 1 ? "" : "s"}`}
+                {total > cases.length
+                  ? `Showing 1–${cases.length.toLocaleString()} of ${total.toLocaleString()}`
+                  : `${total.toLocaleString()} case${total === 1 ? "" : "s"}`}
               </Badge>
             )
           }
@@ -535,7 +544,7 @@ export function Catalog({
             >
               <CatalogSkeleton view={viewMode} />
             </motion.div>
-          ) : error ? (
+          ) : error && cases.length === 0 ? (
             <motion.div
               key="error"
               initial={{ opacity: 0 }}
@@ -554,7 +563,7 @@ export function Catalog({
                 }
               />
             </motion.div>
-          ) : data.cases.length === 0 ? (
+          ) : cases.length === 0 ? (
             <motion.div
               key="empty"
               initial={{ opacity: 0 }}
@@ -593,47 +602,38 @@ export function Catalog({
               className="flex flex-col gap-5"
             >
               <CaseCardGrid
-                cases={visibleCases}
+                cases={cases}
                 authorById={authorById}
                 view={viewMode}
               />
 
-              {remainingCount > 0 && (
+              {error && (
+                <p className="text-center text-xs text-danger" role="alert">
+                  {error}
+                </p>
+              )}
+
+              {hasMore && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-subtle bg-surface px-5 py-4 shadow-sm">
                   <p className="text-sm text-secondary tabular-nums">
-                    Showing <span className="font-semibold text-primary">{visibleCases.length}</span>{" "}
-                    of <span className="font-semibold text-primary">{data.cases.length}</span> cases
+                    Showing{" "}
+                    <span className="font-semibold text-primary">
+                      {cases.length.toLocaleString()}
+                    </span>{" "}
+                    of{" "}
+                    <span className="font-semibold text-primary">
+                      {total.toLocaleString()}
+                    </span>{" "}
+                    cases
                   </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() =>
-                        setVisibleCount((current) =>
-                          Math.min(current + PAGE_SIZE, data.cases.length)
-                        )
-                      }
-                    >
-                      Load {Math.min(PAGE_SIZE, remainingCount)} more cases
-                    </Button>
-                    {remainingCount > PAGE_SIZE && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() =>
-                          setVisibleCount((current) =>
-                            remainingCount <= 96
-                              ? data.cases.length
-                              : Math.min(current + 100, data.cases.length)
-                          )
-                        }
-                      >
-                        {remainingCount <= 96
-                          ? `Show all ${data.cases.length}`
-                          : "Load 100 more"}
-                      </Button>
-                    )}
-                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    loading={loadingMore}
+                    onClick={loadMore}
+                  >
+                    Load {Math.min(PAGE_SIZE, remainingCount)} more cases
+                  </Button>
                 </div>
               )}
             </motion.div>
@@ -641,10 +641,10 @@ export function Catalog({
         </AnimatePresence>
       </div>
 
-      {showRails && data.authors.length > 0 && (
+      {showRails && meta.authors.length > 0 && (
         <TeachersRail
           id="teachers"
-          authors={data.authors}
+          authors={meta.authors}
           caseCountByAuthor={caseCountByAuthor}
           courseCountByAuthor={courseCountByAuthor}
         />

@@ -6,8 +6,6 @@ import { usePathname } from "next/navigation";
 import {
   Broadcast,
   ClipboardText,
-  GraduationCap,
-  House,
   PenNib,
   Scan,
   ShieldCheck,
@@ -55,11 +53,9 @@ function navGroups(showDeveloper: boolean, me: MeUser | null): NavGroup[] {
   const groups: NavGroup[] = [
     {
       items: [
-        { href: "/", label: "Home", icon: House },
-        { href: "/library", label: "Library", icon: SquaresFour },
+        { href: "/library", label: "Cases", icon: SquaresFour },
         { href: "/practice", label: "Practice", icon: ClipboardText },
         { href: "https://anatomy.flowrad.ai", label: "Anatomy", icon: Scan, external: true },
-        { href: "/learning", label: "My learning", icon: GraduationCap },
       ],
     },
   ];
@@ -155,7 +151,7 @@ function AuthCluster({
   return (
     <div className="flex items-center gap-2">
       <Link
-        href="/dashboard"
+        href="/library"
         onClick={onNavigate}
         className="max-w-[12rem] truncate rounded-lg px-3 py-2 text-sm font-semibold text-primary hover:bg-overlay focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
@@ -271,7 +267,7 @@ export function AppShell({
               <Link
                 href="/"
                 className="group flex items-center gap-2 rounded-lg px-2 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                aria-label="RadLearn home"
+                aria-label="FlowRad Learn home"
               >
                 <BrandMark
                   size="sm"
@@ -291,7 +287,13 @@ export function AppShell({
                   );
                   if (item.external) {
                     return (
-                      <a key={item.href} href={item.href} className={className}>
+                      <a
+                        key={item.href}
+                        href={item.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={className}
+                      >
                         <ItemIcon className="h-4 w-4" weight="regular" aria-hidden="true" />
                         {item.label}
                       </a>
@@ -352,6 +354,8 @@ export function AppShell({
                     <a
                       key={item.href}
                       href={item.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
                       tabIndex={menuOpen ? 0 : -1}
                       style={style}
                       className={className}
@@ -400,7 +404,7 @@ export function AppShell({
           <main id="main" className="min-w-0 flex-1">
             {children}
           </main>
-          {!hideChrome && <SiteFooter />}
+          {!hideChrome && <SiteFooter isSignedIn={Boolean(me?.email)} />}
         </div>
       </div>
     </ToastProvider>

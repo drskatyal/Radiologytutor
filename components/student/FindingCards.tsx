@@ -79,7 +79,7 @@ export function FindingCards({
         <EmptyState
           icon={<Crosshair />}
           title="No findings yet"
-          description="This case doesn’t have a guided walk-through. Switch to the Ask tab to ask the tutor anything about the study."
+          description="This case doesn’t have a guided walk-through. Switch to the Discussion tab to ask the tutor anything about the study."
         />
       </div>
     );

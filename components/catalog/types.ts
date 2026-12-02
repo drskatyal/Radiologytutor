@@ -20,6 +20,13 @@ export interface CatalogCaseSummary {
   findingCount: number;
 }
 
+export interface CatalogCounts {
+  total: number;
+  byModality: { CT: number; MR: number; CR: number };
+  byDifficulty: { beginner: number; intermediate: number; advanced: number };
+  bySystem: { system: BodySystem; count: number }[];
+}
+
 export interface CatalogFacets {
   systems: BodySystem[];
   difficulties: Difficulty[];
@@ -29,10 +36,17 @@ export interface CatalogFacets {
 
 export interface CatalogResponse {
   cases: CatalogCaseSummary[];
+  total: number;
+  page: number;
+  limit: number;
+  hasMore: boolean;
+  counts: CatalogCounts;
   facets: CatalogFacets;
   authors: Author[];
   courses: Course[];
   playlists: Playlist[];
+  caseCountByAuthor?: Record<string, number>;
+  courseCountByAuthor?: Record<string, number>;
 }
 
 export interface CatalogQuery {
@@ -43,13 +57,15 @@ export interface CatalogQuery {
   author?: string;
   q?: string;
   sort?: string;
+  page?: number;
+  limit?: number;
 }
 
 /** Build a URLSearchParams from a catalog query, dropping empty values. */
 export function catalogParams(q: CatalogQuery): URLSearchParams {
   const params = new URLSearchParams();
   for (const [k, v] of Object.entries(q)) {
-    if (v) params.set(k, v);
+    if (v !== undefined && v !== null && v !== "") params.set(k, String(v));
   }
   return params;
 }

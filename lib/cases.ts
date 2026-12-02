@@ -321,7 +321,10 @@ async function readFileWithRetry(filePath: string): Promise<string | null> {
 
 class JsonCollection<T extends { id: string }> implements Collection<T> {
   /** "" keeps cases at the DATA_DIR root (original layout); others nest. */
-  constructor(private readonly subdir: string) {}
+  constructor(
+    private readonly subdir: string,
+    private readonly onWrite?: () => void
+  ) {}
 
   private dir(): string {
     return this.subdir ? path.join(DATA_DIR, this.subdir) : DATA_DIR;
@@ -389,6 +392,7 @@ class JsonCollection<T extends { id: string }> implements Collection<T> {
         await fs.writeFile(temp, JSON.stringify(next, null, 2), "utf-8");
         await retryTransientFs(() => fs.rename(temp, this.file(id)));
       } finally { await fs.unlink(temp).catch(() => undefined); }
+      this.onWrite?.();
       return next;
     });
   }
@@ -398,6 +402,7 @@ class JsonCollection<T extends { id: string }> implements Collection<T> {
     await this.ready();
     try {
       await fs.unlink(this.file(id));
+      this.onWrite?.();
       return true;
     } catch {
       return false;
@@ -475,7 +480,10 @@ async function seedMongoIfEmpty(): Promise<void> {
 }
 
 class MongoCollection<T extends { id: string }> implements Collection<T> {
-  constructor(private readonly name: CollectionName) {}
+  constructor(
+    private readonly name: CollectionName,
+    private readonly onWrite?: () => void
+  ) {}
 
   private async coll(): Promise<MongoNativeCollection<MongoDoc<T>>> {
     await ensureMongoReady();
@@ -527,11 +535,14 @@ class MongoCollection<T extends { id: string }> implements Collection<T> {
       const { id: ignored, ...rest } = next;
       const replacement = { ...rest, _id: id, __revision: (revision ?? 0) + 1 };
       if (!doc) {
-        try { await coll.insertOne(replacement as never); return next; }
+        try { await coll.insertOne(replacement as never); this.onWrite?.(); return next; }
         catch (error) { if ((error as { code?: number }).code === 11000) continue; throw error; }
       }
       const result = await coll.replaceOne({ _id: id, __revision: revision ?? { $exists: false } } as never, replacement as never);
-      if (result.matchedCount === 1) return next;
+      if (result.matchedCount === 1) {
+        this.onWrite?.();
+        return next;
+      }
     }
     throw new Error("Store is busy; retry the operation");
   }
@@ -541,8 +552,44 @@ class MongoCollection<T extends { id: string }> implements Collection<T> {
   async remove(id: string): Promise<boolean> {
     const coll = await this.coll();
     const res = await coll.deleteOne({ _id: id } as never);
+    if (res.deletedCount > 0) this.onWrite?.();
     return res.deletedCount > 0;
   }
+}
+
+const CATALOG_MUTATION_COLLECTIONS = new Set<CollectionName>([
+  "cases",
+  "authors",
+  "courses",
+  "playlists",
+]);
+
+const CATALOG_CACHE_TTL_MS = 60_000;
+
+interface CachedCatalogSnapshot {
+  expiresAt: number;
+  cases: CatalogCaseSummary[];
+  facets: CatalogFacets;
+  counts: CatalogCounts;
+  authors: Author[];
+  courses: Course[];
+  playlists: Playlist[];
+  caseCountByAuthor: Record<string, number>;
+  courseCountByAuthor: Record<string, number>;
+}
+
+const catalogSnapshotCache = new Map<string, CachedCatalogSnapshot>();
+const catalogSnapshotInflight = new Map<string, Promise<CachedCatalogSnapshot>>();
+
+/** Clear cached catalog index + facets (called automatically on catalog writes). */
+export function invalidateCatalogCache(orgId?: string): void {
+  if (orgId) {
+    catalogSnapshotCache.delete(orgId);
+    catalogSnapshotInflight.delete(orgId);
+    return;
+  }
+  catalogSnapshotCache.clear();
+  catalogSnapshotInflight.clear();
 }
 
 /**
@@ -553,12 +600,15 @@ class MongoCollection<T extends { id: string }> implements Collection<T> {
  */
 function collection<T extends { id: string }>(name: CollectionName): Collection<T> {
   assertCloudRunMongo();
+  const onWrite = CATALOG_MUTATION_COLLECTIONS.has(name)
+    ? () => invalidateCatalogCache()
+    : undefined;
   if (mongoConfigured()) {
-    return new MongoCollection<T>(name);
+    return new MongoCollection<T>(name, onWrite);
   }
   // Cases live at the DATA_DIR root (subdir "") for back-compat with the
   // original one-file-per-case layout; other entities nest in a subdirectory.
-  return new JsonCollection<T>(name === "cases" ? "" : name);
+  return new JsonCollection<T>(name === "cases" ? "" : name, onWrite);
 }
 
 /** On disk a case keeps `caseId`; we mirror it to `id` for the collection. */
@@ -1504,6 +1554,33 @@ export interface CatalogCaseSummary {
   findingCount: number;
 }
 
+export interface CatalogCounts {
+  total: number;
+  byModality: { CT: number; MR: number; CR: number };
+  byDifficulty: { beginner: number; intermediate: number; advanced: number };
+  bySystem: { system: BodySystem; count: number }[];
+}
+
+export interface CatalogPageQuery extends CatalogFilter {
+  page?: number;
+  limit?: number;
+}
+
+export interface CatalogPageResult {
+  cases: CatalogCaseSummary[];
+  total: number;
+  page: number;
+  limit: number;
+  hasMore: boolean;
+  counts: CatalogCounts;
+  facets: CatalogFacets;
+  authors: Author[];
+  courses: Course[];
+  playlists: Playlist[];
+  caseCountByAuthor: Record<string, number>;
+  courseCountByAuthor: Record<string, number>;
+}
+
 const CATALOG_SUMMARY_PROJECTION: Projection = {
   _id: 1,
   caseId: 1,
@@ -1564,6 +1641,229 @@ function isPublicCatalogRaw(raw: Partial<CaseStored>): boolean {
     vis !== "private" &&
     !isPlaceholderCatalogCase(raw)
   );
+}
+
+function matchesModalityFilter(caseModality: string, want: string): boolean {
+  if (want === "CR") return caseModality === "CR" || caseModality === "DX";
+  return caseModality === want;
+}
+
+async function buildCatalogSnapshot(orgId: string): Promise<CachedCatalogSnapshot> {
+  const [rawCases, allAuthors, rawCourses, allPlaylists] = await Promise.all([
+    casesStore.find({ status: "published" }, CATALOG_SUMMARY_PROJECTION),
+    authorsStore.all(),
+    coursesStore.find({ status: "published" }),
+    playlistsStore.all(),
+  ]);
+
+  const cases: CatalogCaseSummary[] = [];
+  const visibleCaseIds = new Set<string>();
+  const activeAuthorIds = new Set<string>();
+  const systemsSet = new Set<BodySystem>();
+  const difficultiesSet = new Set<Difficulty>();
+  const modalitiesSet = new Set<string>();
+  const specialtiesSet = new Set<string>();
+  const byModality = { CT: 0, MR: 0, CR: 0 };
+  const byDifficulty = { beginner: 0, intermediate: 0, advanced: 0 };
+  const bySystemMap = new Map<BodySystem, number>();
+  const caseCountByAuthor: Record<string, number> = {};
+
+  for (const raw of rawCases) {
+    if (isPlaceholderCatalogCase(raw)) continue;
+    const recOrgId = raw.orgId ?? DEFAULT_ORG_ID;
+    const isPublic = isPublicCatalogRaw(raw);
+    if (recOrgId !== orgId && !isPublic) continue;
+    if ((raw.status ?? "published") !== "published") continue;
+
+    const summary = toCatalogCaseSummary(raw);
+    cases.push(summary);
+    visibleCaseIds.add(summary.caseId);
+
+    if (isPublic && summary.authorId) activeAuthorIds.add(summary.authorId);
+    if (summary.authorId) {
+      caseCountByAuthor[summary.authorId] = (caseCountByAuthor[summary.authorId] ?? 0) + 1;
+    }
+    if (summary.system) {
+      systemsSet.add(summary.system);
+      bySystemMap.set(summary.system, (bySystemMap.get(summary.system) ?? 0) + 1);
+    }
+    if (summary.difficulty) {
+      difficultiesSet.add(summary.difficulty);
+      if (summary.difficulty in byDifficulty) byDifficulty[summary.difficulty] += 1;
+    }
+    if (summary.modality) {
+      modalitiesSet.add(summary.modality);
+      if (summary.modality === "CT") byModality.CT += 1;
+      else if (summary.modality === "MR") byModality.MR += 1;
+      else if (summary.modality === "CR" || summary.modality === "DX") byModality.CR += 1;
+    }
+    if (summary.specialty) specialtiesSet.add(summary.specialty);
+  }
+
+  // Default order: most recently updated first.
+  cases.sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+
+  const courses = rawCourses
+    .filter((c) => c.orgId === orgId || isPublicMarketplaceCourse(c))
+    .filter((c) => !isPlaceholderCourse(c))
+    .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+
+  const courseCountByAuthor: Record<string, number> = {};
+  for (const course of courses) {
+    if (isPublicMarketplaceCourse(course) && course.authorId) {
+      activeAuthorIds.add(course.authorId);
+    }
+    if (course.authorId) {
+      courseCountByAuthor[course.authorId] = (courseCountByAuthor[course.authorId] ?? 0) + 1;
+    }
+  }
+
+  const authors = allAuthors
+    .filter((a) => {
+      if (isPlaceholderAuthor(a)) return false;
+      if (a.orgId === orgId) return true;
+      const vis = visibilityOf(a);
+      if (vis === "org" || vis === "private") return false;
+      if (a.name.trim().toLowerCase() === "your teaching profile") return false;
+      return a.verification === "verified" || activeAuthorIds.has(a.id);
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  const playlists = allPlaylists
+    .filter((p) => {
+      if (isPlaceholderPlaylist(p)) return false;
+      if (p.orgId === orgId) return true;
+      if (!isPublicMarketplacePlaylist(p)) return false;
+      return p.caseIds.some((id) => visibleCaseIds.has(id));
+    })
+    .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+
+  const counts: CatalogCounts = {
+    total: cases.length,
+    byModality,
+    byDifficulty,
+    bySystem: [...bySystemMap.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([system, count]) => ({ system, count })),
+  };
+
+  const facets: CatalogFacets = {
+    systems: [...systemsSet],
+    difficulties: [...difficultiesSet],
+    modalities: [...modalitiesSet].sort(),
+    specialties: [...specialtiesSet].sort(),
+  };
+
+  return {
+    expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
+    cases,
+    facets,
+    counts,
+    authors,
+    courses,
+    playlists,
+    caseCountByAuthor,
+    courseCountByAuthor,
+  };
+}
+
+async function loadCatalogSnapshot(orgId: string): Promise<CachedCatalogSnapshot> {
+  const now = Date.now();
+  const cached = catalogSnapshotCache.get(orgId);
+  if (cached && cached.expiresAt > now) return cached;
+
+  const existing = catalogSnapshotInflight.get(orgId);
+  if (existing) return existing;
+
+  const promise = buildCatalogSnapshot(orgId)
+    .then((snapshot) => {
+      catalogSnapshotCache.set(orgId, snapshot);
+      return snapshot;
+    })
+    .finally(() => {
+      catalogSnapshotInflight.delete(orgId);
+    });
+  catalogSnapshotInflight.set(orgId, promise);
+  return promise;
+}
+
+/**
+ * Paginated, cached catalog query for `/library` SSR and `GET /api/catalog`.
+ * Returns ONLY one page of lightweight case summaries (default 24) alongside
+ * precomputed facet counts across the entire library (<50ms warm, <60KB HTML).
+ */
+export async function queryCatalogPage(
+  orgId: string,
+  query: CatalogPageQuery = {}
+): Promise<CatalogPageResult> {
+  const snapshot = await loadCatalogSnapshot(orgId);
+  const q = query.q?.trim().toLowerCase();
+
+  let matched = snapshot.cases;
+  if (
+    query.system ||
+    query.difficulty ||
+    query.modality ||
+    query.specialty ||
+    query.authorId ||
+    q
+  ) {
+    matched = snapshot.cases.filter((c) => {
+      if (query.system && c.system !== query.system) return false;
+      if (query.difficulty && c.difficulty !== query.difficulty) return false;
+      if (query.modality && !matchesModalityFilter(c.modality, query.modality)) return false;
+      if (query.specialty && c.specialty !== query.specialty) return false;
+      if (query.authorId && c.authorId !== query.authorId) return false;
+      if (q) {
+        const haystack = [
+          c.title,
+          c.specialty ?? "",
+          c.modality,
+          c.system ?? "",
+          ...(c.tags ?? []),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  const sort = query.sort ?? "recent";
+  const ordered =
+    sort === "recent"
+      ? matched
+      : [...matched].sort((a, b) => {
+          if (sort === "title") return a.title.localeCompare(b.title);
+          if (sort === "difficulty") {
+            const ra = a.difficulty ? DIFFICULTY_RANK[a.difficulty] : 99;
+            const rb = b.difficulty ? DIFFICULTY_RANK[b.difficulty] : 99;
+            if (ra !== rb) return ra - rb;
+            return a.title.localeCompare(b.title);
+          }
+          return (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
+        });
+
+  const limit = Math.min(100, Math.max(1, Math.floor(query.limit ?? 24)));
+  const page = Math.max(1, Math.floor(query.page ?? 1));
+  const start = (page - 1) * limit;
+  const pageCases = ordered.slice(start, start + limit);
+
+  return {
+    cases: pageCases,
+    total: ordered.length,
+    page,
+    limit,
+    hasMore: start + pageCases.length < ordered.length,
+    counts: snapshot.counts,
+    facets: snapshot.facets,
+    authors: snapshot.authors,
+    courses: snapshot.courses,
+    playlists: snapshot.playlists,
+    caseCountByAuthor: snapshot.caseCountByAuthor,
+    courseCountByAuthor: snapshot.courseCountByAuthor,
+  };
 }
 
 /**

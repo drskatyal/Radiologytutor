@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -15,8 +15,13 @@ import {
   Stethoscope,
   X,
 } from "lucide-react";
-import { Badge, Button, Card, EmptyState, PageContainer } from "@/components/ui";
+import { Badge, Button, Card, EmptyState, PageContainer, Skeleton } from "@/components/ui";
 import { CaseThumbnail } from "@/components/catalog/CaseCard";
+import {
+  fetchCatalog,
+  type CatalogCaseSummary,
+  type CatalogCounts,
+} from "@/components/catalog/types";
 import { difficultyBadgeVariant, difficultyLabel, SYSTEM_CAPTION } from "@/lib/taxonomy";
 import type { BodySystem, Difficulty } from "@/lib/types";
 
@@ -49,37 +54,134 @@ export interface PracticeCaseRow {
 
 const EXAM_PAGE_SIZE = 12;
 
+function summaryToPracticeCase(c: CatalogCaseSummary): PracticeCaseRow {
+  return {
+    caseId: c.caseId,
+    title: c.title,
+    modality: c.modality,
+    system: c.system,
+    difficulty: c.difficulty,
+    specialty: c.specialty,
+    findingCount: c.findingCount,
+    tags: c.tags,
+    examReady: (c.status ?? "published") === "published" && c.findingCount > 0,
+  };
+}
+
 export function PracticeHub({
   courses,
-  cases,
+  cases: initialCases,
+  initialTotal,
+  initialHasMore,
+  initialCounts,
   isSignedIn,
 }: {
   courses: PracticeCourseRow[];
   cases: PracticeCaseRow[];
+  initialTotal?: number;
+  initialHasMore?: boolean;
+  initialCounts?: CatalogCounts;
   isSignedIn: boolean;
 }) {
   const [modality, setModality] = useState<string>("");
   const [difficulty, setDifficulty] = useState<string>("");
   const [system, setSystem] = useState<string>("");
-  const [visibleExamCases, setVisibleExamCases] = useState<number>(EXAM_PAGE_SIZE);
 
-  useEffect(() => {
-    setVisibleExamCases(EXAM_PAGE_SIZE);
-  }, [modality, difficulty, system]);
+  const [examCases, setExamCases] = useState<PracticeCaseRow[]>(initialCases);
+  const [totalCases, setTotalCases] = useState<number>(initialTotal ?? initialCases.length);
+  const [page, setPage] = useState<number>(1);
+  const [hasMore, setHasMore] = useState<boolean>(
+    initialHasMore ?? initialCases.length > EXAM_PAGE_SIZE
+  );
+  const [loadingCases, setLoadingCases] = useState<boolean>(false);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
 
-  const counts = useMemo(() => {
-    const byMod = { CT: 0, MR: 0, CR: 0 };
-    const byDiff = { beginner: 0, intermediate: 0, advanced: 0 };
+  const counts = useMemo<CatalogCounts>(() => {
+    if (initialCounts) return initialCounts;
+    const byModality = { CT: 0, MR: 0, CR: 0 };
+    const byDifficulty = { beginner: 0, intermediate: 0, advanced: 0 };
     const bySys = new Map<BodySystem, number>();
-    for (const c of cases) {
-      if (c.modality === "CT") byMod.CT += 1;
-      else if (c.modality === "MR") byMod.MR += 1;
-      else if (c.modality === "CR" || c.modality === "DX") byMod.CR += 1;
-      if (c.difficulty && c.difficulty in byDiff) byDiff[c.difficulty] += 1;
+    for (const c of initialCases) {
+      if (c.modality === "CT") byModality.CT += 1;
+      else if (c.modality === "MR") byModality.MR += 1;
+      else if (c.modality === "CR" || c.modality === "DX") byModality.CR += 1;
+      if (c.difficulty && c.difficulty in byDifficulty) byDifficulty[c.difficulty] += 1;
       if (c.system) bySys.set(c.system, (bySys.get(c.system) ?? 0) + 1);
     }
-    return { byMod, byDiff, bySys };
-  }, [cases]);
+    return {
+      total: initialCases.length,
+      byModality,
+      byDifficulty,
+      bySystem: Array.from(bySys.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([sys, count]) => ({ system: sys, count })),
+    };
+  }, [initialCounts, initialCases]);
+
+  // Fetch filtered exam cases from the cached paginated `/api/catalog` endpoint.
+  const firstRun = useRef(true);
+  useEffect(() => {
+    if (firstRun.current) {
+      firstRun.current = false;
+      return;
+    }
+    let active = true;
+    setLoadingCases(true);
+    fetchCatalog({
+      modality: modality || undefined,
+      difficulty: difficulty || undefined,
+      system: system || undefined,
+      page: 1,
+      limit: EXAM_PAGE_SIZE,
+    })
+      .then((res) => {
+        if (!active) return;
+        setExamCases(
+          res.cases
+            .filter((c) => c.modality !== "US" && !c.caseId.startsWith("demo-"))
+            .map(summaryToPracticeCase)
+        );
+        setTotalCases(res.total);
+        setPage(res.page);
+        setHasMore(res.hasMore);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (active) setLoadingCases(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [modality, difficulty, system]);
+
+  const loadMoreCases = useCallback(async () => {
+    if (loadingMore || !hasMore) return;
+    setLoadingMore(true);
+    try {
+      const nextPage = page + 1;
+      const res = await fetchCatalog({
+        modality: modality || undefined,
+        difficulty: difficulty || undefined,
+        system: system || undefined,
+        page: nextPage,
+        limit: EXAM_PAGE_SIZE,
+      });
+      setTotalCases(res.total);
+      setPage(res.page);
+      setHasMore(res.hasMore);
+      const nextRows = res.cases
+        .filter((c) => c.modality !== "US" && !c.caseId.startsWith("demo-"))
+        .map(summaryToPracticeCase);
+      setExamCases((prev) => {
+        const seen = new Set(prev.map((c) => c.caseId));
+        return [...prev, ...nextRows.filter((c) => !seen.has(c.caseId))];
+      });
+    } catch {
+      // Keep current list visible on transient network error
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [loadingMore, hasMore, page, modality, difficulty, system]);
 
   const filteredCourses = useMemo(
     () =>
@@ -97,21 +199,6 @@ export function PracticeHub({
     [courses, difficulty, system, modality]
   );
 
-  const filteredCases = useMemo(() => {
-    const list = cases.filter((c) => {
-      if (modality) {
-        if (modality === "CR" && c.modality !== "CR" && c.modality !== "DX") return false;
-        if (modality !== "CR" && c.modality !== modality) return false;
-      }
-      if (difficulty && c.difficulty !== difficulty) return false;
-      if (system && c.system !== system) return false;
-      return true;
-    });
-    // Surface timed exam-ready cases first so radiologists can jump straight into blind reads.
-    return list.sort((a, b) => Number(b.examReady) - Number(a.examReady));
-  }, [cases, modality, difficulty, system]);
-
-  const systems = Array.from(counts.bySys.entries()).sort((a, b) => b[1] - a[1]);
   const hasFilters = Boolean(modality || difficulty || system);
 
   const clearAllFilters = () => {
@@ -120,8 +207,7 @@ export function PracticeHub({
     setSystem("");
   };
 
-  const shownExamCases = filteredCases.slice(0, visibleExamCases);
-  const remainingExamCases = Math.max(0, filteredCases.length - shownExamCases.length);
+  const remainingExamCases = Math.max(0, totalCases - examCases.length);
 
   return (
     <PageContainer className="space-y-8 pb-16">
@@ -145,9 +231,9 @@ export function PracticeHub({
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             {(
               [
-                { id: "CT", label: "CT", desc: "Chest, Abdomen, Neuro, Vascular", count: counts.byMod.CT },
-                { id: "MR", label: "MRI", desc: "Brain, Spine, MSK, Body", count: counts.byMod.MR },
-                { id: "CR", label: "X-Ray", desc: "Chest, Trauma, Lines & Tubes", count: counts.byMod.CR },
+                { id: "CT", label: "CT", desc: "Chest, Abdomen, Neuro, Vascular", count: counts.byModality.CT },
+                { id: "MR", label: "MRI", desc: "Brain, Spine, MSK, Body", count: counts.byModality.MR },
+                { id: "CR", label: "X-Ray", desc: "Chest, Trauma, Lines & Tubes", count: counts.byModality.CR },
               ] as const
             ).map((m) => {
               const active = modality === m.id;
@@ -165,7 +251,7 @@ export function PracticeHub({
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-sm font-bold text-primary">{m.label}</span>
                     <Badge variant={active ? "accent" : "neutral"} className="font-mono tabular-nums">
-                      {m.count}
+                      {m.count.toLocaleString()}
                     </Badge>
                   </div>
                   <span className="mt-1.5 text-xs leading-snug text-secondary">{m.desc}</span>
@@ -197,19 +283,19 @@ export function PracticeHub({
                   id: "beginner",
                   label: "Beginner",
                   desc: "Core search patterns & call basics",
-                  count: counts.byDiff.beginner,
+                  count: counts.byDifficulty.beginner,
                 },
                 {
                   id: "intermediate",
                   label: "Intermediate",
                   desc: "Daily rotation & on-call reads",
-                  count: counts.byDiff.intermediate,
+                  count: counts.byDifficulty.intermediate,
                 },
                 {
                   id: "advanced",
                   label: "Advanced",
                   desc: "Board exam & rare viva cases",
-                  count: counts.byDiff.advanced,
+                  count: counts.byDifficulty.advanced,
                 },
               ] as const
             ).map((d) => {
@@ -228,7 +314,7 @@ export function PracticeHub({
                   <div className="flex items-center justify-between gap-1">
                     <Badge variant={difficultyBadgeVariant(d.id)}>{d.label}</Badge>
                     <span className="font-mono text-xs font-semibold text-secondary tabular-nums">
-                      {d.count}
+                      {d.count.toLocaleString()}
                     </span>
                   </div>
                   <span className="mt-2 text-xs leading-snug text-secondary">{d.desc}</span>
@@ -240,7 +326,7 @@ export function PracticeHub({
       </section>
 
       {/* 2. Body System Quick Chips */}
-      {systems.length > 0 && (
+      {counts.bySystem.length > 0 && (
         <section className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-primary">Body systems</h2>
@@ -256,7 +342,7 @@ export function PracticeHub({
             )}
           </div>
           <div className="flex flex-wrap gap-2">
-            {systems.map(([sys, count]) => {
+            {counts.bySystem.map(({ system: sys, count }) => {
               const active = system === sys;
               return (
                 <button
@@ -276,7 +362,7 @@ export function PracticeHub({
                       active ? "text-white/85" : "text-muted"
                     }`}
                   >
-                    {count}
+                    {count.toLocaleString()}
                   </span>
                 </button>
               );
@@ -389,7 +475,7 @@ export function PracticeHub({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="neutral" className="font-mono tabular-nums">
-              {filteredCases.length} case{filteredCases.length === 1 ? "" : "s"}
+              {totalCases.toLocaleString()} case{totalCases === 1 ? "" : "s"}
             </Badge>
             {!isSignedIn && (
               <Link href="/sign-in?next=/practice">
@@ -401,7 +487,19 @@ export function PracticeHub({
           </div>
         </div>
 
-        {filteredCases.length === 0 ? (
+        {loadingCases ? (
+          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3" aria-busy="true">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="overflow-hidden rounded-2xl border border-subtle bg-surface shadow-sm">
+                <Skeleton className="aspect-[16/10] w-full rounded-none" />
+                <div className="space-y-2.5 p-4">
+                  <Skeleton className="h-3 w-1/3" />
+                  <Skeleton className="h-4 w-4/5" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : examCases.length === 0 ? (
           <EmptyState
             icon={<Stethoscope aria-hidden="true" />}
             title="No exam cases match these filters"
@@ -417,82 +515,90 @@ export function PracticeHub({
         ) : (
           <>
             <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-              {shownExamCases.map((c) => (
-                <Card
-                  key={c.caseId}
-                  padded={false}
-                  className="group flex flex-col overflow-hidden transition-[border-color,box-shadow,transform] duration-200 ease-draw hover:-translate-y-0.5 hover:border-accent/50 hover:shadow-md"
-                >
-                  <Link href={`/case/${encodeURIComponent(c.caseId)}?mode=exam`} className="block">
-                    <CaseThumbnail
-                      caseId={c.caseId}
-                      title={c.title}
-                      modality={c.modality}
-                      system={c.system}
-                      difficulty={c.difficulty}
-                    />
-                  </Link>
-                  <div className="flex flex-1 flex-col gap-2.5 p-4">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-                      {c.system && (
-                        <span className="rounded-md bg-overlay px-2 py-0.5 text-[11px] font-semibold text-primary">
-                          {c.system}
-                        </span>
-                      )}
-                      {c.findingCount > 0 && (
-                        <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-secondary">
-                          <Layers className="h-3 w-3 text-muted" aria-hidden="true" />
-                          {c.findingCount} finding{c.findingCount === 1 ? "" : "s"}
-                        </span>
-                      )}
-                    </div>
-                    <Link
-                      href={`/case/${encodeURIComponent(c.caseId)}`}
-                      className="line-clamp-2 text-[15px] font-semibold leading-snug tracking-tight text-primary transition-colors group-hover:text-accent"
-                    >
-                      {c.title}
+              {examCases.map((c) => {
+                const primaryHref = c.examReady
+                  ? `/case/${encodeURIComponent(c.caseId)}?mode=exam`
+                  : `/case/${encodeURIComponent(c.caseId)}`;
+                return (
+                  <Card
+                    key={c.caseId}
+                    padded={false}
+                    className="group flex flex-col overflow-hidden transition-[border-color,box-shadow,transform] duration-200 ease-draw hover:-translate-y-0.5 hover:border-accent/50 hover:shadow-md"
+                  >
+                    <Link href={primaryHref} className="block">
+                      <CaseThumbnail
+                        caseId={c.caseId}
+                        title={c.title}
+                        modality={c.modality}
+                        system={c.system}
+                        difficulty={c.difficulty}
+                      />
                     </Link>
-                    <div className="mt-auto flex items-center gap-2 border-t border-subtle/80 pt-3">
-                      <Link href={`/case/${encodeURIComponent(c.caseId)}`} className="flex-1">
-                        <Button size="sm" variant="secondary" className="w-full">
-                          Guided Study
-                        </Button>
+                    <div className="flex flex-1 flex-col gap-2.5 p-4">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+                        {c.system && (
+                          <span className="rounded-md bg-overlay px-2 py-0.5 text-[11px] font-semibold text-primary">
+                            {c.system}
+                          </span>
+                        )}
+                        {c.findingCount > 0 && (
+                          <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-secondary">
+                            <Layers className="h-3 w-3 text-muted" aria-hidden="true" />
+                            {c.findingCount} finding{c.findingCount === 1 ? "" : "s"}
+                          </span>
+                        )}
+                      </div>
+                      <Link
+                        href={`/case/${encodeURIComponent(c.caseId)}`}
+                        className="line-clamp-2 text-[15px] font-semibold leading-snug tracking-tight text-primary transition-colors group-hover:text-accent"
+                      >
+                        {c.title}
                       </Link>
-                      {c.examReady && (
-                        <Link
-                          href={`/case/${encodeURIComponent(c.caseId)}?mode=exam`}
-                          className="flex-1"
-                        >
-                          <Button
-                            size="sm"
-                            className="w-full"
-                            trailingIcon={<ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />}
-                          >
-                            Timed Exam
+                      <div className="mt-auto flex items-center gap-2 border-t border-subtle/80 pt-3">
+                        <Link href={`/case/${encodeURIComponent(c.caseId)}`} className="flex-1">
+                          <Button size="sm" variant="secondary" className="w-full">
+                            Guided Study
                           </Button>
                         </Link>
-                      )}
+                        {c.examReady && (
+                          <Link
+                            href={`/case/${encodeURIComponent(c.caseId)}?mode=exam`}
+                            className="flex-1"
+                          >
+                            <Button
+                              size="sm"
+                              className="w-full"
+                              trailingIcon={<ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />}
+                            >
+                              Timed Exam
+                            </Button>
+                          </Link>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </Card>
-              ))}
+                  </Card>
+                );
+              })}
             </div>
 
-            {remainingExamCases > 0 && (
+            {hasMore && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-subtle bg-surface px-5 py-3.5 shadow-sm">
                 <p className="text-sm text-secondary tabular-nums">
-                  Showing <span className="font-semibold text-primary">{shownExamCases.length}</span>{" "}
-                  of <span className="font-semibold text-primary">{filteredCases.length}</span>{" "}
+                  Showing{" "}
+                  <span className="font-semibold text-primary">
+                    {examCases.length.toLocaleString()}
+                  </span>{" "}
+                  of{" "}
+                  <span className="font-semibold text-primary">
+                    {totalCases.toLocaleString()}
+                  </span>{" "}
                   practice cases
                 </p>
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() =>
-                    setVisibleExamCases((current) =>
-                      Math.min(current + EXAM_PAGE_SIZE, filteredCases.length)
-                    )
-                  }
+                  loading={loadingMore}
+                  onClick={loadMoreCases}
                 >
                   Load {Math.min(EXAM_PAGE_SIZE, remainingExamCases)} more cases
                 </Button>

@@ -45,7 +45,6 @@ import { AgentOrb, type OrbState } from "./AgentOrb";
 import { useStudentSession, type SessionMode } from "./useStudentSession";
 import { HotkeysOverlay } from "./HotkeysOverlay";
 import { warmPrefetch } from "./prefetch";
-import { AnatomyPanel } from "./AnatomyPanel";
 import { NARROW_LAYOUT_MEDIA } from "@/lib/viewerLayout";
 import { ReportCoach } from "./ReportCoach";
 
@@ -72,7 +71,7 @@ export default function StudentSession({
   series,
   manifest,
   imagingResolved,
-  tutorVoice,
+  tutorVoice: _tutorVoice,
   courseId,
   initialIntent = "teach",
 }: {
@@ -94,7 +93,6 @@ export default function StudentSession({
   // Open on desktop so the Q&A box is immediately ready to type or speak; narrow screens collapse via matchMedia below.
   const [railOpen, setRailOpen] = useState(true);
   const [keysOpen, setKeysOpen] = useState(false);
-  const [anatomyOpen, setAnatomyOpen] = useState(false);
   const hinted = series;
   const resolved = useResolvedSeries(caseData.caseId, hinted);
   const rail = resolved.series;
@@ -348,15 +346,16 @@ export default function StudentSession({
             )}
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1">
-            <IconButton
-              aria-label={anatomyOpen ? "Hide 3D anatomy" : "Show in 3D"}
-              size="md"
-              className="h-11 w-11"
-              variant={anatomyOpen ? "primary" : "secondary"}
-              onClick={() => setAnatomyOpen((open) => !open)}
+            <a
+              href="https://anatomy.flowrad.ai"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Open Normal Anatomy Atlas"
+              title="Normal Anatomy Atlas"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-subtle bg-elevated text-secondary transition-colors hover:bg-overlay hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
             >
-              <Box className="h-4 w-4" />
-            </IconButton>
+              <Box className="h-4 w-4" aria-hidden="true" />
+            </a>
             <IconButton
               aria-label={s.compareOpen ? "Close compare" : "Open compare"}
               size="md"
@@ -506,25 +505,6 @@ export default function StudentSession({
               </div>
             )}
           </div>
-          {anatomyOpen && (
-            <AnatomyPanel
-              caseId={caseData.caseId}
-              findingId={
-                s.activeIndex >= 0
-                  ? s.orderedFindings[s.activeIndex]?.id
-                  : s.orderedFindings[0]?.id
-              }
-              findingLabel={
-                s.activeIndex >= 0
-                  ? s.orderedFindings[s.activeIndex]?.label
-                  : s.orderedFindings[0]?.label
-              }
-              findingAnchor={
-                s.activeIndex >= 0 ? s.orderedFindings[s.activeIndex] : s.orderedFindings[0]
-              }
-              onClose={() => setAnatomyOpen(false)}
-            />
-          )}
         </div>
 
       <aside
@@ -782,14 +762,6 @@ export default function StudentSession({
           )}
 
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-            {tutorVoice?.cloned && (
-              <span
-                title={`Tutor voice is a synthetic clone modeled on ${tutorVoice.authorName}.`}
-                className="rounded border border-subtle px-1 text-[10px] font-medium uppercase tracking-wide text-muted max-sm:hidden"
-              >
-                AI voice
-              </span>
-            )}
             {s.tutorNotice && (
               <div
                 className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-secondary"

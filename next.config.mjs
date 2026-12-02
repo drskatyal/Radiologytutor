@@ -20,6 +20,22 @@ const nextConfig = {
       },
     ];
   },
+  // Firebase Auth custom authDomain reverse proxy so learn.flowrad.ai/__/auth/handler
+  // serves the OAuth redirect handler cleanly on our own domain (non-breaking while
+  // IDENTITY_AUTH_DOMAIN remains radlearn-app.firebaseapp.com).
+  async rewrites() {
+    const firebaseOrigin = "https://radlearn-app.firebaseapp.com";
+    return [
+      {
+        source: "/__/auth/:path*",
+        destination: `${firebaseOrigin}/__/auth/:path*`,
+      },
+      {
+        source: "/__/firebase/init.json",
+        destination: `${firebaseOrigin}/__/firebase/init.json`,
+      },
+    ];
+  },
   webpack: (config) => {
     config.resolve.fallback = { ...config.resolve.fallback, fs: false };
     config.module.rules.push({ test: /\.wasm/, type: "asset/resource" });

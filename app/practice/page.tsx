@@ -4,11 +4,8 @@ import { activeOrgId, getSession } from "@/lib/auth";
 import {
   getBestAttemptForUserAssessment,
   getPublicAssessmentForCourse,
-  listCasesForOrg,
-  listCatalogCases,
-  listMarketplaceCourses,
+  queryCatalogPage,
 } from "@/lib/cases";
-import { isPlaceholderCourse } from "@/lib/catalogPlaceholders";
 import { PageHeader } from "@/components/AppShell";
 import { Breadcrumbs, Button } from "@/components/ui";
 import {
@@ -20,22 +17,21 @@ import {
 export const dynamic = "force-dynamic";
 
 export const metadata = {
-  title: "Practice Tests & Exam Modes · RadLearn",
+  title: "Practice Tests & Exam Modes · FlowRad Learn",
 };
 
 export default async function PracticePage() {
   const orgId = await activeOrgId();
   const session = await getSession();
 
-  const [rawCourses, publishedCases, orgCases] = await Promise.all([
-    listMarketplaceCourses(orgId),
-    listCatalogCases(orgId),
-    session ? listCasesForOrg(orgId) : Promise.resolve([]),
-  ]);
+  const initialPage = await queryCatalogPage(orgId, {
+    status: "published",
+    page: 1,
+    limit: 12,
+  });
 
-  const coursesClean = rawCourses.filter((c) => !isPlaceholderCourse(c));
   const courseRows: PracticeCourseRow[] = await Promise.all(
-    coursesClean.map(async (course) => {
+    initialPage.courses.map(async (course) => {
       const assessment = await getPublicAssessmentForCourse(orgId, course.id);
       const best =
         session && assessment
@@ -57,28 +53,19 @@ export default async function PracticePage() {
     })
   );
 
-  // Merge published marketplace cases + org cases (for signed-in teachers previewing drafts)
-  const merged = new Map<string, PracticeCaseRow>();
-  for (const c of [...publishedCases, ...orgCases]) {
-    if (c.modality === "US" || c.caseId.startsWith("demo-")) continue;
-    const examReady =
-      c.status === "published" &&
-      c.findings.length > 0 &&
-      c.findings.every((f) => f.status === "approved");
-    if (!merged.has(c.caseId)) {
-      merged.set(c.caseId, {
-        caseId: c.caseId,
-        title: c.title,
-        modality: c.modality,
-        system: c.system,
-        difficulty: c.difficulty,
-        specialty: c.specialty,
-        findingCount: c.findings.length,
-        tags: c.tags,
-        examReady,
-      });
-    }
-  }
+  const initialCases: PracticeCaseRow[] = initialPage.cases
+    .filter((c) => c.modality !== "US" && !c.caseId.startsWith("demo-"))
+    .map((c) => ({
+      caseId: c.caseId,
+      title: c.title,
+      modality: c.modality,
+      system: c.system,
+      difficulty: c.difficulty,
+      specialty: c.specialty,
+      findingCount: c.findingCount,
+      tags: c.tags,
+      examReady: (c.status ?? "published") === "published" && c.findingCount > 0,
+    }));
 
   return (
     <>
@@ -99,14 +86,17 @@ export default async function PracticePage() {
               variant="secondary"
               leadingIcon={<GraduationCap className="h-4 w-4" aria-hidden="true" />}
             >
-              Full case library
+              Case Library
             </Button>
           </Link>
         }
       />
       <PracticeHub
         courses={courseRows}
-        cases={Array.from(merged.values())}
+        cases={initialCases}
+        initialTotal={initialPage.total}
+        initialHasMore={initialPage.hasMore}
+        initialCounts={initialPage.counts}
         isSignedIn={Boolean(session)}
       />
     </>

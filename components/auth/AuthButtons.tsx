@@ -13,9 +13,7 @@ import {
   type DemoPick,
   type DemoSessionUser,
 } from "@/lib/demoEntry";
-import { dashboardPath } from "@/lib/dashboardPath";
 import type { IdentityConfig } from "@/lib/identitySession";
-import type { MembershipRole, PlatformRole } from "@/lib/types";
 import {
   SIGNUP_INTENT_HEADER,
   rememberSignupIntent,
@@ -93,16 +91,8 @@ export function GoogleSignInButton({
     try {
       if (identity) {
         const mod = await import("./identityClient");
-        const user = await mod.signInWithGoogleIdentity(identity, effectiveIntent);
-        const dest =
-          safeNext(callbackURL) ||
-          dashboardPath({
-            signedIn: true,
-            platformRole: user?.platformRole as PlatformRole | null | undefined,
-            membershipRole: user?.membershipRole as MembershipRole | null | undefined,
-          }) ||
-          "/library";
-        window.location.assign(dest);
+        await mod.signInWithGoogleIdentity(identity, effectiveIntent);
+        window.location.assign(safeNext(callbackURL) || "/library");
         return;
       }
       const res = await fetch("/api/auth/sign-in/social", {

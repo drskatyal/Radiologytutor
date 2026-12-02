@@ -23,12 +23,24 @@ export async function snapshotExamKey(orgId: string, caseId: string): Promise<Ex
     }
     return pending;
   };
+  const hasVersionedWorkflow = Boolean(
+    data.findingApprovals?.length ||
+    data.findings.some((f) => f.currentVersion != null || f.approvedVersion != null)
+  );
+  const approvedFindings = await approvedCurrent(data.orgId, caseId);
+  const rubricFindings =
+    approvedFindings.length > 0
+      ? approvedFindings
+      : !hasVersionedWorkflow && data.findings.length > 0
+        ? data.findings
+        : [];
   const items = await Promise.all(
-    (await approvedCurrent(data.orgId, caseId)).map(async (f) => {
-      const studyUID = f.studyInstanceUID ?? f.anchor?.studyUID;
-      const seriesUID = f.seriesInstanceUID ?? f.anchor?.seriesUID;
-      const sopUID = f.sopInstanceUID ?? f.anchor?.sopUID;
-      const frame = f.frameNumber ?? f.anchor?.frame;
+    rubricFindings.map(async (f) => {
+      const primaryAnchor = f.anchors?.find((a) => a.viewportRole !== "secondary" && a.viewportRole !== "compare") ?? f.anchors?.[0];
+      const studyUID = f.studyInstanceUID ?? f.anchor?.studyUID ?? primaryAnchor?.studyInstanceUID ?? data.studyRefs?.[0]?.studyInstanceUID;
+      const seriesUID = f.seriesInstanceUID ?? f.anchor?.seriesUID ?? primaryAnchor?.seriesInstanceUID ?? data.studyRefs?.[0]?.seriesInstanceUIDs?.[0];
+      const sopUID = f.sopInstanceUID ?? f.anchor?.sopUID ?? primaryAnchor?.sopInstanceUID;
+      const frame = f.frameNumber ?? f.anchor?.frame ?? primaryAnchor?.frameNumber ?? (sopUID ? 1 : undefined);
       let imagePoint = f.imagePoint ?? f.anchor?.imagePoint ?? f.resolvedAnchor?.imagePoint;
       if (
         !imagePoint &&

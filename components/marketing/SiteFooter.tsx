@@ -2,7 +2,12 @@ import Link from "next/link";
 import { Wordmark } from "@/components/brand/BrandMark";
 import { ProductLinks } from "./ProductLinks";
 
-export function SiteFooter(_props: { teaching?: React.ReactNode } = {}) {
+export function SiteFooter({
+  isSignedIn = false,
+}: {
+  isSignedIn?: boolean;
+  teaching?: React.ReactNode;
+} = {}) {
   return (
     <footer className="border-t border-subtle bg-surface">
       <div className="mx-auto flex max-w-7xl flex-col gap-6 px-4 py-12 sm:flex-row sm:items-end sm:justify-between sm:px-8">
@@ -18,7 +23,7 @@ export function SiteFooter(_props: { teaching?: React.ReactNode } = {}) {
             href="/library"
             className="text-secondary transition-colors duration-150 ease-draw hover:text-primary"
           >
-            Case Library
+            Cases
           </Link>
           <Link
             href="/practice"
@@ -34,12 +39,14 @@ export function SiteFooter(_props: { teaching?: React.ReactNode } = {}) {
           >
             Normal Anatomy Atlas
           </a>
-          <Link
-            href="/sign-up"
-            className="text-secondary transition-colors duration-150 ease-draw hover:text-primary"
-          >
-            Create Free Account
-          </Link>
+          {!isSignedIn && (
+            <Link
+              href="/sign-up"
+              className="text-secondary transition-colors duration-150 ease-draw hover:text-primary"
+            >
+              Create Free Account
+            </Link>
+          )}
           <Link
             href="/privacy"
             className="text-secondary transition-colors duration-150 ease-draw hover:text-primary"

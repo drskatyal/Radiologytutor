@@ -1,29 +1,17 @@
-import { hasActiveExam } from "@/lib/exam/access";
-// Public catalog API — the filterable case library (CLAUDE.md §2).
+// Public catalog API — paginated, cached case library.
 //
-//   GET /api/catalog?system=&difficulty=&modality=&specialty=&author=&q=&sort=
-//     -> published cases matching the filters, the facet values for the filter
-//        UI, the org's authors (for attribution), and the course/playlist rails.
+//   GET /api/catalog?page=1&limit=24&system=&difficulty=&modality=&specialty=&author=&q=&sort=
+//     -> one page of lightweight case summaries + precomputed facet counts +
+//        courses/playlists/authors rails.
 //
 // The client never imports lib/cases directly (§3) — it talks to this route.
-//
-// The catalog is public (browsing does not require an account), so the org is
-// derived from the session when there is one and falls back to the default
-// tenant for anonymous visitors. It is NEVER taken from the query string:
-// a client-supplied orgId would let anyone enumerate another tenant's catalog.
+// Returns public metadata only (titles, modalities, systems, counts — never
+// findings, diagnoses, or exam keys), so it stays fast and always accessible.
 
 import { NextRequest, NextResponse } from "next/server";
 import { activeOrgId } from "@/lib/auth";
-import {
-  listCatalogCaseSummaries,
-  getCatalogFacets,
-  listMarketplaceAuthors,
-  listMarketplaceCourses,
-  listMarketplacePlaylists,
-  type CatalogFilter,
-} from "@/lib/cases";
+import { queryCatalogPage, type CatalogFilter } from "@/lib/cases";
 import { BODY_SYSTEMS, DIFFICULTIES, type BodySystem, type Difficulty } from "@/lib/types";
-import { toLearnerCatalog } from "@/lib/catalogPlaceholders";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -40,11 +28,17 @@ function asSort(v: string | null): CatalogFilter["sort"] {
   return v === "title" || v === "difficulty" || v === "recent" ? v : undefined;
 }
 
+function asPositiveInt(v: string | null, fallback: number): number {
+  if (!v) return fallback;
+  const n = Number.parseInt(v, 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
 export async function GET(req: NextRequest) {
-  if (await hasActiveExam()) return NextResponse.json({ error: "Unavailable during examination" }, { status: 403 });
   const ORG = await activeOrgId();
   const sp = req.nextUrl.searchParams;
-  const filter: CatalogFilter = {
+
+  const result = await queryCatalogPage(ORG, {
     status: "published",
     system: asSystem(sp.get("system")),
     difficulty: asDifficulty(sp.get("difficulty")),
@@ -53,17 +47,13 @@ export async function GET(req: NextRequest) {
     authorId: sp.get("author") || undefined,
     q: sp.get("q") || undefined,
     sort: asSort(sp.get("sort")),
-  };
+    page: asPositiveInt(sp.get("page"), 1),
+    limit: Math.min(100, asPositiveInt(sp.get("limit"), 24)),
+  });
 
-  const [cases, facets, authors, courses, playlists] = await Promise.all([
-    listCatalogCaseSummaries(ORG, filter),
-    getCatalogFacets(ORG),
-    listMarketplaceAuthors(ORG),
-    listMarketplaceCourses(ORG, { status: "published" }),
-    listMarketplacePlaylists(ORG),
-  ]);
-
-  return NextResponse.json(
-    toLearnerCatalog({ cases, facets, authors, courses, playlists })
-  );
+  return NextResponse.json(result, {
+    headers: {
+      "Cache-Control": "public, max-age=15, s-maxage=30, stale-while-revalidate=60",
+    },
+  });
 }

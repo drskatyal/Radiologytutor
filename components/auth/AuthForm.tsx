@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button, Field, Input, useToast } from "@/components/ui";
 import { DemoSignInButton, GoogleSignInButton } from "./AuthButtons";
-import { dashboardPath } from "@/lib/dashboardPath";
 import { safeNext } from "@/lib/demoEntry";
 import type { IdentityConfig } from "@/lib/identitySession";
 import {
@@ -13,7 +12,6 @@ import {
   rememberSignupIntent,
 } from "@/lib/signupIntent";
 import { cn } from "@/components/ui";
-import type { MembershipRole, PlatformRole } from "@/lib/types";
 
 function authPath(path: "/sign-in" | "/sign-up", next?: string) {
   if (!next) return path;
@@ -70,22 +68,14 @@ export function AuthForm({
     try {
       if (identity) {
         const mod = await import("./identityClient");
-        const user = await mod.signInWithEmailIdentity(identity, {
+        await mod.signInWithEmailIdentity(identity, {
           email,
           password,
           name: mode === "sign-up" ? name || email.split("@")[0] : undefined,
           create: mode === "sign-up",
           intent: "student",
         });
-        const target =
-          dest ||
-          dashboardPath({
-            signedIn: true,
-            platformRole: user?.platformRole as PlatformRole | null | undefined,
-            membershipRole: user?.membershipRole as MembershipRole | null | undefined,
-          }) ||
-          "/library";
-        window.location.assign(target);
+        window.location.assign(dest || "/library");
         return;
       }
       const path =
@@ -109,24 +99,7 @@ export function AuthForm({
         };
         throw new Error(data.message || data.error || "Authentication failed");
       }
-      if (dest) {
-        router.push(dest);
-      } else {
-        const me = await fetch("/api/me");
-        const payload = (await me.json().catch(() => ({}))) as {
-          user?: {
-            platformRole?: PlatformRole | null;
-            membershipRole?: MembershipRole | null;
-          };
-        };
-        router.push(
-          dashboardPath({
-            signedIn: true,
-            platformRole: payload.user?.platformRole,
-            membershipRole: payload.user?.membershipRole,
-          }) ?? "/library"
-        );
-      }
+      router.push(dest || "/library");
       router.refresh();
     } catch (err) {
       toast({
