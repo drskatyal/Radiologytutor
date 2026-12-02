@@ -153,7 +153,7 @@ interface Collection<T extends { id: string }> {
    * Optional `projection` trims large nested fields server-side on MongoDB.
    */
   find(filter: Filter<T>, projection?: Projection): Promise<T[]>;
-  get(id: string): Promise<T | null>;
+  get(id: string, projection?: Projection): Promise<T | null>;
   put(record: T): Promise<T>;
   remove(id: string): Promise<boolean>;
   mutate(id: string, change: (record: T | null) => T): Promise<T>;
@@ -361,7 +361,7 @@ class JsonCollection<T extends { id: string }> implements Collection<T> {
     return records.filter((r) => matchesFilter(r, filter));
   }
 
-  async get(id: string): Promise<T | null> {
+  async get(id: string, _projection?: Projection): Promise<T | null> {
     await this.ready();
     try {
       const raw = await readFileWithRetry(this.file(id));
@@ -523,9 +523,12 @@ class MongoCollection<T extends { id: string }> implements Collection<T> {
     return docs.map((d) => this.fromDoc(d as MongoDoc<T>));
   }
 
-  async get(id: string): Promise<T | null> {
+  async get(id: string, projection?: Projection): Promise<T | null> {
     const coll = await this.coll();
-    const doc = await coll.findOne({ _id: id } as never);
+    const doc = await coll.findOne(
+      { _id: id } as never,
+      projection ? ({ projection } as never) : undefined
+    );
     return doc ? this.fromDoc(doc as MongoDoc<T>) : null;
   }
 
@@ -567,16 +570,21 @@ const CATALOG_MUTATION_COLLECTIONS = new Set<CollectionName>([
   "playlists",
 ]);
 
-const CATALOG_CACHE_TTL_MS = 60_000;
+const CATALOG_CACHE_FRESH_MS = 5 * 60_000;
+const CATALOG_CACHE_STALE_MS = 30 * 60_000;
+
+export type CatalogCourseSummary = Course & { caseCount: number };
+export type CatalogPlaylistSummary = Playlist & { caseCount: number };
 
 interface CachedCatalogSnapshot {
-  expiresAt: number;
+  freshUntil: number;
+  staleUntil: number;
   cases: CatalogCaseSummary[];
   facets: CatalogFacets;
   counts: CatalogCounts;
   authors: Author[];
-  courses: Course[];
-  playlists: Playlist[];
+  courses: CatalogCourseSummary[];
+  playlists: CatalogPlaylistSummary[];
   caseCountByAuthor: Record<string, number>;
   courseCountByAuthor: Record<string, number>;
 }
@@ -584,8 +592,20 @@ interface CachedCatalogSnapshot {
 const catalogSnapshotCache = new Map<string, CachedCatalogSnapshot>();
 const catalogSnapshotInflight = new Map<string, Promise<CachedCatalogSnapshot>>();
 
-/** Clear cached catalog index + facets (called automatically on catalog writes). */
+interface CachedStudyUidIndex {
+  freshUntil: number;
+  staleUntil: number;
+  byOrg: Map<string, Set<string>>;
+  marketplaceOwner: Map<string, string>;
+}
+
+let studyUidIndexCache: CachedStudyUidIndex | null = null;
+let studyUidIndexInflight: Promise<CachedStudyUidIndex> | null = null;
+
+/** Clear cached catalog index + facets + study UID maps (called automatically on catalog writes). */
 export function invalidateCatalogCache(orgId?: string): void {
+  studyUidIndexCache = null;
+  studyUidIndexInflight = null;
   if (orgId) {
     catalogSnapshotCache.delete(orgId);
     catalogSnapshotInflight.delete(orgId);
@@ -689,6 +709,15 @@ export async function listCases(): Promise<CaseData[]> {
     .sort((a, b) => a.title.localeCompare(b.title)) as CaseData[];
 }
 
+const IMAGING_REFS_PROJECTION: Projection = {
+  _id: 1,
+  caseId: 1,
+  orgId: 1,
+  studyRefs: 1,
+  "findings.studyInstanceUID": 1,
+  "findings.seriesInstanceUID": 1,
+};
+
 /**
  * Platform maintenance (scripts/dicom-cdn-backfill.ts): every case's imaging
  * references across ALL orgs — study UID plus the series its findings and
@@ -698,7 +727,7 @@ export async function listCaseImagingRefsAllOrgs(): Promise<
   Array<{ orgId: string; caseId: string; studyInstanceUID: string; seriesInstanceUIDs: string[] }>
 > {
   const out: Array<{ orgId: string; caseId: string; studyInstanceUID: string; seriesInstanceUIDs: string[] }> = [];
-  for (const raw of await casesStore.find({})) {
+  for (const raw of await casesStore.find({}, IMAGING_REFS_PROJECTION)) {
     const c = normalizeCase(raw);
     const byStudy = new Map<string, Set<string>>();
     const add = (study?: string, series?: string) => {
@@ -1578,8 +1607,8 @@ export interface CatalogPageResult {
   counts: CatalogCounts;
   facets: CatalogFacets;
   authors: Author[];
-  courses: Course[];
-  playlists: Playlist[];
+  courses: CatalogCourseSummary[];
+  playlists: CatalogPlaylistSummary[];
   caseCountByAuthor: Record<string, number>;
   courseCountByAuthor: Record<string, number>;
 }
@@ -1706,13 +1735,13 @@ async function buildCatalogSnapshot(orgId: string): Promise<CachedCatalogSnapsho
   // Default order: most recently updated first.
   cases.sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
 
-  const courses = rawCourses
+  const matchedCourses = rawCourses
     .filter((c) => c.orgId === orgId || isPublicMarketplaceCourse(c))
     .filter((c) => !isPlaceholderCourse(c))
     .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
 
   const courseCountByAuthor: Record<string, number> = {};
-  for (const course of courses) {
+  for (const course of matchedCourses) {
     if (isPublicMarketplaceCourse(course) && course.authorId) {
       activeAuthorIds.add(course.authorId);
     }
@@ -1720,6 +1749,14 @@ async function buildCatalogSnapshot(orgId: string): Promise<CachedCatalogSnapsho
       courseCountByAuthor[course.authorId] = (courseCountByAuthor[course.authorId] ?? 0) + 1;
     }
   }
+
+  // Strip multi-thousand-element caseIds arrays from catalog rails; cards only
+  // display `caseCount`, keeping /library SSR and /api/catalog tiny (~15 KB).
+  const courses: CatalogCourseSummary[] = matchedCourses.map((c) => ({
+    ...c,
+    caseCount: c.caseIds.length,
+    caseIds: [],
+  }));
 
   const authors = allAuthors
     .filter((a) => {
@@ -1732,14 +1769,19 @@ async function buildCatalogSnapshot(orgId: string): Promise<CachedCatalogSnapsho
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  const playlists = allPlaylists
+  const playlists: CatalogPlaylistSummary[] = allPlaylists
     .filter((p) => {
       if (isPlaceholderPlaylist(p)) return false;
       if (p.orgId === orgId) return true;
       if (!isPublicMarketplacePlaylist(p)) return false;
       return p.caseIds.some((id) => visibleCaseIds.has(id));
     })
-    .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+    .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
+    .map((p) => ({
+      ...p,
+      caseCount: p.caseIds.length,
+      caseIds: [],
+    }));
 
   const counts: CatalogCounts = {
     total: cases.length,
@@ -1757,8 +1799,10 @@ async function buildCatalogSnapshot(orgId: string): Promise<CachedCatalogSnapsho
     specialties: [...specialtiesSet].sort(),
   };
 
+  const builtAt = Date.now();
   return {
-    expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
+    freshUntil: builtAt + CATALOG_CACHE_FRESH_MS,
+    staleUntil: builtAt + CATALOG_CACHE_STALE_MS,
     cases,
     facets,
     counts,
@@ -1770,11 +1814,7 @@ async function buildCatalogSnapshot(orgId: string): Promise<CachedCatalogSnapsho
   };
 }
 
-async function loadCatalogSnapshot(orgId: string): Promise<CachedCatalogSnapshot> {
-  const now = Date.now();
-  const cached = catalogSnapshotCache.get(orgId);
-  if (cached && cached.expiresAt > now) return cached;
-
+function refreshCatalogSnapshot(orgId: string): Promise<CachedCatalogSnapshot> {
   const existing = catalogSnapshotInflight.get(orgId);
   if (existing) return existing;
 
@@ -1788,6 +1828,19 @@ async function loadCatalogSnapshot(orgId: string): Promise<CachedCatalogSnapshot
     });
   catalogSnapshotInflight.set(orgId, promise);
   return promise;
+}
+
+async function loadCatalogSnapshot(orgId: string): Promise<CachedCatalogSnapshot> {
+  const now = Date.now();
+  const cached = catalogSnapshotCache.get(orgId);
+  if (cached && cached.freshUntil > now) return cached;
+  if (cached && cached.staleUntil > now) {
+    // Serve stale immediately (<1ms) and refresh in the background so no user
+    // ever waits on a periodic cache rebuild.
+    void refreshCatalogSnapshot(orgId).catch(() => undefined);
+    return cached;
+  }
+  return refreshCatalogSnapshot(orgId);
 }
 
 /**
@@ -2026,6 +2079,35 @@ export async function listCatalogCases(
   });
 }
 
+const THUMBNAIL_CASE_PROJECTION: Projection = {
+  _id: 1,
+  caseId: 1,
+  orgId: 1,
+  status: 1,
+  visibility: 1,
+  modality: 1,
+  studyRefs: 1,
+  "findings.order": 1,
+  "findings.studyInstanceUID": 1,
+  "findings.seriesInstanceUID": 1,
+  "findings.sopInstanceUID": 1,
+  "findings.sopInstanceUIDs": 1,
+  "findings.windowWidth": 1,
+  "findings.windowCenter": 1,
+  "findings.anchors": 1,
+};
+
+const STUDY_UID_INDEX_PROJECTION: Projection = {
+  _id: 1,
+  caseId: 1,
+  orgId: 1,
+  status: 1,
+  visibility: 1,
+  "studyRefs.studyInstanceUID": 1,
+  "findings.studyInstanceUID": 1,
+  "findings.anchors.studyInstanceUID": 1,
+};
+
 /** Read a single case for learner/catalog viewing (own org OR published public marketplace). */
 export async function getMarketplaceCase(orgId: string, caseId: string): Promise<Case | null> {
   const raw = await casesStore.get(caseId);
@@ -2035,17 +2117,84 @@ export async function getMarketplaceCase(orgId: string, caseId: string): Promise
   return null;
 }
 
+/** Lightweight projected read for `/api/cases/[caseId]/thumbnail` (skips reports/sessions/packs). */
+export async function getMarketplaceCaseForThumbnail(
+  orgId: string,
+  caseId: string
+): Promise<Case | null> {
+  const raw = await casesStore.get(caseId, THUMBNAIL_CASE_PROJECTION);
+  if (!raw) return null;
+  const c = normalizeCase(raw);
+  if (c.orgId === orgId || isPublicMarketplaceCase(c)) return c;
+  return null;
+}
+
+async function buildStudyUidIndex(): Promise<CachedStudyUidIndex> {
+  const published = await casesStore.find({ status: "published" }, STUDY_UID_INDEX_PROJECTION);
+  const byOrg = new Map<string, Set<string>>();
+  const marketplaceOwner = new Map<string, string>();
+  for (const raw of published) {
+    const c = normalizeCase(raw);
+    const uids = studyUidsForCase(c);
+    if (uids.length === 0) continue;
+    let orgSet = byOrg.get(c.orgId);
+    if (!orgSet) {
+      orgSet = new Set<string>();
+      byOrg.set(c.orgId, orgSet);
+    }
+    const isPublic = isPublicMarketplaceCase(c);
+    for (const uid of uids) {
+      orgSet.add(uid);
+      if (isPublic && !marketplaceOwner.has(uid)) {
+        marketplaceOwner.set(uid, c.orgId);
+      }
+    }
+  }
+  const builtAt = Date.now();
+  return {
+    freshUntil: builtAt + CATALOG_CACHE_FRESH_MS,
+    staleUntil: builtAt + CATALOG_CACHE_STALE_MS,
+    byOrg,
+    marketplaceOwner,
+  };
+}
+
+function refreshStudyUidIndex(): Promise<CachedStudyUidIndex> {
+  if (studyUidIndexInflight) return studyUidIndexInflight;
+  const promise = buildStudyUidIndex()
+    .then((idx) => {
+      studyUidIndexCache = idx;
+      return idx;
+    })
+    .finally(() => {
+      studyUidIndexInflight = null;
+    });
+  studyUidIndexInflight = promise;
+  return promise;
+}
+
+async function loadStudyUidIndex(): Promise<CachedStudyUidIndex> {
+  const now = Date.now();
+  if (studyUidIndexCache && studyUidIndexCache.freshUntil > now) return studyUidIndexCache;
+  if (studyUidIndexCache && studyUidIndexCache.staleUntil > now) {
+    void refreshStudyUidIndex().catch(() => undefined);
+    return studyUidIndexCache;
+  }
+  return refreshStudyUidIndex();
+}
+
+/** Fast projected + cached set of published study UIDs owned by `orgId`. */
+export async function listPublishedStudyUidsForOrg(orgId: string): Promise<Set<string>> {
+  const idx = await loadStudyUidIndex();
+  return idx.byOrg.get(orgId) ?? new Set<string>();
+}
+
 /** Resolve owning org for a StudyInstanceUID referenced by any published marketplace case. */
 export async function resolveMarketplaceStudyOrg(studyUid: string): Promise<string | null> {
   const want = studyUid.trim();
   if (!want) return null;
-  const published = await casesStore.find({ status: "published" });
-  for (const raw of published) {
-    const c = normalizeCase(raw);
-    if (!isPublicMarketplaceCase(c)) continue;
-    if (studyUidsForCase(c).includes(want)) return c.orgId;
-  }
-  return null;
+  const idx = await loadStudyUidIndex();
+  return idx.marketplaceOwner.get(want) ?? null;
 }
 
 /** Distinct facet values present in cases visible to this org's catalog. */

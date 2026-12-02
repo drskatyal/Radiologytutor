@@ -9,7 +9,7 @@ function inventoryTtlMs(): number {
     const parsed = Number(raw);
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
   }
-  return process.env.NODE_ENV === "production" ? 30_000 : 0;
+  return process.env.NODE_ENV === "production" ? 5 * 60_000 : 0;
 }
 const MAX_INVENTORY_CACHE = 500;
 const inventoryCache = new Map<string, { value: SeriesInventory; at: number }>();

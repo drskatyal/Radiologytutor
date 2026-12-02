@@ -7,7 +7,7 @@
 // write-through to object storage (GCS_OBJECT_BUCKET via lib/frameCache).
 
 import { NextRequest, NextResponse } from "next/server";
-import { DEFAULT_ORG_ID, getMarketplaceCase } from "@/lib/cases";
+import { DEFAULT_ORG_ID, getMarketplaceCaseForThumbnail } from "@/lib/cases";
 import { cacheGet, cachePut } from "@/lib/frameCache";
 import { dicomJsonString, type DicomJson } from "@/lib/healthcareDicom";
 import { dicomWebRoot, imagingAuthHeader, imagingBackend, orthancConfigured } from "@/lib/orthanc";
@@ -17,7 +17,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const CACHE_CONTROL = "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400";
-const MAX_LRU_ENTRIES = 400;
+const CDN_CACHE_CONTROL = "public, max-age=604800, stale-while-revalidate=86400";
+const MAX_LRU_ENTRIES = 2600;
 const LRU_TTL_MS = 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 20_000;
 
@@ -53,6 +54,8 @@ function lruSet(key: string, entry: ThumbnailEntry): void {
 }
 
 const safeKey = (value: string) => value.replace(/[^a-zA-Z0-9._-]+/g, "_");
+/** Deterministic GCS key written ONLY after verifying status === "published". */
+const publicStoreKey = (caseId: string) => `case-thumbnails/v2/public/${safeKey(caseId)}.jpg`;
 
 interface ThumbnailTarget {
   studyUID: string;
@@ -217,6 +220,7 @@ async function fetchForInstance(
   auth: string
 ): Promise<ThumbnailEntry | null> {
   const storeKey = `case-thumbnails/v1/${safeKey(caseId)}/${safeKey(sopUID)}.jpg`;
+  const pubKey = publicStoreKey(caseId);
   const stored = await cacheGet(storeKey);
   if (stored && stored.bytes.length > 0) {
     const entry: ThumbnailEntry = {
@@ -225,6 +229,7 @@ async function fetchForInstance(
       ts: Date.now(),
     };
     lruSet(caseId, entry);
+    cachePut(pubKey, entry.buf, entry.contentType);
     return entry;
   }
 
@@ -233,6 +238,7 @@ async function fetchForInstance(
     if (fetched) {
       lruSet(caseId, fetched);
       cachePut(storeKey, fetched.buf, fetched.contentType);
+      cachePut(pubKey, fetched.buf, fetched.contentType);
       return fetched;
     }
   }
@@ -266,6 +272,7 @@ function imageResponse(entry: ThumbnailEntry, cacheHeader: string): NextResponse
     headers: {
       "Content-Type": entry.contentType || "image/jpeg",
       "Cache-Control": CACHE_CONTROL,
+      "CDN-Cache-Control": CDN_CACHE_CONTROL,
       "X-Thumbnail-Cache": cacheHeader,
     },
   });
@@ -283,7 +290,21 @@ export async function GET(
   const memHit = lruGet(caseId);
   if (memHit) return imageResponse(memHit, "HIT-MEM");
 
-  const caseData = await getMarketplaceCase(DEFAULT_ORG_ID, caseId);
+  // GCS-first fast path: `v2/public/` entries are only written for published
+  // cases, so warm thumbnails serve straight from GCS without touching MongoDB.
+  const pubKey = publicStoreKey(caseId);
+  const pubHit = await cacheGet(pubKey);
+  if (pubHit && pubHit.bytes.length > 0) {
+    const entry: ThumbnailEntry = {
+      buf: pubHit.bytes,
+      contentType: pubHit.contentType || "image/jpeg",
+      ts: Date.now(),
+    };
+    lruSet(caseId, entry);
+    return imageResponse(entry, "HIT-STORE-V2");
+  }
+
+  const caseData = await getMarketplaceCaseForThumbnail(DEFAULT_ORG_ID, caseId);
   if (!caseData || caseData.status !== "published") {
     return new NextResponse("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
   }
@@ -311,6 +332,7 @@ export async function GET(
         ts: Date.now(),
       };
       lruSet(caseId, entry);
+      cachePut(pubKey, entry.buf, entry.contentType);
       return imageResponse(entry, "HIT-STORE");
     }
   }

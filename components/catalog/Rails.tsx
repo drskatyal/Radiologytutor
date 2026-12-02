@@ -5,7 +5,7 @@ import { ArrowRight, BookOpen, Building2, GraduationCap, ListMusic, Layers, User
 import { Badge, SectionHeading, VerifiedBadge } from "@/components/ui";
 import { FilmPlane } from "@/components/brand/FilmPlane";
 import { difficultyBadgeVariant, difficultyLabel } from "@/lib/taxonomy";
-import type { Author, Course, Playlist } from "./types";
+import type { Author, CatalogCourseSummary, CatalogPlaylistSummary } from "./types";
 
 function Rail({
   id,
@@ -45,7 +45,7 @@ export function CoursesRail({
   aside,
 }: {
   id?: string;
-  courses: Course[];
+  courses: CatalogCourseSummary[];
   authorById: Record<string, Author>;
   showHeading?: boolean;
   title?: string;
@@ -87,7 +87,8 @@ export function CoursesRail({
                     {course.system && <Badge variant="neutral">{course.system}</Badge>}
                     <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-muted">
                       <Layers className="h-3 w-3" aria-hidden="true" />
-                      {course.caseIds.length} case{course.caseIds.length === 1 ? "" : "s"}
+                      {course.caseCount ?? course.caseIds.length} case
+                      {(course.caseCount ?? course.caseIds.length) === 1 ? "" : "s"}
                     </span>
                   </div>
                   <h3 className="mt-2 font-display text-base font-semibold tracking-tight text-primary transition-colors duration-150 group-hover:text-accent sm:text-lg">
@@ -222,7 +223,7 @@ export function PlaylistsRail({
   aside,
 }: {
   id?: string;
-  playlists: Playlist[];
+  playlists: CatalogPlaylistSummary[];
   showHeading?: boolean;
   title?: string;
   description?: string;
@@ -257,7 +258,8 @@ export function PlaylistsRail({
               )}
               <p className="mt-1 inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-muted">
                 <Layers className="h-3 w-3" aria-hidden="true" />
-                {pl.caseIds.length} case{pl.caseIds.length === 1 ? "" : "s"}
+                {pl.caseCount ?? pl.caseIds.length} case
+                {(pl.caseCount ?? pl.caseIds.length) === 1 ? "" : "s"}
               </p>
             </div>
             <ArrowRight className="h-4 w-4 shrink-0 text-muted transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-accent" aria-hidden="true" />

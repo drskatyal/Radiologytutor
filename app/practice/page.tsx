@@ -43,7 +43,7 @@ export default async function PracticePage() {
         description: course.description ?? "",
         system: course.system,
         difficulty: course.difficulty,
-        caseCount: course.caseIds.length,
+        caseCount: course.caseCount ?? course.caseIds.length,
         assessmentId: assessment?.id,
         questionCount: assessment?.questions.length ?? 0,
         passingScore: assessment?.passingScore ?? 70,

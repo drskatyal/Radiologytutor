@@ -54,8 +54,9 @@ const cache: MongoCache =
   (globalForMongo.__flowradMongo = { raw: null, client: null, promise: null });
 
 const CLIENT_OPTIONS: MongoClientOptions = {
-  // Keep the pool modest; serverless functions are short-lived and many.
-  maxPoolSize: 10,
+  // Keep the pool modest; enough headroom for concurrent page + thumbnail +
+  // DICOMweb reads without starving behind background tasks.
+  maxPoolSize: 20,
   // Fail fast with a clear error instead of hanging if the cluster is down.
   serverSelectionTimeoutMS: 10_000,
 };
@@ -120,62 +121,69 @@ let indexesReady: Promise<void> | null = null;
  * Ensure the indexes the data layer relies on exist. Called once per process
  * (idempotent — createIndex is a no-op if the index already exists). Tuned for
  * fast org-scoped list queries at 500+ cases (CLAUDE.md §4a performance note).
+ *
+ * Runs in small sequential batches (and deferred briefly in production) so
+ * ~40 createIndex commands never flood the connection pool on cold boot.
  */
 export function ensureIndexes(): Promise<void> {
   if (!indexesReady) {
     indexesReady = (async () => {
       try {
+        if (process.env.NODE_ENV === "production") {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 15_000);
+            (timer as { unref?: () => void }).unref?.();
+          });
+        }
         const db = await getDb();
-        await Promise.all([
-          db.collection("examSessions").createIndex({ orgId: 1, userId: 1, caseId: 1, status: 1 }),
-          db.collection("examKeys").createIndex({ orgId: 1, caseId: 1 }),
-          // Cases: list-by-org, and list-by-org filtered by publication status.
-          db.collection("cases").createIndex({ orgId: 1 }),
-          db.collection("cases").createIndex({ orgId: 1, status: 1 }),
-          // Patients: list-by-org.
-          db.collection("patients").createIndex({ orgId: 1 }),
-          // Studies: list-by-org, and a patient's studies within an org.
-          db.collection("studies").createIndex({ orgId: 1 }),
-          db.collection("studies").createIndex({ orgId: 1, patientId: 1 }),
-          // Serves the /api/dicomweb per-frame ownership check.
-          db.collection("studies").createIndex({ orgId: 1, studyInstanceUID: 1 }),
-          // Library entities: list-by-org for the catalog rails / management.
-          db.collection("authors").createIndex({ orgId: 1 }),
-          db.collection("courses").createIndex({ orgId: 1 }),
-          db.collection("courses").createIndex({ orgId: 1, status: 1 }),
-          db.collection("playlists").createIndex({ orgId: 1 }),
-          // Catalog facet/filter queries on cases.
-          db.collection("cases").createIndex({ orgId: 1, system: 1 }),
-          db.collection("cases").createIndex({ orgId: 1, difficulty: 1 }),
-          db.collection("cases").createIndex({ orgId: 1, authorId: 1 }),
-          // Identity: users, memberships, enrollments.
-          db.collection("users").createIndex({ email: 1 }),
-          db.collection("users").createIndex({ orgId: 1 }),
-          db.collection("users").createIndex({ authProviderId: 1 }),
-          db.collection("memberships").createIndex({ userId: 1 }),
-          db.collection("memberships").createIndex({ orgId: 1, userId: 1 }, { unique: true }),
-          db.collection("enrollments").createIndex({ userId: 1 }),
-          db.collection("enrollments").createIndex({ orgId: 1, courseId: 1 }),
-          db.collection("enrollments").createIndex({ userId: 1, courseId: 1 }),
-          db.collection("progress").createIndex({ userId: 1 }),
-          db.collection("progress").createIndex({ userId: 1, courseId: 1 }, { unique: true }),
-          db.collection("wishlist").createIndex({ userId: 1 }),
-          db.collection("wishlist").createIndex({ userId: 1, courseId: 1 }, { unique: true }),
-          db.collection("userPrefs").createIndex({ orgId: 1, userId: 1 }, { unique: true }),
-          db.collection("reviews").createIndex({ orgId: 1, courseId: 1 }),
-          db.collection("playlists").createIndex({ orgId: 1, updatedAt: -1 }),
-          db.collection("reviews").createIndex({ userId: 1, courseId: 1 }, { unique: true }),
-          db.collection("certificates").createIndex({ userId: 1 }),
-          db.collection("certificates").createIndex({ userId: 1, courseId: 1 }, { unique: true }),
-          db.collection("assessments").createIndex({ orgId: 1 }),
-          db.collection("assessments").createIndex({ orgId: 1, courseId: 1 }),
-          db.collection("attempts").createIndex({ userId: 1 }),
-          db.collection("attempts").createIndex({ userId: 1, assessmentId: 1 }),
-          db.collection("attempts").createIndex({ userId: 1, courseId: 1 }),
-          db.collection("deidReports").createIndex({ orgId: 1 }),
-          db.collection("deidReports").createIndex({ studyInstanceUID: 1 }),
-          db.collection("caseShares").createIndex({ orgId: 1, caseId: 1 }),
-        ]);
+        const specs: Array<() => Promise<unknown>> = [
+          () => db.collection("cases").createIndex({ status: 1 }),
+          () => db.collection("cases").createIndex({ orgId: 1 }),
+          () => db.collection("cases").createIndex({ orgId: 1, status: 1 }),
+          () => db.collection("studies").createIndex({ orgId: 1, studyInstanceUID: 1 }),
+          () => db.collection("examSessions").createIndex({ orgId: 1, userId: 1, caseId: 1, status: 1 }),
+          () => db.collection("examKeys").createIndex({ orgId: 1, caseId: 1 }),
+          () => db.collection("patients").createIndex({ orgId: 1 }),
+          () => db.collection("studies").createIndex({ orgId: 1 }),
+          () => db.collection("studies").createIndex({ orgId: 1, patientId: 1 }),
+          () => db.collection("authors").createIndex({ orgId: 1 }),
+          () => db.collection("courses").createIndex({ orgId: 1 }),
+          () => db.collection("courses").createIndex({ orgId: 1, status: 1 }),
+          () => db.collection("playlists").createIndex({ orgId: 1 }),
+          () => db.collection("cases").createIndex({ orgId: 1, system: 1 }),
+          () => db.collection("cases").createIndex({ orgId: 1, difficulty: 1 }),
+          () => db.collection("cases").createIndex({ orgId: 1, authorId: 1 }),
+          () => db.collection("users").createIndex({ email: 1 }),
+          () => db.collection("users").createIndex({ orgId: 1 }),
+          () => db.collection("users").createIndex({ authProviderId: 1 }),
+          () => db.collection("memberships").createIndex({ userId: 1 }),
+          () => db.collection("memberships").createIndex({ orgId: 1, userId: 1 }, { unique: true }),
+          () => db.collection("enrollments").createIndex({ userId: 1 }),
+          () => db.collection("enrollments").createIndex({ orgId: 1, courseId: 1 }),
+          () => db.collection("enrollments").createIndex({ userId: 1, courseId: 1 }),
+          () => db.collection("progress").createIndex({ userId: 1 }),
+          () => db.collection("progress").createIndex({ userId: 1, courseId: 1 }, { unique: true }),
+          () => db.collection("wishlist").createIndex({ userId: 1 }),
+          () => db.collection("wishlist").createIndex({ userId: 1, courseId: 1 }, { unique: true }),
+          () => db.collection("userPrefs").createIndex({ orgId: 1, userId: 1 }, { unique: true }),
+          () => db.collection("reviews").createIndex({ orgId: 1, courseId: 1 }),
+          () => db.collection("playlists").createIndex({ orgId: 1, updatedAt: -1 }),
+          () => db.collection("reviews").createIndex({ userId: 1, courseId: 1 }, { unique: true }),
+          () => db.collection("certificates").createIndex({ userId: 1 }),
+          () => db.collection("certificates").createIndex({ userId: 1, courseId: 1 }, { unique: true }),
+          () => db.collection("assessments").createIndex({ orgId: 1 }),
+          () => db.collection("assessments").createIndex({ orgId: 1, courseId: 1 }),
+          () => db.collection("attempts").createIndex({ userId: 1 }),
+          () => db.collection("attempts").createIndex({ userId: 1, assessmentId: 1 }),
+          () => db.collection("attempts").createIndex({ userId: 1, courseId: 1 }),
+          () => db.collection("deidReports").createIndex({ orgId: 1 }),
+          () => db.collection("deidReports").createIndex({ studyInstanceUID: 1 }),
+          () => db.collection("caseShares").createIndex({ orgId: 1, caseId: 1 }),
+        ];
+        const BATCH = 4;
+        for (let i = 0; i < specs.length; i += BATCH) {
+          await Promise.all(specs.slice(i, i + BATCH).map((fn) => fn()));
+        }
       } catch {
         // Indexes are an optimization; never block reads/writes if they fail.
         indexesReady = null;

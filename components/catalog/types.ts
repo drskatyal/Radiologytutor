@@ -34,6 +34,9 @@ export interface CatalogFacets {
   specialties: string[];
 }
 
+export type CatalogCourseSummary = Course & { caseCount?: number };
+export type CatalogPlaylistSummary = Playlist & { caseCount?: number };
+
 export interface CatalogResponse {
   cases: CatalogCaseSummary[];
   total: number;
@@ -43,8 +46,8 @@ export interface CatalogResponse {
   counts: CatalogCounts;
   facets: CatalogFacets;
   authors: Author[];
-  courses: Course[];
-  playlists: Playlist[];
+  courses: CatalogCourseSummary[];
+  playlists: CatalogPlaylistSummary[];
   caseCountByAuthor?: Record<string, number>;
   courseCountByAuthor?: Record<string, number>;
 }

@@ -30,7 +30,7 @@ import { canAccessOrgResource } from "@/lib/authRoles";
 import {
   DEFAULT_ORG_ID,
   getStudyByUID,
-  listCasesForOrg,
+  listPublishedStudyUidsForOrg,
   resolveMarketplaceStudyOrg,
   resolveShareAccess,
 } from "@/lib/cases";
@@ -38,7 +38,6 @@ import {
   SHARE_COOKIE,
   isShareToken,
   shareGrantsStudy,
-  studyUidsForCase,
 } from "@/lib/caseShare";
 import { studyReadAllowed } from "@/lib/studyAccessPolicy";
 import { createTtlMemo, type TtlMemo } from "@/lib/ttlMemo";
@@ -111,8 +110,7 @@ export function hasAuthCookie(cookieHeader: string): boolean {
 async function publishedStudyUids(orgId: string): Promise<Set<string>> {
   const hit = publishedMemo.get(orgId);
   if (hit) return hit;
-  const cases = await listCasesForOrg(orgId, { status: "published" });
-  const uids = new Set(cases.flatMap((c) => studyUidsForCase(c)));
+  const uids = await listPublishedStudyUidsForOrg(orgId);
   publishedMemo.set(orgId, uids);
   return uids;
 }

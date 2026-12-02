@@ -236,16 +236,17 @@ export function bundleQueueStatus() {
 }
 
 /**
- * Once per production container boot, scan existing cases in the background
- * after a startup grace period and build missing HTJ2K + preview bundles so
- * every case opens immediately without requiring a manual CLI backfill.
+ * Opt-in startup backfill (`DICOM_CDN_AUTO_BACKFILL=1`). Disabled by default
+ * on web containers so synchronous WASM HTJ2K transcoding across thousands of
+ * cases never starves the Node.js event loop or MongoDB pool serving live users;
+ * run `scripts/dicom-cdn-backfill.ts` (or a dedicated worker) instead.
  */
 export function kickstartAutoBackfill(
   loadRefs: () => Promise<readonly BundleWarmRef[]>
 ): void {
   if (autoBackfillScheduled) return;
   if (process.env.NODE_ENV !== "production") return;
-  if (process.env.DICOM_CDN_AUTO_BACKFILL?.trim() === "0") return;
+  if (process.env.DICOM_CDN_AUTO_BACKFILL?.trim() !== "1") return;
   const config = dicomCdnConfig();
   if (!config?.autoBuild || !orthancConfigured()) return;
   autoBackfillScheduled = true;

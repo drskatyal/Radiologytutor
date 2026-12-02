@@ -42,6 +42,7 @@ export function CaseThumbnail({
   system,
   difficulty,
   showBadges = true,
+  priority = false,
   className,
 }: {
   caseId: string;
@@ -50,11 +51,12 @@ export function CaseThumbnail({
   system?: BodySystem;
   difficulty?: Difficulty;
   showBadges?: boolean;
+  priority?: boolean;
   className?: string;
 }) {
   const imgRef = useRef<HTMLImageElement>(null);
   const [status, setStatus] = useState<"loading" | "loaded" | "error">("loading");
-  const src = `/api/cases/${encodeURIComponent(caseId)}/thumbnail`;
+  const src = `/api/cases/${encodeURIComponent(caseId)}/thumbnail.jpg`;
 
   useEffect(() => {
     setStatus("loading");
@@ -84,7 +86,8 @@ export function CaseThumbnail({
             ref={imgRef}
             src={src}
             alt={title}
-            loading="lazy"
+            loading={priority ? "eager" : "lazy"}
+            fetchPriority={priority ? "high" : undefined}
             decoding="async"
             onLoad={() => setStatus("loaded")}
             onError={() => setStatus("error")}
@@ -128,6 +131,7 @@ export interface CaseCardProps {
   author?: Author;
   index?: number;
   layout?: "row" | "card";
+  priority?: boolean;
 }
 
 function getFindingCount(data: CatalogCaseSummary | Case): number {
@@ -144,7 +148,7 @@ function getClinicalHistory(data: CatalogCaseSummary | Case): string | undefined
  * Clinical case card — real case-exact scan thumbnail, clear metadata
  * hierarchy, clinical stem preview, and 1-click Open Case action.
  */
-export function CaseCard({ data, author, index, layout = "row" }: CaseCardProps) {
+export function CaseCard({ data, author, index, layout = "row", priority = false }: CaseCardProps) {
   const findingCount = getFindingCount(data);
   const clinicalHistory = getClinicalHistory(data);
   const findings = "findings" in data ? data.findings : undefined;
@@ -182,6 +186,7 @@ export function CaseCard({ data, author, index, layout = "row" }: CaseCardProps)
           modality={data.modality}
           system={data.system}
           difficulty={data.difficulty}
+          priority={priority}
         />
 
         <div className="flex flex-1 flex-col p-4">
@@ -244,6 +249,7 @@ export function CaseCard({ data, author, index, layout = "row" }: CaseCardProps)
         modality={data.modality}
         system={data.system}
         showBadges={false}
+        priority={priority}
         className="rounded-xl"
       />
       <div className="min-w-0">
@@ -348,7 +354,7 @@ export function CaseCardGrid({
           show: { transition: { staggerChildren: reduce ? 0 : 0.02 } },
         }}
       >
-        {cases.map((c) => (
+        {cases.map((c, idx) => (
           <motion.li
             key={c.caseId}
             variants={{ show: { opacity: 1, y: 0 } }}
@@ -358,6 +364,7 @@ export function CaseCardGrid({
               data={c}
               author={c.authorId ? authorById[c.authorId] : undefined}
               layout="row"
+              priority={idx < 6}
             />
           </motion.li>
         ))}
@@ -374,7 +381,7 @@ export function CaseCardGrid({
         show: { transition: { staggerChildren: reduce ? 0 : 0.02 } },
       }}
     >
-      {cases.map((c) => (
+      {cases.map((c, idx) => (
         <motion.li
           key={c.caseId}
           variants={{ show: { opacity: 1, y: 0 } }}
@@ -384,6 +391,7 @@ export function CaseCardGrid({
             data={c}
             author={c.authorId ? authorById[c.authorId] : undefined}
             layout="card"
+            priority={idx < 6}
           />
         </motion.li>
       ))}
