@@ -1993,7 +1993,7 @@ function getMongoUriSilently(): string | null {
   return cachedMongoUri;
 }
 
-async function runPeriodicMongoSync(reason: string): Promise<void> {
+async function runPeriodicMongoSync(reason: string, fullStudy = false): Promise<void> {
   const uri = getMongoUriSilently();
   if (!uri) {
     console.warn(`[sync] Skipping MongoDB sync (${reason}): MONGODB_URI unavailable.`);
@@ -2002,10 +2002,13 @@ async function runPeriodicMongoSync(reason: string): Promise<void> {
   console.log(`\n[sync] Syncing local store -> MongoDB Atlas (${reason})...`);
   const tsxCli = join(process.cwd(), "node_modules", "tsx", "dist", "cli.mjs");
   const useNodeDirect = existsSync(tsxCli);
+  const syncArgs = fullStudy
+    ? ["scripts/sync-local-store-to-mongo.ts", "--only-fullstack"]
+    : ["scripts/sync-local-store-to-mongo.ts"];
 
   return new Promise((resolvePromise) => {
     const child = useNodeDirect
-      ? spawn(process.execPath, [tsxCli, "scripts/sync-local-store-to-mongo.ts"], {
+      ? spawn(process.execPath, [tsxCli, ...syncArgs], {
           cwd: process.cwd(),
           shell: false,
           env: {
@@ -2016,7 +2019,7 @@ async function runPeriodicMongoSync(reason: string): Promise<void> {
           stdio: ["ignore", "pipe", "pipe"],
           windowsHide: true,
         })
-      : spawn("npx tsx scripts/sync-local-store-to-mongo.ts", {
+      : spawn(`npx tsx ${syncArgs.join(" ")}`, {
           cwd: process.cwd(),
           shell: true,
           env: {
@@ -2176,7 +2179,7 @@ async function main(): Promise<void> {
     if (syncEvery <= 0 || sinceLastSync < syncEvery) return;
     if (syncInFlight) return;
     sinceLastSync = 0;
-    syncInFlight = runPeriodicMongoSync(reason).finally(() => {
+    syncInFlight = runPeriodicMongoSync(reason, fullStudy).finally(() => {
       syncInFlight = null;
     });
   };
@@ -2270,7 +2273,8 @@ async function main(): Promise<void> {
     await runPeriodicMongoSync(
       fullStudy
         ? `final full-study batch (${doneCount} upgraded, total fullstack=${Object.keys(fcp!.completed).length})`
-        : `final batch (${doneCount} uploaded this run)`
+        : `final batch (${doneCount} uploaded this run)`,
+      fullStudy
     );
   }
 
