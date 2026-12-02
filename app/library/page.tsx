@@ -1,14 +1,19 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { queryCatalogPage, type CatalogFilter } from "@/lib/cases";
-import { activeOrgId, getSession } from "@/lib/auth";
+import {
+  DEFAULT_ORG_ID,
+  listCaseImagingRefsAllOrgs,
+  queryCatalogPage,
+  type CatalogFilter,
+} from "@/lib/cases";
+import { getSession, type AppSession } from "@/lib/auth";
+import { kickstartAutoBackfill } from "@/lib/dicomCdn/jobs";
 import { Breadcrumbs, Button, PageContainer, Skeleton } from "@/components/ui";
 import { PageHeader } from "@/components/AppShell";
 import { Catalog } from "@/components/catalog/Catalog";
 import type { CatalogResponse } from "@/components/catalog/types";
 import CasesPrefetcher from "@/components/CasesPrefetcher";
 import { DashboardError } from "@/components/home/DashboardError";
-import type { AppSession } from "@/lib/auth";
 import { BODY_SYSTEMS, DIFFICULTIES, type BodySystem, type Difficulty } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -51,8 +56,9 @@ export default async function LibraryPage({
 }: {
   searchParams?: Record<string, string | string[] | undefined>;
 }) {
-  const orgId = await activeOrgId();
+  kickstartAutoBackfill(listCaseImagingRefsAllOrgs);
   const session = await getSession();
+  const orgId = session?.user.activeOrgId || DEFAULT_ORG_ID;
   const canManage = isAdminSession(session);
 
   let initial: CatalogResponse | null = null;
@@ -114,7 +120,9 @@ export default async function LibraryPage({
         </section>
       </PageContainer>
 
-      {prefetchCaseIds.length > 0 ? <CasesPrefetcher caseIds={prefetchCaseIds} /> : null}
+      {prefetchCaseIds.length > 0 ? (
+        <CasesPrefetcher caseIds={prefetchCaseIds} signedIn={Boolean(session)} />
+      ) : null}
     </>
   );
 }

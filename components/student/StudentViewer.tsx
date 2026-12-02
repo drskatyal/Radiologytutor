@@ -10,7 +10,6 @@
 // its own handle refs (lib/teachingLayer bindControls).
 
 import { useCallback, useEffect, useMemo, useRef, type MutableRefObject, type ReactNode } from "react";
-import { Skeleton, Spinner } from "@/components/ui";
 import { ViewerFrame, type FrameInitialView } from "@/components/viewer/ViewerFrame";
 import type { OpenSlice } from "@/lib/viewerLoad";
 import { seriesForSource, type CaseSeries, type ViewerSource } from "@/lib/viewerSource";
@@ -134,7 +133,7 @@ export function StudentViewer({
     (pane: number) => {
       const isPrimary = pane === 0;
       const p = isPrimary
-        ? { controls, overlay, marker, markerVisible, measurements, measurementsVisible, ready, replaying }
+        ? { controls, overlay, marker, markerVisible, measurements, measurementsVisible, replaying }
         : secondary
           ? {
               controls: secondary.controls,
@@ -143,7 +142,6 @@ export function StudentViewer({
               markerVisible: secondary.markerVisible,
               measurements: secondary.measurements,
               measurementsVisible: secondary.measurementsVisible,
-              ready: secondary.ready,
               replaying: false,
             }
           : null;
@@ -195,11 +193,10 @@ export function StudentViewer({
               }}
             />
           )}
-          {!p.ready && <ViewerSkeleton label="Warming images…" />}
         </div>
       );
     },
-    [controls, overlay, marker, markerVisible, measurements, measurementsVisible, ready, replaying, secondary, sketches, locateMode, onLocateClick]
+    [controls, overlay, marker, markerVisible, measurements, measurementsVisible, replaying, secondary, sketches, locateMode, onLocateClick]
   );
 
   const teaching = useMemo<TeachingLayer>(
@@ -237,22 +234,12 @@ export function StudentViewer({
   }, [compareUid, controls]);
 
   const frameSource = useMemo(() => ({ kind: "cloud" as const, series: rail }), [rail]);
+  void source;
+  void ready;
 
   return (
     <div className="dark-surface viewer-shell flex h-full w-full min-w-0 flex-col overflow-hidden bg-imaging text-primary">
       <ViewerFrame tone="reading" source={frameSource} teaching={teaching} initial={initial} />
-    </div>
-  );
-}
-
-function ViewerSkeleton({ label }: { label: string }) {
-  return (
-    <div className="absolute inset-0 flex items-center justify-center bg-imaging">
-      <Skeleton className="absolute inset-0 rounded-none bg-elevated/30" />
-      <div className="relative flex items-center gap-2 text-sm text-white">
-        <Spinner size="sm" label={label} />
-        {label}
-      </div>
     </div>
   );
 }

@@ -7,6 +7,7 @@ import {
   Library,
 } from "lucide-react";
 import {
+  DEFAULT_ORG_ID,
   getMarketplaceCourse,
   getMarketplaceCasesByIds,
   listEnrollmentsForUser,
@@ -15,7 +16,7 @@ import {
   listWishlistForUser,
   listCertificatesForUser,
 } from "@/lib/cases";
-import { activeOrgId, getSession } from "@/lib/auth";
+import { getSession } from "@/lib/auth";
 import {
   Badge,
   Breadcrumbs,
@@ -71,7 +72,7 @@ export default async function LearningPage() {
     timeZone: "UTC",
   });
 
-  const orgId = await activeOrgId();
+  const orgId = session.user.activeOrgId || DEFAULT_ORG_ID;
   const [enrollments, progressList, wishlist, certificates, examAttempts] = await Promise.all([
     listEnrollmentsForUser(session.user.id),
     listProgressForUser(session.user.id),
@@ -93,19 +94,21 @@ export default async function LearningPage() {
         )
       : null;
 
-  const examCases =
+  const activeEnrollments = enrollments.filter((e) => e.status === "active");
+  const [examCases, rawEnrolledCourses, rawWishlistCourses] = await Promise.all([
     examAttempts.length > 0
-      ? await getMarketplaceCasesByIds(
+      ? getMarketplaceCasesByIds(
           orgId,
           Array.from(new Set(examAttempts.map((a) => a.caseId)))
         )
-      : [];
+      : Promise.resolve([]),
+    Promise.all(activeEnrollments.map((e) => getMarketplaceCourse(orgId, e.courseId))),
+    Promise.all(wishlist.map((w) => getMarketplaceCourse(orgId, w.courseId))),
+  ]);
   const examCaseById = new Map(examCases.map((c) => [c.caseId, c]));
-
-  const activeEnrollments = enrollments.filter((e) => e.status === "active");
-  const enrolledCourses = (
-    await Promise.all(activeEnrollments.map((e) => getMarketplaceCourse(orgId, e.courseId)))
-  ).filter((c): c is Course => c != null && !isPlaceholderCourse(c));
+  const enrolledCourses = rawEnrolledCourses.filter(
+    (c): c is Course => c != null && !isPlaceholderCourse(c)
+  );
 
   const progressByCourse = new Map(progressList.map((p) => [p.courseId, p]));
   const continueItems = enrolledCourses
@@ -117,9 +120,9 @@ export default async function LearningPage() {
     .filter((item): item is { course: Course; progress: Progress } => Boolean(item))
     .sort((a, b) => b.progress.updatedAt.localeCompare(a.progress.updatedAt));
 
-  const wishlistCourses = (
-    await Promise.all(wishlist.map((w) => getMarketplaceCourse(orgId, w.courseId)))
-  ).filter((c): c is Course => c != null && !isPlaceholderCourse(c));
+  const wishlistCourses = rawWishlistCourses.filter(
+    (c): c is Course => c != null && !isPlaceholderCourse(c)
+  );
 
   return (
     <>

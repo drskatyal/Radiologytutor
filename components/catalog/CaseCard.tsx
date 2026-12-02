@@ -1,13 +1,15 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { motion, useReducedMotion } from "framer-motion";
 import { ArrowRight, Layers } from "lucide-react";
 import { Badge, VerifiedBadge } from "@/components/ui";
 import { cn } from "@/components/ui/cn";
 import { FilmPlane } from "@/components/brand/FilmPlane";
+import { warmCaseIntent } from "@/components/viewer/caseWarmIntent";
 import { difficultyBadgeVariant, difficultyLabel } from "@/lib/taxonomy";
+import { firstTeacherSlice, seriesHintFromCase } from "@/lib/viewerLoad";
 import type { Author, BodySystem, Case, CatalogCaseSummary, Difficulty } from "./types";
 
 function modalityLabel(modality: string): string {
@@ -145,11 +147,33 @@ function getClinicalHistory(data: CatalogCaseSummary | Case): string | undefined
 export function CaseCard({ data, author, index, layout = "row" }: CaseCardProps) {
   const findingCount = getFindingCount(data);
   const clinicalHistory = getClinicalHistory(data);
+  const findings = "findings" in data ? data.findings : undefined;
+  const studyRefs = "studyRefs" in data ? data.studyRefs : undefined;
+
+  const onWarmIntent = useCallback(() => {
+    const firstSeries = seriesHintFromCase(
+      { modality: data.modality, findings, studyRefs },
+      "/api/dicomweb"
+    )[0];
+    if (!firstSeries) {
+      warmCaseIntent(null);
+      return;
+    }
+    const open = findings ? firstTeacherSlice(findings, firstSeries.seriesInstanceUID) : null;
+    warmCaseIntent({
+      studyInstanceUID: firstSeries.studyInstanceUID,
+      seriesInstanceUID: firstSeries.seriesInstanceUID,
+      ...(open?.sopInstanceUID ? { sopInstanceUID: open.sopInstanceUID } : {}),
+      ...(open?.sliceIndex != null ? { sliceIndex: open.sliceIndex } : {}),
+    });
+  }, [data.modality, findings, studyRefs]);
 
   if (layout === "card") {
     return (
       <Link
         href={`/case/${encodeURIComponent(data.caseId)}`}
+        onPointerEnter={onWarmIntent}
+        onFocus={onWarmIntent}
         className="group flex h-full flex-col overflow-hidden rounded-2xl border border-subtle bg-surface shadow-sm transition-[border-color,box-shadow,transform] duration-200 ease-draw hover:-translate-y-0.5 hover:border-accent/50 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         <CaseThumbnail
@@ -210,6 +234,8 @@ export function CaseCard({ data, author, index, layout = "row" }: CaseCardProps)
   return (
     <Link
       href={`/case/${encodeURIComponent(data.caseId)}`}
+      onPointerEnter={onWarmIntent}
+      onFocus={onWarmIntent}
       className="group grid grid-cols-[7.5rem_1fr_auto] items-center gap-4 rounded-2xl border border-subtle bg-surface p-3 shadow-sm transition-[background-color,border-color,box-shadow] duration-150 ease-draw hover:border-accent/45 hover:bg-canvas/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:grid-cols-[10rem_1fr_auto] sm:gap-5 sm:p-3.5"
     >
       <CaseThumbnail

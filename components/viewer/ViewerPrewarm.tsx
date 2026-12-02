@@ -18,7 +18,8 @@
 // rather than through Cornerstone's own cache.
 
 import { useEffect } from "react";
-import { warmOpeningFrame, warmViewerModules } from "@/lib/viewerWarmup";
+import { warmOpeningFrame } from "@/lib/viewerWarmup";
+import { warmViewerChunk } from "@/components/viewer/caseWarmIntent";
 import type { CaseSeries } from "@/lib/viewerSource";
 import type { OpenSlice } from "@/lib/viewerLoad";
 
@@ -39,7 +40,7 @@ export function ViewerPrewarm({
   const sliceIndex = openSlice?.sliceIndex;
 
   useEffect(() => {
-    void warmViewerModules();
+    warmViewerChunk();
   }, []);
 
   useEffect(() => {

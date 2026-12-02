@@ -16,6 +16,7 @@ import {
 } from "@/components/ui";
 import { caseTeachHref, caseViewHref } from "@/lib/caseShare";
 import type { CaseStatus, Difficulty } from "@/lib/types";
+import { warmCaseIntent, type CaseWarmTarget } from "@/components/viewer/caseWarmIntent";
 import { ShareLinkControls } from "./ShareLinkControls";
 
 export interface LockerCase {
@@ -31,6 +32,7 @@ export interface LockerCase {
   difficulty?: Difficulty;
   findingCount?: number;
   clinicalHistory?: string;
+  warmTarget?: CaseWarmTarget | null;
 }
 
 const UPDATED_FORMAT = new Intl.DateTimeFormat("en-US", {
@@ -63,10 +65,12 @@ export function CaseLocker({
   cases,
   canManageShare,
   addCaseHref,
+  signedIn = false,
 }: {
   cases: LockerCase[];
   canManageShare: boolean;
   addCaseHref?: string;
+  signedIn?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [modalityFilter, setModalityFilter] = useState<string>("all");
@@ -281,7 +285,7 @@ export function CaseLocker({
         <ul className="grid list-none gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {visible.map((item) => (
             <li key={item.caseId}>
-              <CaseCard item={item} canManageShare={canManageShare} />
+              <CaseCard item={item} canManageShare={canManageShare} signedIn={signedIn} />
             </li>
           ))}
         </ul>
@@ -289,7 +293,7 @@ export function CaseLocker({
         <ul className="flex list-none flex-col gap-3">
           {visible.map((item) => (
             <li key={item.caseId}>
-              <CaseRow item={item} canManageShare={canManageShare} />
+              <CaseRow item={item} canManageShare={canManageShare} signedIn={signedIn} />
             </li>
           ))}
         </ul>
@@ -323,12 +327,20 @@ function Meta({ item }: { item: LockerCase }) {
   );
 }
 
-function Actions({ item, canManageShare }: { item: LockerCase; canManageShare: boolean }) {
+function Actions({
+  item,
+  canManageShare,
+  onWarm,
+}: {
+  item: LockerCase;
+  canManageShare: boolean;
+  onWarm: () => void;
+}) {
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {item.hasPack ? (
         <>
-          <Link href={caseTeachHref(item.caseId)}>
+          <Link href={caseTeachHref(item.caseId)} onPointerEnter={onWarm} onFocus={onWarm}>
             <Button
               size="sm"
               leadingIcon={<GraduationCap className="h-3.5 w-3.5" aria-hidden="true" />}
@@ -336,7 +348,11 @@ function Actions({ item, canManageShare }: { item: LockerCase; canManageShare: b
               Teach
             </Button>
           </Link>
-          <Link href={`/case/${encodeURIComponent(item.caseId)}?mode=exam`}>
+          <Link
+            href={`/case/${encodeURIComponent(item.caseId)}?mode=exam`}
+            onPointerEnter={onWarm}
+            onFocus={onWarm}
+          >
             <Button
               size="sm"
               variant="secondary"
@@ -347,7 +363,7 @@ function Actions({ item, canManageShare }: { item: LockerCase; canManageShare: b
           </Link>
         </>
       ) : null}
-      <Link href={caseViewHref(item.caseId)}>
+      <Link href={caseViewHref(item.caseId)} onPointerEnter={onWarm} onFocus={onWarm}>
         <Button
           size="sm"
           variant={item.hasPack ? "ghost" : "primary"}
@@ -363,9 +379,18 @@ function Actions({ item, canManageShare }: { item: LockerCase; canManageShare: b
   );
 }
 
-function CaseCard({ item, canManageShare }: { item: LockerCase; canManageShare: boolean }) {
+function CaseCard({
+  item,
+  canManageShare,
+  signedIn,
+}: {
+  item: LockerCase;
+  canManageShare: boolean;
+  signedIn: boolean;
+}) {
+  const onWarm = () => warmCaseIntent(signedIn ? item.warmTarget : null);
   return (
-    <Card className="flex h-full flex-col gap-3">
+    <Card className="flex h-full flex-col gap-3" onPointerEnter={onWarm}>
       <div className="min-w-0">
         <h2 className="truncate text-sm font-semibold text-primary">{item.title}</h2>
         <p className="mt-1 truncate font-mono text-xs text-muted">{item.caseId}</p>
@@ -377,15 +402,27 @@ function CaseCard({ item, canManageShare }: { item: LockerCase; canManageShare: 
       ) : null}
       <Meta item={item} />
       <div className="mt-auto pt-1">
-        <Actions item={item} canManageShare={canManageShare} />
+        <Actions item={item} canManageShare={canManageShare} onWarm={onWarm} />
       </div>
     </Card>
   );
 }
 
-function CaseRow({ item, canManageShare }: { item: LockerCase; canManageShare: boolean }) {
+function CaseRow({
+  item,
+  canManageShare,
+  signedIn,
+}: {
+  item: LockerCase;
+  canManageShare: boolean;
+  signedIn: boolean;
+}) {
+  const onWarm = () => warmCaseIntent(signedIn ? item.warmTarget : null);
   return (
-    <Card className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <Card
+      className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+      onPointerEnter={onWarm}
+    >
       <div className="min-w-0 flex-1">
         <h2 className="truncate text-sm font-semibold text-primary">{item.title}</h2>
         {item.clinicalHistory?.trim() ? (
@@ -395,7 +432,7 @@ function CaseRow({ item, canManageShare }: { item: LockerCase; canManageShare: b
           <Meta item={item} />
         </div>
       </div>
-      <Actions item={item} canManageShare={canManageShare} />
+      <Actions item={item} canManageShare={canManageShare} onWarm={onWarm} />
     </Card>
   );
 }

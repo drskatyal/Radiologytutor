@@ -282,7 +282,7 @@ export function RecordStage({
           </div>
         )}
 
-        {!ready && <StageStatus error={loadError} slow={slow} onRetry={retry} />}
+        {!ready && (loadError || slow) && <StageStatus error={loadError} slow={slow} onRetry={retry} />}
       </div>
     </RecordStageMarkerContext.Provider>
   );

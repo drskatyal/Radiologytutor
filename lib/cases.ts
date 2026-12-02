@@ -433,10 +433,10 @@ let mongoInitReady: Promise<void> | null = null;
 /** Ensure indexes exist and the DB is seeded if empty (idempotent, once). */
 function ensureMongoReady(): Promise<void> {
   if (!mongoInitReady) {
-    mongoInitReady = (async () => {
-      await ensureIndexes();
-      await seedMongoIfEmpty();
-    })().catch((err) => {
+    // Index creation is an optimization and should never stall the very first
+    // user request on a cold container.
+    void ensureIndexes();
+    mongoInitReady = seedMongoIfEmpty().catch((err) => {
       // Allow a later call to retry (e.g. transient connection failure).
       mongoInitReady = null;
       throw err;
@@ -448,10 +448,10 @@ function ensureMongoReady(): Promise<void> {
 /** Seed an empty Mongo `cases` collection from committed `/seed` data. */
 async function seedMongoIfEmpty(): Promise<void> {
   const db = await getDb();
-  // Seed each collection INDEPENDENTLY if it is empty — so a DB that predates a
-  // collection (e.g. courses/playlists added later) still gets its seed data,
-  // while never duplicating an already-populated collection.
-  for (const name of [
+  // Seed each collection INDEPENDENTLY in parallel if it is empty — so a DB
+  // that predates a collection still gets its seed data without paying 11
+  // sequential network round trips on cold start.
+  const names = [
     "cases",
     "patients",
     "studies",
@@ -463,20 +463,23 @@ async function seedMongoIfEmpty(): Promise<void> {
     "enrollments",
     "deidReports",
     "assessments",
-  ] as const) {
-    if (!shouldSeedCollection(name)) continue;
-    const count = await db.collection(name).estimatedDocumentCount();
-    if (count > 0) continue;
-    const records = await readSeedRecords<{ id: string }>(name);
-    if (records.length === 0) continue;
-    const docs = records.map(({ id, ...rest }) => ({ _id: id, ...rest }));
-    // Idempotent under races: ignore duplicate-key on _id if two invocations
-    // seed concurrently.
-    await db
-      .collection(name)
-      .insertMany(docs as never[], { ordered: false })
-      .catch(() => undefined);
-  }
+  ] as const;
+  await Promise.all(
+    names.map(async (name) => {
+      if (!shouldSeedCollection(name)) return;
+      const count = await db.collection(name).estimatedDocumentCount();
+      if (count > 0) return;
+      const records = await readSeedRecords<{ id: string }>(name);
+      if (records.length === 0) return;
+      const docs = records.map(({ id, ...rest }) => ({ _id: id, ...rest }));
+      // Idempotent under races: ignore duplicate-key on _id if two invocations
+      // seed concurrently.
+      await db
+        .collection(name)
+        .insertMany(docs as never[], { ordered: false })
+        .catch(() => undefined);
+    })
+  );
 }
 
 class MongoCollection<T extends { id: string }> implements Collection<T> {
@@ -3594,8 +3597,12 @@ export async function approve(orgId: string, caseId: string, findingId: string, 
   const inventory = anchor ? await readFindingInventory(anchor).catch(() => undefined) : undefined;
   return mutateCase(orgId, caseId, latest => approveVersion(latest, findingId, version, contentHash, user, inventory));
 }
-export async function approvedCurrent(orgId: string, caseId: string): Promise<Finding[]> {
-  const data = await getCaseForOrg(orgId, caseId);
+export async function approvedCurrent(
+  orgId: string,
+  caseId: string,
+  preloaded?: Case
+): Promise<Finding[]> {
+  const data = preloaded ?? (await getCaseForOrg(orgId, caseId));
   if (!data || data.status !== "published") return [];
   const inventories = new Map<string, ReturnType<typeof readFindingInventory>>();
   const checked = await Promise.all(data.findings.map(async f => {
@@ -3606,7 +3613,28 @@ export async function approvedCurrent(orgId: string, caseId: string): Promise<Fi
     const inventory = await inventories.get(key)!.catch(() => undefined);
     return { findingId: f.id, version: f.currentVersion, inventory };
   }));
+  if (checked.every(c => !c)) return [];
+
+  // Fast read-only pass: only acquire a write lock / replaceOne in Mongo when
+  // an approval actually stales or a new inventoryOrderHash must be recorded.
   const eligible: Finding[] = [];
+  let needsWrite = false;
+  for (const check of checked) {
+    if (!check) continue;
+    const f = data.findings.find(row => row.id === check.findingId && row.currentVersion === check.version);
+    if (!f) continue;
+    const approved = approvedFinding(data, f, check.inventory);
+    if (!approved) {
+      if (check.inventory) needsWrite = true;
+      continue;
+    }
+    eligible.push(approved);
+    const inventoryOrderHash = hashContent(check.inventory!.instances.map(i => i.sopUID));
+    const prior = data.findingRevalidations?.filter(r => r.findingId === f.id && r.version === f.currentVersion).at(-1);
+    if (prior?.inventoryOrderHash !== inventoryOrderHash) needsWrite = true;
+  }
+  if (!needsWrite) return eligible;
+
   await mutateCase(orgId, caseId, latest => {
     eligible.length = 0; // Mongo may retry this transition after a CAS conflict.
     for (const check of checked) {
@@ -3639,7 +3667,7 @@ export async function approvedCurrent(orgId: string, caseId: string): Promise<Fi
 }
 /** Tutor projection contains non-answer presentation context plus per-version approved findings only. */
 export async function groundedCase(data: Case): Promise<Case> {
-  const findings = await approvedCurrent(data.orgId, data.caseId);
+  const findings = await approvedCurrent(data.orgId, data.caseId, data);
   return {
     caseId: data.caseId,
     orgId: data.orgId,

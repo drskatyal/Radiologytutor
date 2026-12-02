@@ -69,6 +69,14 @@ const nextConfig = {
         "./node_modules/@cornerstonejs/codec-openjph/**/*",
         "./node_modules/@cornerstonejs/codec-libjpeg-turbo-8bit/**/*",
       ],
+      "/api/admin/warm-bundles": [
+        "./node_modules/@cornerstonejs/codec-openjph/**/*",
+        "./node_modules/@cornerstonejs/codec-libjpeg-turbo-8bit/**/*",
+      ],
+      "/library": [
+        "./node_modules/@cornerstonejs/codec-openjph/**/*",
+        "./node_modules/@cornerstonejs/codec-libjpeg-turbo-8bit/**/*",
+      ],
     },
   },
 };

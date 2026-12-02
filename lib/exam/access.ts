@@ -1,6 +1,6 @@
 import "server-only";
 import { headers } from "next/headers";
-import { getSession } from "../auth";
+import { getSession, type AppSession } from "../auth";
 import { findActiveExam } from "../cases";
 
 function inferCaseIdFromRequestHeaders(h: { get(name: string): string | null }): string | undefined {
@@ -17,9 +17,12 @@ function inferCaseIdFromRequestHeaders(h: { get(name: string): string | null }):
   }
 }
 
-export async function hasActiveExam(caseId?: string): Promise<boolean> {
+export async function hasActiveExam(
+  caseId?: string,
+  preloadedSession?: AppSession | null
+): Promise<boolean> {
   if (caseId !== undefined && !caseId.trim()) return false;
-  const session = await getSession();
+  const session = preloadedSession !== undefined ? preloadedSession : await getSession();
   if (!session) return false;
   let scopedCaseId = caseId?.trim();
   if (scopedCaseId === undefined) {

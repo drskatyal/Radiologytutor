@@ -33,15 +33,17 @@ export type ManifestAnswer =
   | { available: true; index: SeriesBundleIndex; delivery: BundleDelivery }
   | { available: false; reason: "disabled" | "not-converted" | "converting" };
 
-/** Index reads are one small object; memoise briefly (negatives too). */
-const indexMemo = createTtlMemo<SeriesBundleIndex | null>({ ttlMs: 20_000, maxEntries: 2_000 });
+/** Positive bundle indexes change only on re-upload; cache for 5 min. Misses stay short so fresh conversions appear quickly. */
+const hitMemo = createTtlMemo<SeriesBundleIndex>({ ttlMs: 5 * 60_000, maxEntries: 2_000 });
+const missMemo = createTtlMemo<true>({ ttlMs: 20_000, maxEntries: 2_000 });
 
 export async function seriesManifest(study: string, series: string, nowMs = Date.now()): Promise<ManifestAnswer> {
   const config = dicomCdnConfig();
   if (!config) return { available: false, reason: "disabled" };
 
   const key = `${study}|${series}`;
-  let index = indexMemo.get(key);
+  let index: SeriesBundleIndex | null | undefined = hitMemo.get(key);
+  if (!index && missMemo.get(key)) index = null;
   if (index === undefined) {
     let raw: unknown = null;
     try {
@@ -50,7 +52,8 @@ export async function seriesManifest(study: string, series: string, nowMs = Date
       console.warn("[dicom-cdn] index read failed", { series, error: e instanceof Error ? e.message : String(e) });
     }
     index = isUsableIndex(raw) && raw.studyInstanceUID === study && raw.seriesInstanceUID === series ? raw : null;
-    indexMemo.set(key, index);
+    if (index) hitMemo.set(key, index);
+    else missMemo.set(key, true);
   }
   if (!index) {
     const state = ensureSeriesBundle(study, series);
@@ -86,5 +89,6 @@ export async function seriesManifest(study: string, series: string, nowMs = Date
 
 /** Test hook. */
 export function resetManifestMemo(): void {
-  indexMemo.clear();
+  hitMemo.clear();
+  missMemo.clear();
 }

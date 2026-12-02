@@ -4,9 +4,9 @@ import { isExamMode, learnerCaseProjection } from "@/lib/exam/projection";
 import { hasActiveExam } from "@/lib/exam/access";
 import { startExam, ownedExam } from "@/lib/exam/service";
 import { redirect, notFound } from "next/navigation";
-import { activeOrgId, getSession } from "@/lib/auth";
+import { getSession } from "@/lib/auth";
 import { canAccessOrgResource } from "@/lib/authRoles";
-import { getMarketplaceAuthor, getMarketplaceCase, groundedCase, listCaseShares } from "@/lib/cases";
+import { DEFAULT_ORG_ID, getMarketplaceAuthor, getMarketplaceCase, groundedCase, listCaseShares } from "@/lib/cases";
 import { materializeLiveTeachingPack } from "@/lib/liveTeachingPack";
 import { firstTeacherSlice, seriesHintFromCase } from "@/lib/viewerLoad";
 import {
@@ -15,7 +15,6 @@ import {
   type ViewerSource,
 } from "@/lib/viewerSource";
 import StudentSession from "@/components/student/StudentSession";
-import { studentIntentFromQuery } from "@/lib/teacherCapture";
 import { RecordCaseOpen } from "@/components/learning/RecordCaseOpen";
 import { CaseViewer } from "@/components/library/CaseViewer";
 import { ViewerPrewarm } from "@/components/viewer/ViewerPrewarm";
@@ -40,12 +39,16 @@ export default async function CasePage({
   params: { caseId: string };
   searchParams?: { course?: string; mode?: string; attempt?: string };
 }) {
-  const orgId = await activeOrgId();
-  let caseData = await getMarketplaceCase(orgId, params.caseId);
+  const session = await getSession();
+  const orgId = session?.user.activeOrgId || DEFAULT_ORG_ID;
+  const openMode = caseOpenMode(searchParams?.mode);
+  const [fetchedCase, activeExam] = await Promise.all([
+    getMarketplaceCase(orgId, params.caseId),
+    session ? hasActiveExam(params.caseId, session) : Promise.resolve(false),
+  ]);
+  let caseData = fetchedCase;
   if (!caseData) notFound();
 
-  const openMode = caseOpenMode(searchParams?.mode);
-  const session = await getSession();
   const canAuthor = session
     ? canAccessOrgResource({
         platformRole: session.user.platformRole,
@@ -57,7 +60,7 @@ export default async function CasePage({
   // Drafts: same-org authors/admins only. Published marketplace cases are open for learning.
   if (caseData.status !== "published" && (!canAuthor || caseData.orgId !== orgId)) notFound();
 
-  if (isExamMode(searchParams?.mode) || await hasActiveExam(params.caseId)) {
+  if (isExamMode(searchParams?.mode) || activeExam) {
     if (!session) redirect(`/sign-in?next=${encodeURIComponent(`/case/${params.caseId}?mode=exam`)}`);
     let attempt;
     try {
@@ -140,7 +143,11 @@ export default async function CasePage({
     storedCase.findingApprovals?.length ||
     storedCase.findings.some((f) => f.currentVersion != null || f.approvedVersion != null)
   );
-  caseData = await groundedCase(storedCase);
+  const [grounded, preloadedAuthor] = await Promise.all([
+    groundedCase(storedCase),
+    rawAuthorId ? getMarketplaceAuthor(orgId, rawAuthorId) : Promise.resolve(null),
+  ]);
+  caseData = grounded;
   if (
     caseData.findings.length === 0 &&
     storedCase.status === "published" &&
@@ -176,7 +183,12 @@ export default async function CasePage({
     },
     WADO_RS_ROOT
   );
-  const author = resolvedAuthorId ? await getMarketplaceAuthor(orgId, resolvedAuthorId) : null;
+  const author =
+    resolvedAuthorId && resolvedAuthorId === rawAuthorId
+      ? preloadedAuthor
+      : resolvedAuthorId
+        ? await getMarketplaceAuthor(orgId, resolvedAuthorId)
+        : null;
 
   const source: ViewerSource = series[0] ? caseSeriesToSource(series[0]) : BUNDLED_CASE;
   const imagingResolved = series.length > 0;

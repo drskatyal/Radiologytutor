@@ -3,16 +3,63 @@ import { dicomWebRoot, imagingAuthHeader, orthancConfigured } from "./orthanc";
 import { hashContent } from "./findingContent";
 import type { FindingAnchorSnapshot, SeriesInventory } from "./types";
 const first = (row: Record<string, { Value?: unknown[] }>, tag: string) => row[tag]?.Value?.[0];
+function inventoryTtlMs(): number {
+  const raw = process.env.FINDING_INVENTORY_TTL_MS;
+  if (raw !== undefined && raw.trim() !== "") {
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+  return process.env.NODE_ENV === "production" ? 30_000 : 0;
+}
+const MAX_INVENTORY_CACHE = 500;
+const inventoryCache = new Map<string, { value: SeriesInventory; at: number }>();
+const inFlightInventory = new Map<string, Promise<SeriesInventory>>();
+export function resetFindingInventoryCache(): void {
+  inventoryCache.clear();
+  inFlightInventory.clear();
+}
 export async function readFindingMetadata(anchor: FindingAnchorSnapshot): Promise<unknown> {
   if (!orthancConfigured()) throw new Error("Image inventory unavailable");
   const response = await fetch(`${dicomWebRoot()}/studies/${encodeURIComponent(anchor.studyUID)}/series/${encodeURIComponent(anchor.seriesUID)}/metadata`, {
-    headers: { Authorization: await imagingAuthHeader(), Accept: "application/dicom+json" }, cache: "no-store", signal: AbortSignal.timeout(10000),
+    headers: { Authorization: await imagingAuthHeader(), Accept: "application/dicom+json", "Accept-Encoding": "gzip" }, cache: "no-store", signal: AbortSignal.timeout(10000),
   });
   if (!response.ok) throw new Error("Image inventory unavailable");
   return response.json();
 }
 export async function readFindingInventory(anchor: FindingAnchorSnapshot): Promise<SeriesInventory> {
-  return inventoryFromMetadata(anchor, await readFindingMetadata(anchor));
+  if (!orthancConfigured()) throw new Error("Image inventory unavailable");
+  const key = `${dicomWebRoot()}\u0000${anchor.studyUID}\u0000${anchor.seriesUID}`;
+  const ttl = inventoryTtlMs();
+  if (ttl > 0) {
+    const cached = inventoryCache.get(key);
+    if (cached) {
+      if (Date.now() - cached.at < ttl) return cached.value;
+      inventoryCache.delete(key);
+    }
+  }
+  const existing = inFlightInventory.get(key);
+  if (existing) return existing;
+  const work = readFindingMetadata(anchor).then((raw) => {
+    const inv = inventoryFromMetadata(anchor, raw);
+    const activeTtl = inventoryTtlMs();
+    if (activeTtl > 0) {
+      const now = Date.now();
+      inventoryCache.set(key, { value: inv, at: now });
+      if (inventoryCache.size > MAX_INVENTORY_CACHE) {
+        for (const [k, entry] of inventoryCache) {
+          if (now - entry.at >= activeTtl || inventoryCache.size > MAX_INVENTORY_CACHE) {
+            inventoryCache.delete(k);
+          }
+          if (inventoryCache.size <= MAX_INVENTORY_CACHE) break;
+        }
+      }
+    }
+    return inv;
+  }).finally(() => {
+    inFlightInventory.delete(key);
+  });
+  inFlightInventory.set(key, work);
+  return work;
 }
 export function inventoryFromMetadata(anchor: FindingAnchorSnapshot, raw: unknown): SeriesInventory {
   assertNoPhi(raw);
