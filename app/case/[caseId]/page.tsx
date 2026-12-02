@@ -3,9 +3,9 @@ import { isExamMode, learnerCaseProjection } from "@/lib/exam/projection";
 import { hasActiveExam } from "@/lib/exam/access";
 import { startExam, ownedExam } from "@/lib/exam/service";
 import { redirect, notFound } from "next/navigation";
-import { activeOrgId, getSession } from "@/lib/auth";
+import { getSession } from "@/lib/auth";
 import { canAccessOrgResource } from "@/lib/authRoles";
-import { getAuthor, getCaseForOrg, groundedCase, listCaseShares } from "@/lib/cases";
+import { DEFAULT_ORG_ID, getAuthor, getCaseForOrg, groundedCase, listCaseShares } from "@/lib/cases";
 import { firstTeacherSlice, seriesHintFromCase } from "@/lib/viewerLoad";
 import {
   BUNDLED_CASE,
@@ -13,7 +13,6 @@ import {
   type ViewerSource,
 } from "@/lib/viewerSource";
 import StudentSession from "@/components/student/StudentSession";
-import { studentIntentFromQuery } from "@/lib/teacherCapture";
 import { RecordCaseOpen } from "@/components/learning/RecordCaseOpen";
 import { CaseViewer } from "@/components/library/CaseViewer";
 import { ViewerPrewarm } from "@/components/viewer/ViewerPrewarm";
@@ -38,12 +37,16 @@ export default async function CasePage({
   params: { caseId: string };
   searchParams?: { course?: string; mode?: string; attempt?: string };
 }) {
-  const orgId = await activeOrgId();
-  let caseData = await getCaseForOrg(orgId, params.caseId);
+  const session = await getSession();
+  const orgId = session?.user.activeOrgId || DEFAULT_ORG_ID;
+  const openMode = caseOpenMode(searchParams?.mode);
+  const [fetchedCase, activeExam] = await Promise.all([
+    getCaseForOrg(orgId, params.caseId),
+    session ? hasActiveExam(params.caseId, session) : Promise.resolve(false),
+  ]);
+  let caseData = fetchedCase;
   if (!caseData) notFound();
 
-  const openMode = caseOpenMode(searchParams?.mode);
-  const session = await getSession();
   const canAuthor = session
     ? canAccessOrgResource({
         platformRole: session.user.platformRole,
@@ -55,7 +58,7 @@ export default async function CasePage({
   // Drafts: authors/admins only. Published cases are open for learning.
   if (caseData.status !== "published" && !canAuthor) notFound();
 
-  if (isExamMode(searchParams?.mode) || await hasActiveExam(params.caseId)) {
+  if (isExamMode(searchParams?.mode) || activeExam) {
     if (!session) redirect(`/sign-in?next=${encodeURIComponent(`/case/${params.caseId}?mode=exam`)}`);
     const attempt = searchParams?.attempt ? await ownedExam(orgId, session.user.id, searchParams.attempt) : await startExam(orgId, session.user.id, params.caseId);
     if (attempt.caseId !== params.caseId) notFound();
@@ -111,7 +114,12 @@ export default async function CasePage({
     );
   }
 
-  caseData = await groundedCase(caseData);
+  const authorId = caseData.authorId;
+  const [grounded, author] = await Promise.all([
+    groundedCase(caseData),
+    authorId ? getAuthor(orgId, authorId) : Promise.resolve(null),
+  ]);
+  caseData = grounded;
 
   // Series UIDs already on the case. Descriptions and counts arrive in the
   // client from /api/cases/:id/series so HTML does not wait on every series.
@@ -123,7 +131,6 @@ export default async function CasePage({
     },
     WADO_RS_ROOT
   );
-  const author = caseData.authorId ? await getAuthor(orgId, caseData.authorId) : null;
 
   const source: ViewerSource = series[0] ? caseSeriesToSource(series[0]) : BUNDLED_CASE;
   const imagingResolved = series.length > 0;

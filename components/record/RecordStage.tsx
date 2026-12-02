@@ -16,8 +16,7 @@
 // imaging surface so replay can retrace the teacher's laser pointer.
 
 import { useMemo, useRef, type MutableRefObject, type ReactNode } from "react";
-import { Badge, Skeleton, Spinner } from "@/components/ui";
-import { cn } from "@/components/ui/cn";
+import { Badge } from "@/components/ui";
 import type { OpenSlice } from "@/lib/viewerLoad";
 import { seriesForSource, type CaseSeries, type ViewerSource } from "@/lib/viewerSource";
 import type { CornerstoneControls } from "@/components/CornerstoneViewer";
@@ -194,8 +193,6 @@ export function RecordStage({
           </div>
         </div>
       )}
-
-      {!ready && <StageSkeleton label="Warming images…" />}
     </div>
   );
 
@@ -260,16 +257,4 @@ function formatMs(ms: number): string {
   const m = Math.floor(total / 60);
   const s = total % 60;
   return `${m}:${s.toString().padStart(2, "0")}`;
-}
-
-function StageSkeleton({ label }: { label: string }) {
-  return (
-    <div className={cn("absolute inset-0 flex items-center justify-center bg-imaging")}>
-      <Skeleton className="absolute inset-0 rounded-none bg-elevated/30" />
-      <div className="relative flex items-center gap-2 text-sm text-white">
-        <Spinner size="sm" label={label} />
-        {label}
-      </div>
-    </div>
-  );
 }

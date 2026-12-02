@@ -24,6 +24,10 @@ import { openBundleStore } from "./store";
 import { isDicomUid } from "./format";
 
 const SETTLE_MS = Number(process.env.DICOM_CDN_UPLOAD_SETTLE_MS ?? 45_000);
+/** Let the current reader's opening slices load before transcoding saturates the container. */
+const FIRST_VIEW_DELAY_MS = Number(
+  process.env.DICOM_CDN_FIRST_VIEW_DELAY_MS ?? (process.env.NODE_ENV === "production" ? 8_000 : 0)
+);
 /** Don't retry a failed series on every page view. */
 const FAILURE_BACKOFF_MS = 10 * 60_000;
 /** Builds at once in one process: each holds ~32 decoded frames. */
@@ -104,10 +108,19 @@ export function ensureSeriesBundle(study: string, series: string): "queued" | "r
   const config = dicomCdnConfig();
   if (!config?.autoBuild || !isDicomUid(study) || !isDicomUid(series)) return "skipped";
   const key = keyOf(study, series);
-  if (timers.has(key)) return "queued"; // an upload is still settling
+  if (timers.has(key)) return "queued"; // an upload or first-view delay is settling
   if (running.has(key)) return "running";
   const failed = failedAt.get(key);
   if (failed && Date.now() - failed < FAILURE_BACKOFF_MS) return "skipped";
+  if (FIRST_VIEW_DELAY_MS > 0) {
+    const timer = setTimeout(() => {
+      timers.delete(key);
+      enqueue(study, series);
+    }, FIRST_VIEW_DELAY_MS);
+    (timer as { unref?: () => void }).unref?.();
+    timers.set(key, timer);
+    return "queued";
+  }
   enqueue(study, series);
   return "queued";
 }

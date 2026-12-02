@@ -1,19 +1,18 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import {
+  DEFAULT_ORG_ID,
   getCourse,
   listAuthors,
-  listCatalogCases,
-  getCatalogFacets,
   listCourses,
   listPlaylists,
   listEnrollmentsForUser,
   listProgressForUser,
   listCasesForOrg,
   listActiveSharesForOrg,
+  type CatalogFacets,
 } from "@/lib/cases";
-import { activeOrgId, demoAuthEnabled, getSession } from "@/lib/auth";
-import { canAccessOrgResource } from "@/lib/authRoles";
+import { demoAuthEnabled, getSession } from "@/lib/auth";
 import { Breadcrumbs, Button, PageContainer, SectionHeading, Skeleton } from "@/components/ui";
 import { PageHeader } from "@/components/AppShell";
 import { Catalog } from "@/components/catalog/Catalog";
@@ -22,10 +21,11 @@ import type { CatalogResponse } from "@/components/catalog/types";
 import type { MyLearningCourse } from "@/components/catalog/MyLearning";
 import CasesPrefetcher from "@/components/CasesPrefetcher";
 import { DashboardError } from "@/components/home/DashboardError";
-import { isPlaceholderCourse, toLearnerCatalog } from "@/lib/catalogPlaceholders";
+import { isPlaceholderCatalogCase, isPlaceholderCourse, toLearnerCatalog } from "@/lib/catalogPlaceholders";
 import { caseHasTeachingPack, sharePath, studyUidsForCase } from "@/lib/caseShare";
 import { CaseLocker, type LockerCase } from "@/components/library/CaseLocker";
 import type { AppSession } from "@/lib/auth";
+import type { BodySystem, Case, Difficulty } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -40,22 +40,60 @@ function sessionCanTeach(session: AppSession | null): boolean {
   return role === "author" || role === "admin" || role === "owner";
 }
 
+function facetsFromCases(all: readonly Case[]): CatalogFacets {
+  const systems = new Set<BodySystem>();
+  const difficulties = new Set<Difficulty>();
+  const modalities = new Set<string>();
+  const specialties = new Set<string>();
+  for (const c of all) {
+    if (isPlaceholderCatalogCase(c)) continue;
+    if (c.system) systems.add(c.system);
+    if (c.difficulty) difficulties.add(c.difficulty);
+    if (c.modality) modalities.add(c.modality);
+    if (c.specialty) specialties.add(c.specialty);
+  }
+  return {
+    systems: [...systems],
+    difficulties: [...difficulties],
+    modalities: [...modalities].sort(),
+    specialties: [...specialties].sort(),
+  };
+}
+
 /**
  * Case locker. Courses stay on this page for the teach catalog, under the
  * studies you can open and share without starting the tutor.
  */
 export default async function LibraryPage() {
-  const orgId = await activeOrgId();
   const session = await getSession();
+  const orgId = session?.user.activeOrgId || DEFAULT_ORG_ID;
   const canManage = sessionCanTeach(session);
 
   let rows: LockerCase[] = [];
   let lockerError: string | null = null;
-  try {
-    const cases = await listCasesForOrg(orgId, canManage ? {} : { status: "published" });
-    const shares = canManage ? await listActiveSharesForOrg(orgId) : [];
-    const shareByCase = new Map(shares.map((share) => [share.caseId, share]));
-    rows = cases.map((item) => {
+  let initial: CatalogResponse | null = null;
+  let catalogError: string | null = null;
+  let enrolledCourses: MyLearningCourse[] = [];
+
+  // Run every independent read in one parallel batch and scan `cases` once.
+  const [casesRes, sharesRes, authorsRes, coursesRes, playlistsRes, enrollmentsRes, progressRes] =
+    await Promise.allSettled([
+      listCasesForOrg(orgId, canManage ? {} : { status: "published" }),
+      canManage ? listActiveSharesForOrg(orgId) : Promise.resolve([]),
+      listAuthors(orgId),
+      listCourses(orgId, { status: "published" }),
+      listPlaylists(orgId),
+      session ? listEnrollmentsForUser(session.user.id) : Promise.resolve([]),
+      session ? listProgressForUser(session.user.id) : Promise.resolve([]),
+    ]);
+
+  if (casesRes.status === "rejected" || sharesRes.status === "rejected") {
+    const err = casesRes.status === "rejected" ? casesRes.reason : (sharesRes as PromiseRejectedResult).reason;
+    lockerError = err instanceof Error ? err.message : "Something went wrong.";
+  } else {
+    const allCases = casesRes.value;
+    const shareByCase = new Map(sharesRes.value.map((share) => [share.caseId, share]));
+    rows = allCases.map((item) => {
       const live = shareByCase.get(item.caseId);
       return {
         caseId: item.caseId,
@@ -68,31 +106,43 @@ export default async function LibraryPage() {
         sharePath: live ? sharePath(live.id) : null,
       };
     });
-  } catch (err) {
-    lockerError = err instanceof Error ? err.message : "Something went wrong.";
   }
 
-  let initial: CatalogResponse | null = null;
-  let catalogError: string | null = null;
-  let enrolledCourses: MyLearningCourse[] = [];
   try {
-    const [cases, facets, authors, courses, playlists] = await Promise.all([
-      listCatalogCases(orgId, { status: "published" }),
-      getCatalogFacets(orgId),
-      listAuthors(orgId),
-      listCourses(orgId, { status: "published" }),
-      listPlaylists(orgId),
-    ]);
-    initial = toLearnerCatalog({ cases, facets, authors, courses, playlists });
+    if (casesRes.status === "rejected") throw casesRes.reason;
+    if (authorsRes.status === "rejected") throw authorsRes.reason;
+    if (coursesRes.status === "rejected") throw coursesRes.reason;
+    if (playlistsRes.status === "rejected") throw playlistsRes.reason;
+    if (enrollmentsRes.status === "rejected") throw enrollmentsRes.reason;
+    if (progressRes.status === "rejected") throw progressRes.reason;
+
+    const allCases = casesRes.value;
+    const catalogCases = allCases
+      .filter((c) => c.status === "published" && !isPlaceholderCatalogCase(c))
+      .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+    const facets = facetsFromCases(allCases);
+    const courses = coursesRes.value;
+    initial = toLearnerCatalog({
+      cases: catalogCases,
+      facets,
+      authors: authorsRes.value,
+      courses,
+      playlists: playlistsRes.value,
+    });
 
     if (session) {
-      const [enrollments, progressList] = await Promise.all([
-        listEnrollmentsForUser(session.user.id),
-        listProgressForUser(session.user.id),
-      ]);
-      const active = enrollments.filter((entry) => entry.status === "active" && entry.orgId === orgId);
-      const progressByCourse = new Map(progressList.map((entry) => [entry.courseId, entry]));
-      const resolved = await Promise.all(active.map((entry) => getCourse(orgId, entry.courseId)));
+      const active = enrollmentsRes.value.filter(
+        (entry) => entry.status === "active" && entry.orgId === orgId
+      );
+      const progressByCourse = new Map(progressRes.value.map((entry) => [entry.courseId, entry]));
+      const courseById = new Map(courses.map((course) => [course.id, course]));
+      const resolved = await Promise.all(
+        active.map((entry) =>
+          courseById.has(entry.courseId)
+            ? Promise.resolve(courseById.get(entry.courseId)!)
+            : getCourse(orgId, entry.courseId)
+        )
+      );
       enrolledCourses = resolved
         .filter((course): course is NonNullable<typeof course> => course != null && !isPlaceholderCourse(course))
         .map((course) => ({

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import {
   Broadcast,
@@ -212,6 +212,9 @@ export function AppShell({
   const [meLoading, setMeLoading] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
   const [reduceMotion, setReduceMotion] = useState(false);
+  const lastFetchedPathRef = useRef<string | null>(null);
+  const meRef = useRef<MeUser | null>(null);
+  meRef.current = me;
 
   useEffect(() => {
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -222,6 +225,24 @@ export function AppShell({
   }, []);
 
   useEffect(() => {
+    const prev = lastFetchedPathRef.current;
+    const isInitial = prev === null;
+    const leftAuth =
+      (prev === "/sign-in" || prev === "/sign-up") &&
+      pathname !== "/sign-in" &&
+      pathname !== "/sign-up";
+    const enteredProtectedWhileSignedOut =
+      !meRef.current &&
+      (pathname.startsWith("/dashboard") ||
+        pathname.startsWith("/studio") ||
+        pathname.startsWith("/admin"));
+    if (!isInitial && !leftAuth && !enteredProtectedWhileSignedOut) {
+      if (pathname === "/sign-in" || pathname === "/sign-up") {
+        lastFetchedPathRef.current = pathname;
+      }
+      return;
+    }
+
     let alive = true;
     fetch("/api/me")
       .then(async (r) => {
@@ -230,11 +251,14 @@ export function AppShell({
       })
       .then((data) => {
         if (!alive) return;
+        lastFetchedPathRef.current = pathname;
         const user = data?.user;
         setMe(user?.email ? user : null);
       })
       .catch(() => {
-        if (alive) setMe(null);
+        if (!alive) return;
+        lastFetchedPathRef.current = pathname;
+        setMe(null);
       })
       .finally(() => {
         if (alive) setMeLoading(false);
