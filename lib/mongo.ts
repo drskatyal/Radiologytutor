@@ -7,7 +7,9 @@
 // It is deliberately self-contained: nothing here is imported unless a DB is
 // actually configured (`MONGODB_URI` set). Connecting is LAZY — we never touch
 // the network at import/build time, so `npm run build` and `npm test` work with
-// no database (the JSON-on-volume store remains the default/fallback).
+// no database (the JSON-on-volume store remains the dev/test fallback).
+// Cloud Run (K_SERVICE) is not allowed to use that fallback — see
+// assertCloudRunMongo in lib/durableStore.ts.
 //
 // Singleton connection: serverless platforms (and Next.js hot-reload in dev)
 // re-evaluate modules frequently. To avoid a connection storm we cache the
@@ -37,6 +39,8 @@ function dbName(): string {
 // ---------------------------------------------------------------------------
 
 interface MongoCache {
+  /** Unconnected or connected singleton client shared with Better Auth. */
+  raw: MongoClient | null;
   client: MongoClient | null;
   /** In-flight (or resolved) connection promise; reused to avoid storms. */
   promise: Promise<MongoClient> | null;
@@ -47,7 +51,7 @@ const globalForMongo = globalThis as unknown as { __flowradMongo?: MongoCache };
 
 const cache: MongoCache =
   globalForMongo.__flowradMongo ??
-  (globalForMongo.__flowradMongo = { client: null, promise: null });
+  (globalForMongo.__flowradMongo = { raw: null, client: null, promise: null });
 
 const CLIENT_OPTIONS: MongoClientOptions = {
   // Keep the pool modest; serverless functions are short-lived and many.
@@ -57,6 +61,21 @@ const CLIENT_OPTIONS: MongoClientOptions = {
 };
 
 /**
+ * Return the process-wide MongoClient without connecting eagerly (safe at
+ * `next build`). Shared by Better Auth (`lib/auth.ts`) and `lib/cases.ts` so
+ * both reuse a single connection pool instead of doubling TLS handshakes.
+ */
+export function getSharedMongoClient(): MongoClient {
+  if (cache.raw) return cache.raw;
+  const uri = process.env.MONGODB_URI?.trim();
+  if (!uri) {
+    throw new Error("MongoDB is not configured (MONGODB_URI is unset).");
+  }
+  cache.raw = new MongoClient(uri, CLIENT_OPTIONS);
+  return cache.raw;
+}
+
+/**
  * Connect (once) and return the shared MongoClient. Subsequent calls reuse the
  * same in-flight/resolved promise. On failure we clear the cached promise so a
  * later call can retry, and we surface a clean error that never leaks the URI.
@@ -64,12 +83,7 @@ const CLIENT_OPTIONS: MongoClientOptions = {
 async function getClient(): Promise<MongoClient> {
   if (cache.client) return cache.client;
   if (!cache.promise) {
-    const uri = process.env.MONGODB_URI;
-    if (!uri) {
-      // Should never happen (callers gate on mongoConfigured()), but be safe.
-      throw new Error("MongoDB is not configured (MONGODB_URI is unset).");
-    }
-    const client = new MongoClient(uri, CLIENT_OPTIONS);
+    const client = getSharedMongoClient();
     cache.promise = client
       .connect()
       .then((connected) => {
@@ -79,6 +93,7 @@ async function getClient(): Promise<MongoClient> {
       .catch((err) => {
         // Allow a retry on the next call, and never echo the connection string.
         cache.promise = null;
+        cache.raw = null;
         throw new Error(
           `Failed to connect to MongoDB: ${
             err instanceof Error ? err.message : "unknown error"
@@ -112,6 +127,8 @@ export function ensureIndexes(): Promise<void> {
       try {
         const db = await getDb();
         await Promise.all([
+          db.collection("examSessions").createIndex({ orgId: 1, userId: 1, caseId: 1, status: 1 }),
+          db.collection("examKeys").createIndex({ orgId: 1, caseId: 1 }),
           // Cases: list-by-org, and list-by-org filtered by publication status.
           db.collection("cases").createIndex({ orgId: 1 }),
           db.collection("cases").createIndex({ orgId: 1, status: 1 }),
@@ -144,6 +161,7 @@ export function ensureIndexes(): Promise<void> {
           db.collection("progress").createIndex({ userId: 1, courseId: 1 }, { unique: true }),
           db.collection("wishlist").createIndex({ userId: 1 }),
           db.collection("wishlist").createIndex({ userId: 1, courseId: 1 }, { unique: true }),
+          db.collection("userPrefs").createIndex({ orgId: 1, userId: 1 }, { unique: true }),
           db.collection("reviews").createIndex({ orgId: 1, courseId: 1 }),
           db.collection("playlists").createIndex({ orgId: 1, updatedAt: -1 }),
           db.collection("reviews").createIndex({ userId: 1, courseId: 1 }, { unique: true }),
@@ -156,6 +174,7 @@ export function ensureIndexes(): Promise<void> {
           db.collection("attempts").createIndex({ userId: 1, courseId: 1 }),
           db.collection("deidReports").createIndex({ orgId: 1 }),
           db.collection("deidReports").createIndex({ studyInstanceUID: 1 }),
+          db.collection("caseShares").createIndex({ orgId: 1, caseId: 1 }),
         ]);
       } catch {
         // Indexes are an optimization; never block reads/writes if they fail.

@@ -6,14 +6,14 @@ import {
   Library,
 } from "lucide-react";
 import {
-  getCourse,
-  getCasesByIds,
+  DEFAULT_ORG_ID,
+  listCourses,
   listEnrollmentsForUser,
   listProgressForUser,
   listWishlistForUser,
   listCertificatesForUser,
 } from "@/lib/cases";
-import { activeOrgId, getSession } from "@/lib/auth";
+import { getSession } from "@/lib/auth";
 import {
   Badge,
   Breadcrumbs,
@@ -26,11 +26,12 @@ import { PageHeader } from "@/components/AppShell";
 import { ContinueLearning } from "@/components/learning/ContinueLearning";
 import { CourseProgressBar } from "@/components/catalog/CourseProgressBar";
 import type { Course, Progress } from "@/lib/types";
+import { isPlaceholderCourse } from "@/lib/catalogPlaceholders";
 
 export const dynamic = "force-dynamic";
 
 export const metadata = {
-  title: "My learning · FlowRad Learn",
+  title: "My learning · RadLearn",
 };
 
 export default async function LearningPage() {
@@ -61,20 +62,22 @@ export default async function LearningPage() {
     );
   }
 
-  const orgId = await activeOrgId();
-  const [enrollments, progressList, wishlist, certificates] = await Promise.all([
+  const orgId = session.user.activeOrgId || DEFAULT_ORG_ID;
+  const [orgCourses, enrollments, progressList, wishlist, certificates] = await Promise.all([
+    listCourses(orgId),
     listEnrollmentsForUser(session.user.id),
     listProgressForUser(session.user.id),
     listWishlistForUser(session.user.id),
     listCertificatesForUser(session.user.id),
   ]);
 
+  const courseById = new Map(orgCourses.map((c) => [c.id, c]));
   const activeEnrollments = enrollments.filter(
     (e) => e.status === "active" && e.orgId === orgId
   );
-  const enrolledCourses = (
-    await Promise.all(activeEnrollments.map((e) => getCourse(orgId, e.courseId)))
-  ).filter((c): c is Course => Boolean(c));
+  const enrolledCourses = activeEnrollments
+    .map((e) => courseById.get(e.courseId))
+    .filter((c): c is Course => c != null && !isPlaceholderCourse(c));
 
   const progressByCourse = new Map(progressList.map((p) => [p.courseId, p]));
   const continueItems = enrolledCourses
@@ -86,9 +89,9 @@ export default async function LearningPage() {
     .filter((item): item is { course: Course; progress: Progress } => Boolean(item))
     .sort((a, b) => b.progress.updatedAt.localeCompare(a.progress.updatedAt));
 
-  const wishlistCourses = (
-    await Promise.all(wishlist.map((w) => getCourse(orgId, w.courseId)))
-  ).filter((c): c is Course => Boolean(c));
+  const wishlistCourses = wishlist
+    .map((w) => courseById.get(w.courseId))
+    .filter((c): c is Course => c != null && !isPlaceholderCourse(c));
 
   return (
     <>
