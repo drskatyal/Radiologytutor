@@ -1,11 +1,14 @@
 "use client";
 
 import Link from "next/link";
+import { useCallback } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { ArrowRight, Layers } from "lucide-react";
 import { VerifiedBadge } from "@/components/ui";
 import { FilmPlane } from "@/components/brand/FilmPlane";
+import { warmCaseIntent } from "@/components/viewer/caseWarmIntent";
 import { difficultyLabel } from "@/lib/taxonomy";
+import { firstTeacherSlice, seriesHintFromCase } from "@/lib/viewerLoad";
 import type { Author, Case } from "./types";
 
 export interface CaseCardProps {
@@ -27,9 +30,29 @@ export function CaseCard({ data, author, index }: CaseCardProps) {
     .filter(Boolean)
     .join(" · ");
 
+  const onWarmIntent = useCallback(() => {
+    const firstSeries = seriesHintFromCase(
+      { modality: data.modality, findings: data.findings, studyRefs: data.studyRefs },
+      "/api/dicomweb"
+    )[0];
+    if (!firstSeries) {
+      warmCaseIntent(null);
+      return;
+    }
+    const open = firstTeacherSlice(data.findings, firstSeries.seriesInstanceUID);
+    warmCaseIntent({
+      studyInstanceUID: firstSeries.studyInstanceUID,
+      seriesInstanceUID: firstSeries.seriesInstanceUID,
+      ...(open?.sopInstanceUID ? { sopInstanceUID: open.sopInstanceUID } : {}),
+      ...(open?.sliceIndex != null ? { sliceIndex: open.sliceIndex } : {}),
+    });
+  }, [data.modality, data.findings, data.studyRefs]);
+
   return (
     <Link
       href={`/case/${data.caseId}`}
+      onPointerEnter={onWarmIntent}
+      onFocus={onWarmIntent}
       className="group grid grid-cols-[5.5rem_1fr_auto] items-center gap-4 border-b border-subtle py-4 transition-colors first:border-t hover:bg-surface/40 sm:grid-cols-[7rem_1fr_auto] sm:gap-5"
     >
       <FilmPlane

@@ -530,8 +530,9 @@ export function ViewerFrame({
     } catch {
       setSignupDismissed(false);
     }
+    if (cloud) return;
     // Warm the parser, the header workers and the file manager while the
-    // user is still choosing: the first drop then pays none of that.
+    // user is still choosing a local study: the first drop then pays none of that.
     const idle =
       (window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number })
         .requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 1));
@@ -558,7 +559,7 @@ export function ViewerFrame({
       unmounted = true;
       releaseEngine?.();
     };
-  }, [reading, expectedStageSize]);
+  }, [cloud, reading, expectedStageSize]);
 
   // Numbers only, for the perf gate and support: how much decoded imaging the
   // tab holds against its cap. Never an identifier or a pixel.

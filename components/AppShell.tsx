@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import {
   Broadcast,
@@ -19,6 +19,7 @@ import { DemoEntryButton, DemoRoleEntry, SignOutButton } from "./auth/AuthButton
 import { BrandMark, Wordmark as BrandWordmark } from "@/components/brand/BrandMark";
 import { CookieNotice } from "@/components/marketing/CookieNotice";
 import { SiteFooter } from "@/components/marketing/SiteFooter";
+import { NavigationProgress } from "@/components/NavigationProgress";
 import type { MembershipRole, PlatformRole } from "@/lib/types";
 
 export { BrandMark } from "@/components/brand/BrandMark";
@@ -212,6 +213,9 @@ export function AppShell({
   const [meLoading, setMeLoading] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
   const [reduceMotion, setReduceMotion] = useState(false);
+  const lastFetchedPathRef = useRef<string | null>(null);
+  const meRef = useRef<MeUser | null>(null);
+  meRef.current = me;
 
   useEffect(() => {
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -222,6 +226,24 @@ export function AppShell({
   }, []);
 
   useEffect(() => {
+    const prev = lastFetchedPathRef.current;
+    const isInitial = prev === null;
+    const leftAuth =
+      (prev === "/sign-in" || prev === "/sign-up") &&
+      pathname !== "/sign-in" &&
+      pathname !== "/sign-up";
+    const enteredProtectedWhileSignedOut =
+      !meRef.current &&
+      (pathname.startsWith("/dashboard") ||
+        pathname.startsWith("/studio") ||
+        pathname.startsWith("/admin"));
+    if (!isInitial && !leftAuth && !enteredProtectedWhileSignedOut) {
+      if (pathname === "/sign-in" || pathname === "/sign-up") {
+        lastFetchedPathRef.current = pathname;
+      }
+      return;
+    }
+
     let alive = true;
     fetch("/api/me")
       .then(async (r) => {
@@ -230,11 +252,14 @@ export function AppShell({
       })
       .then((data) => {
         if (!alive) return;
+        lastFetchedPathRef.current = pathname;
         const user = data?.user;
         setMe(user?.email ? user : null);
       })
       .catch(() => {
-        if (alive) setMe(null);
+        if (!alive) return;
+        lastFetchedPathRef.current = pathname;
+        setMe(null);
       })
       .finally(() => {
         if (alive) setMeLoading(false);
@@ -275,6 +300,7 @@ export function AppShell({
 
   return (
     <ToastProvider>
+      <NavigationProgress />
       <a
         href="#main"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-accent focus:px-3 focus:py-2 focus:text-sm focus:font-semibold focus:text-accent-foreground"

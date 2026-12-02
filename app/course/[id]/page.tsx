@@ -1,7 +1,9 @@
+import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { GraduationCap, Layers, PlayCircle, Star } from "lucide-react";
 import {
+  DEFAULT_ORG_ID,
   getCourse,
   getCasesByIds,
   getAuthor,
@@ -13,7 +15,7 @@ import {
   getPublicAssessmentForCourse,
   getBestAttemptForUserAssessment,
 } from "@/lib/cases";
-import { activeOrgId, getSession } from "@/lib/auth";
+import { getSession } from "@/lib/auth";
 import { Badge, Breadcrumbs, Button, EmptyState, PageContainer, SectionHeading, VerifiedBadge } from "@/components/ui";
 import { PageHeader } from "@/components/AppShell";
 import { difficultyBadgeVariant, difficultyLabel } from "@/lib/taxonomy";
@@ -25,36 +27,37 @@ import { CourseReviews } from "@/components/catalog/CourseReviews";
 import { CourseCertificateCTA } from "@/components/catalog/CourseCertificateCTA";
 import { CourseAssessment } from "@/components/catalog/CourseAssessment";
 import { RelatedCourses } from "@/components/catalog/RelatedCourses";
+import CasesPrefetcher from "@/components/CasesPrefetcher";
+import type { CaseWarmTarget } from "@/components/viewer/caseWarmIntent";
 import { isPlaceholderCourse } from "@/lib/catalogPlaceholders";
+import { firstTeacherSlice, seriesHintFromCase } from "@/lib/viewerLoad";
 
 export const dynamic = "force-dynamic";
 
 export default async function CoursePage({ params }: { params: { id: string } }) {
-  const orgId = await activeOrgId();
-  const course = await getCourse(orgId, params.id);
+  const session = await getSession();
+  const orgId = session?.user.activeOrgId || DEFAULT_ORG_ID;
+
+  const [course, assessment, enrollment, progress, reviews, wishlisted, certificate] =
+    await Promise.all([
+      getCourse(orgId, params.id),
+      getPublicAssessmentForCourse(orgId, params.id),
+      session ? getEnrollmentForUserCourse(session.user.id, params.id) : Promise.resolve(null),
+      session ? getProgressForUserCourse(session.user.id, params.id) : Promise.resolve(null),
+      listReviewsForCourse(orgId, params.id),
+      session ? isCourseWishlisted(session.user.id, params.id) : Promise.resolve(false),
+      session ? getCertificateForUserCourse(session.user.id, params.id) : Promise.resolve(null),
+    ]);
+
   if (!course || isPlaceholderCourse(course)) notFound();
 
-  const session = await getSession();
-  const assessment = await getPublicAssessmentForCourse(orgId, course.id);
-  const [cases, author, enrollment, progress, reviews, wishlisted, certificate, bestAttempt] =
-    await Promise.all([
-      getCasesByIds(orgId, course.caseIds),
-      course.authorId ? getAuthor(orgId, course.authorId) : Promise.resolve(null),
-      session
-        ? getEnrollmentForUserCourse(session.user.id, course.id)
-        : Promise.resolve(null),
-      session
-        ? getProgressForUserCourse(session.user.id, course.id)
-        : Promise.resolve(null),
-      listReviewsForCourse(orgId, course.id),
-      session ? isCourseWishlisted(session.user.id, course.id) : Promise.resolve(false),
-      session
-        ? getCertificateForUserCourse(session.user.id, course.id)
-        : Promise.resolve(null),
-      session && assessment
-        ? getBestAttemptForUserAssessment(session.user.id, assessment.id)
-        : Promise.resolve(null),
-    ]);
+  const [cases, author, bestAttempt] = await Promise.all([
+    getCasesByIds(orgId, course.caseIds),
+    course.authorId ? getAuthor(orgId, course.authorId) : Promise.resolve(null),
+    session && assessment
+      ? getBestAttemptForUserAssessment(session.user.id, assessment.id)
+      : Promise.resolve(null),
+  ]);
 
   const firstCaseId = cases[0]?.caseId;
   const isEnrolled = enrollment?.status === "active";
@@ -214,8 +217,32 @@ export default async function CoursePage({ params }: { params: { id: string } })
           </div>
         </section>
 
-        <RelatedCourses orgId={orgId} course={course} />
+        <Suspense fallback={null}>
+          <RelatedCourses orgId={orgId} course={course} />
+        </Suspense>
       </PageContainer>
+      {cases.length > 0 ? (
+        <CasesPrefetcher
+          caseIds={cases.map((c) => c.caseId)}
+          targets={cases
+            .map((c): CaseWarmTarget | null => {
+              const firstSeries = seriesHintFromCase(
+                { modality: c.modality, findings: c.findings, studyRefs: c.studyRefs },
+                "/api/dicomweb"
+              )[0];
+              if (!firstSeries) return null;
+              const open = firstTeacherSlice(c.findings, firstSeries.seriesInstanceUID);
+              return {
+                studyInstanceUID: firstSeries.studyInstanceUID,
+                seriesInstanceUID: firstSeries.seriesInstanceUID,
+                ...(open?.sopInstanceUID ? { sopInstanceUID: open.sopInstanceUID } : {}),
+                ...(open?.sliceIndex != null ? { sliceIndex: open.sliceIndex } : {}),
+              };
+            })
+            .filter((t): t is CaseWarmTarget => t != null)}
+          signedIn={Boolean(session)}
+        />
+      ) : null}
     </>
   );
 }

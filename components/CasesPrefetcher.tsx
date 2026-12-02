@@ -19,14 +19,32 @@
 // `components/viewer/ViewerPrewarm.tsx`.
 
 import { useEffect } from "react";
-import { warmViewerModules } from "@/lib/viewerWarmup";
+import {
+  warmTopCasesIdle,
+  warmViewerChunk,
+  type CaseWarmTarget,
+} from "@/components/viewer/caseWarmIntent";
 
-export default function CasesPrefetcher({ caseIds }: { caseIds: string[] }) {
+export default function CasesPrefetcher({
+  caseIds,
+  targets = [],
+  signedIn = false,
+}: {
+  caseIds: string[];
+  /** Opening series/slice hints for listed cases, warmed on idle when signed in. */
+  targets?: CaseWarmTarget[];
+  /** Archive/CDN reads require a session; skip pixel warming when signed out. */
+  signedIn?: boolean;
+}) {
   const hasCases = caseIds.length > 0;
   useEffect(() => {
     if (!hasCases) return;
-    void warmViewerModules();
-  }, [hasCases]);
+    warmViewerChunk();
+    if (!signedIn || targets.length === 0) return;
+    const ctrl = new AbortController();
+    warmTopCasesIdle(targets, { max: 6, concurrency: 2, signal: ctrl.signal });
+    return () => ctrl.abort();
+  }, [hasCases, signedIn, targets]);
 
   return null;
 }

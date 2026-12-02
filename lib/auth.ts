@@ -9,6 +9,7 @@
 // fallback — MONGODB_URI must come from Secret Manager. A signed demo cookie
 // additionally lets "Continue as demo" work even when the memory adapter is empty.
 
+import * as React from "react";
 import { elevatedDemoAvailable } from "./demoEntry";
 import { configuredPublicOrigin } from "./trustedHost";
 import { createHmac, timingSafeEqual } from "crypto";
@@ -16,8 +17,8 @@ import { betterAuth } from "better-auth";
 import { mongodbAdapter } from "better-auth/adapters/mongodb";
 import { memoryAdapter, type MemoryDB } from "better-auth/adapters/memory";
 import { nextCookies, toNextJsHandler } from "better-auth/next-js";
-import { MongoClient } from "mongodb";
 import { assertCloudRunMongo } from "./durableStore";
+import { getSharedMongoClient } from "./mongo";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { NextResponse } from "next/server";
@@ -28,7 +29,6 @@ import {
   DEMO_TEACHER_USER_ID,
   DEMO_USER_ID,
   ensureDemoIdentity,
-  getMembershipForUserOrg,
   getUser,
   getUserByAuthProviderId,
   getUserByEmail,
@@ -42,6 +42,15 @@ import {
   membershipRank,
 } from "@/lib/authRoles";
 import type { Membership, MembershipRole, PlatformRole, User } from "@/lib/types";
+
+/**
+ * Per-request memoization in Next.js RSC (`React.cache`), falling back to a
+ * direct call under plain Node (unit tests / non-RSC runtimes).
+ */
+const requestCache: <T extends (...args: never[]) => unknown>(fn: T) => T =
+  typeof (React as { cache?: unknown }).cache === "function"
+    ? (React as unknown as { cache: <T extends (...args: never[]) => unknown>(fn: T) => T }).cache
+    : (fn) => fn;
 
 const DEMO_COOKIE = "flowrad_demo";
 const DEMO_MAX_AGE_SEC = 60 * 60 * 24 * 14;
@@ -104,9 +113,9 @@ function buildDatabase() {
   assertCloudRunMongo();
   const uri = process.env.MONGODB_URI?.trim();
   if (!uri) return memoryAdapter(memoryDb);
-  // Construct the client without connecting — first adapter op opens the pool.
-  // Safe at `next build` even if MONGODB_URI is present.
-  const client = new MongoClient(uri);
+  // Reuse the shared lazy client from lib/mongo.ts — safe at `next build`
+  // and avoids opening a second MongoDB connection pool.
+  const client = getSharedMongoClient();
   const dbName = process.env.MONGODB_DB?.trim() || "flowrad";
   return mongodbAdapter(client.db(dbName), {
     client,
@@ -312,8 +321,7 @@ async function readDemoSession(): Promise<AppSession | null> {
   }
 }
 
-/** Current session or null. Safe on RSC / route handlers. */
-export async function getSession(): Promise<AppSession | null> {
+async function loadSession(): Promise<AppSession | null> {
   try {
     const ba = await auth.api.getSession({ headers: headers() });
     if (ba?.user?.email) {
@@ -331,6 +339,9 @@ export async function getSession(): Promise<AppSession | null> {
   return readDemoSession();
 }
 
+/** Current session or null. Request-memoized in RSC; safe on route handlers. */
+export const getSession: () => Promise<AppSession | null> = requestCache(loadSession);
+
 export async function requireSession(): Promise<SessionUser> {
   const s = await getSession();
   if (!s) throw new AuthError(401, "Unauthorized");
@@ -343,24 +354,28 @@ export async function activeOrgId(): Promise<string> {
   return s?.user.activeOrgId || DEFAULT_ORG_ID;
 }
 
+function sessionMeetsRole(session: AppSession, minRole: MembershipRole): boolean {
+  const { user, memberships } = session;
+  if (isPlatformSuperAdmin(user.platformRole)) return true;
+  const membership = memberships.find((m) => m.orgId === user.activeOrgId);
+  return canAccessOrgResource({
+    platformRole: user.platformRole,
+    membershipRole: membership?.role ?? user.membershipRole,
+    need: minRole,
+  });
+}
+
 /**
  * Require a signed-in user whose membership in the active org meets `minRole`
  * (platform super-admin always passes).
  */
 export async function requireRole(minRole: MembershipRole): Promise<SessionUser> {
-  const user = await requireSession();
-  if (isPlatformSuperAdmin(user.platformRole)) return user;
-  const membership = await getMembershipForUserOrg(user.id, user.activeOrgId);
-  if (
-    !canAccessOrgResource({
-      platformRole: user.platformRole,
-      membershipRole: membership?.role ?? user.membershipRole,
-      need: minRole,
-    })
-  ) {
+  const session = await getSession();
+  if (!session) throw new AuthError(401, "Unauthorized");
+  if (!sessionMeetsRole(session, minRole)) {
     throw new AuthError(403, "Forbidden");
   }
-  return user;
+  return session.user;
 }
 
 /** Active org for admin APIs — never from the client body. */
@@ -413,12 +428,10 @@ export async function requirePageRole(
   if (!session) {
     redirect(`/sign-in?next=${encodeURIComponent(nextPath)}`);
   }
-  try {
-    return await requireRole(minRole);
-  } catch (err) {
-    if (err instanceof AuthError && err.status === 403) redirect("/");
-    redirect(`/sign-in?next=${encodeURIComponent(nextPath)}`);
+  if (!sessionMeetsRole(session, minRole)) {
+    redirect("/");
   }
+  return session.user;
 }
 
 export type DemoRole = "super_admin" | "author" | "student";
