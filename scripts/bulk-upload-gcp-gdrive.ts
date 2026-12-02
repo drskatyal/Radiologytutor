@@ -33,6 +33,7 @@ import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
+  promises as fsp,
   readdirSync,
   readFileSync,
   renameSync,
@@ -57,6 +58,7 @@ import { assertDeidPass, inspectDicomBytes } from "../lib/deid";
 import { filterDiagnosticDicom } from "../lib/dicomClinicalFilter";
 import {
   DEFAULT_CATALOG_PATH,
+  DEFAULT_DRIVE_ROOT,
   loadDriveCatalog,
   organizeCurriculumAndPracticeTests,
   type DriveCatalogCase,
@@ -92,6 +94,7 @@ const WORK_ROOT = resolve(
 const STAGING_ROOT = join(WORK_ROOT, "drive-staging");
 const GDRIVE_INDEX_PATH = join(WORK_ROOT, "gdrive-file-index.json");
 const BACKUP_CHECKPOINT_PATH = join(WORK_ROOT, "gcp-upload-checkpoint.json");
+const FULLSTACK_CHECKPOINT_PATH = join(WORK_ROOT, "gcp-fullstack-checkpoint.json");
 const CHECKPOINT_PATH = resolve(
   process.env.GCP_CHECKPOINT_PATH ??
     join(process.cwd(), ".local-data", "gcp-upload-checkpoint.json")
@@ -99,6 +102,15 @@ const CHECKPOINT_PATH = resolve(
 
 const FOLDER_MIME = "application/vnd.google-apps.folder";
 const NON_DICOM_EXT_RE = /\.(json|txt|csv|pdf|xml|html?|png|jpe?g|gif|bmp|webp|md|zip|rar|7z)$/i;
+
+type SeriesPlane = "axial" | "coronal" | "sagittal" | "frontal" | "scout" | "other";
+
+interface SeriesMetaEntry {
+  seriesInstanceUID: string;
+  description: string;
+  plane: SeriesPlane;
+  sliceCount: number;
+}
 
 interface CheckpointEntry {
   caseId: string;
@@ -113,6 +125,8 @@ interface CheckpointEntry {
   droppedNonDiagnostic: number;
   parsedFindingsCount: number;
   uploadedAt: string;
+  fullStack?: boolean;
+  seriesMeta?: SeriesMetaEntry[];
 }
 
 interface CheckpointFile {
@@ -190,6 +204,30 @@ function saveCheckpoint(cp: CheckpointFile): void {
       );
     }
   }
+}
+
+function loadFullStackCheckpoint(): CheckpointFile {
+  if (existsSync(FULLSTACK_CHECKPOINT_PATH)) {
+    try {
+      const parsed = JSON.parse(readFileSync(FULLSTACK_CHECKPOINT_PATH, "utf8")) as CheckpointFile;
+      if (parsed && typeof parsed === "object") {
+        parsed.completed = parsed.completed ?? {};
+        parsed.failed = parsed.failed ?? {};
+        return parsed;
+      }
+    } catch {}
+  }
+  return {
+    dicomStore: HEALTHCARE_ROOT,
+    updatedAt: new Date().toISOString(),
+    completed: {},
+    failed: {},
+  };
+}
+
+function saveFullStackCheckpoint(fcp: CheckpointFile): void {
+  fcp.updatedAt = new Date().toISOString();
+  atomicWriteJson(FULLSTACK_CHECKPOINT_PATH, fcp);
 }
 
 // ---------------------------------------------------------------------------
@@ -755,11 +793,26 @@ function loadRawBuffersFromLocalDir(dir: string): Buffer[] {
   return rawBuffers;
 }
 
-async function stowBatchHealthcare(instances: Uint8Array[]): Promise<void> {
+async function stowBatchHealthcare(
+  instances: Uint8Array[],
+  maxChunkSize = 15
+): Promise<void> {
   if (instances.length === 0) return;
-  const CHUNK_SIZE = 10;
-  for (let offset = 0; offset < instances.length; offset += CHUNK_SIZE) {
-    const chunk = instances.slice(offset, offset + CHUNK_SIZE);
+  const MAX_BATCH_BYTES = 24 * 1024 * 1024; // stay safely below Cloud Healthcare POST size limits
+  let offset = 0;
+  while (offset < instances.length) {
+    const chunk: Uint8Array[] = [];
+    let chunkBytes = 0;
+    while (offset < instances.length && chunk.length < maxChunkSize) {
+      const next = instances[offset]!;
+      if (chunk.length > 0 && chunkBytes + next.byteLength > MAX_BATCH_BYTES) {
+        break;
+      }
+      chunk.push(next);
+      chunkBytes += next.byteLength;
+      offset += 1;
+    }
+
     const boundary = `flowradbatch${createHash("sha1")
       .update(`${Date.now()}_${offset}_${chunk.length}_${Math.random()}`)
       .digest("hex")
@@ -776,7 +829,7 @@ async function stowBatchHealthcare(instances: Uint8Array[]): Promise<void> {
     const body = Buffer.concat(parts);
 
     let lastErr: Error | null = null;
-    for (let attempt = 1; attempt <= 4; attempt++) {
+    for (let attempt = 1; attempt <= 6; attempt++) {
       try {
         const res = await fetch(`${HEALTHCARE_ROOT}/studies`, {
           method: "POST",
@@ -797,9 +850,531 @@ async function stowBatchHealthcare(instances: Uint8Array[]): Promise<void> {
       } catch (e) {
         lastErr = e instanceof Error ? e : new Error(String(e));
       }
-      await sleep(attempt * 1500);
+      const backoffMs =
+        Math.min(30_000, 1500 * Math.pow(1.8, attempt - 1)) + Math.floor(Math.random() * 1000);
+      await sleep(backoffMs);
     }
     if (lastErr) throw lastErr;
+  }
+}
+
+function inferSeriesPlane(
+  modality: string,
+  seriesDescription: string,
+  iopRaw: string
+): SeriesPlane {
+  const d = seriesDescription.toLowerCase();
+  if (/\b(scout|localizer|topogram|surview)\b/.test(d)) return "scout";
+  const mod = modality.toUpperCase();
+  if (mod === "CR" || mod === "DX") return "frontal";
+  if (iopRaw) {
+    const nums = iopRaw
+      .split("\\")
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isFinite(n));
+    if (nums.length >= 6) {
+      const [rx, ry, rz, cx, cy, cz] = nums as [
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+      ];
+      const nx = Math.abs(ry * cz - rz * cy);
+      const ny = Math.abs(rz * cx - rx * cz);
+      const nz = Math.abs(rx * cy - ry * cx);
+      if (nz >= nx && nz >= ny) return "axial";
+      if (ny >= nx && ny >= nz) return "coronal";
+      if (nx >= ny && nx >= nz) return "sagittal";
+    }
+  }
+  if (/\b(ax|axial|tra|transverse)\b/.test(d)) return "axial";
+  if (/\b(cor|coronal)\b/.test(d)) return "coronal";
+  if (/\b(sag|sagittal)\b/.test(d)) return "sagittal";
+  return "other";
+}
+
+interface FullStudySliceRef {
+  kind: "zip" | "file";
+  zipEntry?: { getData: () => Buffer; entryName: string };
+  filePath?: string;
+  key: string;
+  rawSeriesUid: string;
+  instNum: number;
+  sliceLoc: number;
+  desc: string;
+  iop: string;
+  mod: string;
+}
+
+function inspectSliceHeaderForFullStudy(
+  buf: Buffer,
+  refBase: Omit<FullStudySliceRef, "rawSeriesUid" | "instNum" | "sliceLoc" | "desc" | "iop" | "mod">
+): { ok: true; ref: FullStudySliceRef } | { ok: false } {
+  if (!looksLikeDicom(buf)) return { ok: false };
+  const u8 = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  // Strict clinical filter (drops US, SC, OT, SR, PR, PDF, RGB, BurnedInAnnotation=YES, dose/req sheets)
+  // while KEEPING scouts/localizers per user requirement so Series rail matches hospital PACS!
+  const verdict = filterDiagnosticDicom(u8, { excludeUltrasound: true });
+  if (!verdict.keep) return { ok: false };
+  try {
+    const ds = dicomParser.parseDicom(u8);
+    const rawSeriesUid = (ds.string("x0020000e") ?? "default").trim();
+    const instNum = Number(ds.string("x00200013") ?? "0") || 0;
+    const sliceLoc = Number(ds.string("x00201041") ?? "0") || 0;
+    const desc = (verdict.seriesDescription ?? ds.string("x0008103e") ?? "").trim();
+    const iop = (ds.string("x00200037") ?? "").trim();
+    const mod = (verdict.modality ?? ds.string("x00080060") ?? "").trim().toUpperCase();
+    return {
+      ok: true,
+      ref: { ...refBase, rawSeriesUid, instNum, sliceLoc, desc, iop, mod },
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * Full-study, all-diagnostic-series, zero-slice-cap streaming uploader.
+ * - Keeps EVERY clean diagnostic series (axial/coronal/sagittal/MRI sequences/XR views)
+ *   AND keeps CT/MR scouts/localizers (ordered after primary diagnostic stacks).
+ * - Streams 15-slice de-id + STOW-RS batches so even 5,000+ slice CTs stay low-RAM.
+ * - Immediately deletes `D:\flowrad-codex-work\drive-staging\<caseId>` in `finally {}`.
+ */
+async function processOneCaseFullStudy(
+  item: DriveCatalogCase,
+  orgId: string,
+  noGDrive: boolean
+): Promise<CheckpointEntry> {
+  if (
+    isUltrasoundRecord({
+      modality: item.modality,
+      collection: item.collection,
+      folderPath: item.folderRelPath,
+    }) ||
+    item.modality.toUpperCase() === "US"
+  ) {
+    throw new Error("Ultrasound excluded by policy");
+  }
+
+  const safeCaseDirName = item.id.replace(/[^a-zA-Z0-9_-]/g, "_");
+  const caseStageDir = join(STAGING_ROOT, safeCaseDirName);
+
+  try {
+    rmSync(caseStageDir, { recursive: true, force: true });
+    mkdirSync(caseStageDir, { recursive: true });
+
+    let droppedNonDiagnostic = 0;
+    const byRawSeries = new Map<string, FullStudySliceRef[]>();
+    let activeZip: AdmZip | null = null;
+
+    const addRef = (ref: FullStudySliceRef) => {
+      let arr = byRawSeries.get(ref.rawSeriesUid);
+      if (!arr) {
+        arr = [];
+        byRawSeries.set(ref.rawSeriesUid, arr);
+      }
+      arr.push(ref);
+    };
+
+    const inspectLocalDirectory = async (
+      srcDir: string,
+      copyCleanToLocalDir: string | null
+    ): Promise<void> => {
+      const paths: string[] = [];
+      collectLocalDicomPaths(srcDir, paths);
+      if (paths.length === 0) return;
+      if (copyCleanToLocalDir) mkdirSync(copyCleanToLocalDir, { recursive: true });
+
+      const BATCH = 20;
+      let cleanIdx = 0;
+      for (let i = 0; i < paths.length; i += BATCH) {
+        const slicePaths = paths.slice(i, i + BATCH);
+        await Promise.all(
+          slicePaths.map(async (p) => {
+            try {
+              const buf = await fsp.readFile(p);
+              if (!looksLikeDicom(buf)) return;
+              const check = inspectSliceHeaderForFullStudy(buf, {
+                kind: "file",
+                filePath: p,
+                key: p,
+              });
+              if (!check.ok) {
+                droppedNonDiagnostic += 1;
+                return;
+              }
+              if (copyCleanToLocalDir) {
+                const idxNum = cleanIdx++;
+                const localPath = join(
+                  copyCleanToLocalDir,
+                  `${String(idxNum).padStart(6, "0")}.dcm`
+                );
+                await fsp.writeFile(localPath, buf);
+                check.ref.filePath = localPath;
+              }
+              addRef(check.ref);
+            } catch {
+              // skip unreadable file
+            }
+          })
+        );
+      }
+    };
+
+    // Strategy 1: Inspect Drive folder (prefer dicoms.zip — 1 fast download -> D:\ staging, 0 C:\ cache!)
+    const folderIds = await resolveDriveCaseFolderIds(item.folderRelPath);
+    let sourceFound = false;
+
+    for (const caseFolderId of folderIds) {
+      const children = await lsDriveFolder(caseFolderId, false);
+      const zips = children
+        .filter((c) => c.mimeType !== FOLDER_MIME && /\.zip$/i.test(c.name) && (c.size ?? 1) > 100)
+        .sort((a, b) => {
+          const aExact = /^dicoms\.zip$/i.test(a.name) ? 0 : 1;
+          const bExact = /^dicoms\.zip$/i.test(b.name) ? 0 : 1;
+          if (aExact !== bExact) return aExact - bExact;
+          const tCmp = (b.modifiedTime ?? "").localeCompare(a.modifiedTime ?? "");
+          if (tCmp !== 0) return tCmp;
+          return (b.size ?? 0) - (a.size ?? 0);
+        });
+      const dicomsSubFolder = children.find(
+        (c) => c.mimeType === FOLDER_MIME && /^dicoms$/i.test(c.name)
+      );
+
+      // Always prefer full dicoms.zip in --full-study mode (single API call -> full study!)
+      if (zips[0]) {
+        const zipPath = join(caseStageDir, "dicoms.zip");
+        await downloadDriveFile(zips[0].id, zipPath);
+        activeZip = new AdmZip(zipPath);
+        const entries = activeZip
+          .getEntries()
+          .filter((e) => !e.isDirectory && !NON_DICOM_EXT_RE.test(e.entryName))
+          .sort((a, b) => a.entryName.localeCompare(b.entryName));
+        for (const e of entries) {
+          try {
+            const buf = e.getData();
+            if (!looksLikeDicom(buf)) continue;
+            const check = inspectSliceHeaderForFullStudy(buf, {
+              kind: "zip",
+              zipEntry: e,
+              key: e.entryName,
+            });
+            if (!check.ok) {
+              droppedNonDiagnostic += 1;
+              continue;
+            }
+            addRef(check.ref);
+          } catch {
+            droppedNonDiagnostic += 1;
+          }
+        }
+        if (byRawSeries.size > 0) {
+          sourceFound = true;
+          break;
+        }
+      }
+
+      if (dicomsSubFolder) {
+        // For loose dicoms/ folders (potentially hundreds/thousands of .dcm files),
+        // read from mounted G:\ if available (staging clean files once to D:\ SSD),
+        // else download ALL files via `gdrive readonly download` (zero 24-file cap!).
+        const localGDriveDicoms = join(DEFAULT_DRIVE_ROOT, item.folderRelPath, "dicoms");
+        if (!noGDrive && existsSync(localGDriveDicoms)) {
+          await inspectLocalDirectory(localGDriveDicoms, join(caseStageDir, "clean"));
+          if (byRawSeries.size > 0) {
+            sourceFound = true;
+            break;
+          }
+        }
+
+        const allFiles = await collectDriveFilesRecursive(dicomsSubFolder.id);
+        allFiles.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+        if (allFiles.length > 0) {
+          const localDicomsDir = join(caseStageDir, "dicoms");
+          await downloadFileBatch(allFiles, localDicomsDir, 0, 4);
+          await inspectLocalDirectory(localDicomsDir, null);
+          if (byRawSeries.size > 0) {
+            sourceFound = true;
+            break;
+          }
+        }
+      }
+
+      // Direct .dcm files inside case folder
+      const directFiles = children
+        .filter(
+          (c) =>
+            c.mimeType !== FOLDER_MIME &&
+            !NON_DICOM_EXT_RE.test(c.name) &&
+            (c.size === undefined || c.size > 0)
+        )
+        .map((entry) => ({ entry, sortKey: entry.name }))
+        .sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+      if (directFiles.length > 0) {
+        const directDir = join(caseStageDir, "direct");
+        await downloadFileBatch(directFiles, directDir, 0, 4);
+        await inspectLocalDirectory(directDir, null);
+        if (byRawSeries.size > 0) {
+          sourceFound = true;
+          break;
+        }
+      }
+    }
+
+    // Fallback if Drive folder lookup returned empty but local G:\ exists
+    if (!sourceFound && !noGDrive) {
+      const localCaseDir = join(DEFAULT_DRIVE_ROOT, item.folderRelPath);
+      const localZip = join(localCaseDir, "dicoms.zip");
+      const localDicoms = join(localCaseDir, "dicoms");
+      if (existsSync(localZip)) {
+        const stagedZip = join(caseStageDir, "dicoms.zip");
+        await fsp.copyFile(localZip, stagedZip);
+        activeZip = new AdmZip(stagedZip);
+        for (const e of activeZip
+          .getEntries()
+          .filter((en) => !en.isDirectory && !NON_DICOM_EXT_RE.test(en.entryName))) {
+          try {
+            const buf = e.getData();
+            if (!looksLikeDicom(buf)) continue;
+            const check = inspectSliceHeaderForFullStudy(buf, {
+              kind: "zip",
+              zipEntry: e,
+              key: e.entryName,
+            });
+            if (!check.ok) {
+              droppedNonDiagnostic += 1;
+              continue;
+            }
+            addRef(check.ref);
+          } catch {
+            droppedNonDiagnostic += 1;
+          }
+        }
+      } else if (existsSync(localDicoms)) {
+        await inspectLocalDirectory(localDicoms, join(caseStageDir, "clean"));
+      }
+    }
+
+    if (byRawSeries.size === 0) {
+      throw new Error(
+        `No clean diagnostic slices after filtering (${droppedNonDiagnostic} non-diagnostic dropped)`
+      );
+    }
+
+    // Rank ALL series: primary axial diagnostic stack FIRST, other diagnostic planes/sequences next,
+    // scouts/localizers KEPT at the end of the Series rail!
+    const rankedSeries = Array.from(byRawSeries.values())
+      .map((items) => {
+        const first = items[0]!;
+        const plane = inferSeriesPlane(first.mod || item.modality, first.desc, first.iop);
+        let score = items.length;
+        if (plane === "scout") score -= 100_000;
+        else if (plane === "axial") score += 200;
+        else if (plane === "coronal" || plane === "sagittal") score += 50;
+        items.sort((a, b) => {
+          if (a.instNum !== b.instNum) return a.instNum - b.instNum;
+          if (a.sliceLoc !== b.sliceLoc) return a.sliceLoc - b.sliceLoc;
+          return a.key.localeCompare(b.key);
+        });
+        return { score, plane, desc: first.desc, items };
+      })
+      .sort((a, b) => b.score - a.score);
+
+    // Pass 2: Stream-deidentify & upload EVERY series in 15-slice multipart STOW-RS batches!
+    let studyUID = "";
+    const orderedSeriesUIDs: string[] = [];
+    const seenSeriesUIDs = new Set<string>();
+    const seriesMeta: SeriesMetaEntry[] = [];
+    let totalUploadedSlices = 0;
+    let lastDeidReport = null;
+
+    const STOW_SLICE_BATCH = 15;
+    for (const sGroup of rankedSeries) {
+      let mappedSeriesUid = "";
+      let uploadedInSeries = 0;
+
+      for (let offset = 0; offset < sGroup.items.length; offset += STOW_SLICE_BATCH) {
+        const batchRefs = sGroup.items.slice(offset, offset + STOW_SLICE_BATCH);
+        const deidChunk: Uint8Array[] = [];
+
+        for (const ref of batchRefs) {
+          let buf: Buffer | null = null;
+          if (ref.kind === "zip" && ref.zipEntry) {
+            buf = ref.zipEntry.getData();
+          } else if (ref.kind === "file" && ref.filePath) {
+            buf = await fsp.readFile(ref.filePath);
+          }
+          if (!buf) continue;
+
+          const u8 = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+          const deid = deidentifyTeachingInstance(u8, orgId);
+          const ab = deid.bytes.buffer.slice(
+            deid.bytes.byteOffset,
+            deid.bytes.byteOffset + deid.bytes.byteLength
+          ) as ArrayBuffer;
+          const rep = inspectDicomBytes(ab);
+          assertDeidPass(rep);
+          lastDeidReport = rep;
+
+          const ds = dicomParser.parseDicom(deid.bytes);
+          const stUid = (ds.string("x0020000d") ?? "").trim();
+          const seUid = (ds.string("x0020000e") ?? "").trim();
+          if (!stUid || !seUid) continue;
+          studyUID = stUid;
+          mappedSeriesUid = seUid;
+          deidChunk.push(deid.bytes);
+        }
+
+        if (deidChunk.length > 0) {
+          await stowBatchHealthcare(deidChunk, STOW_SLICE_BATCH);
+          uploadedInSeries += deidChunk.length;
+          totalUploadedSlices += deidChunk.length;
+        }
+      }
+
+      if (mappedSeriesUid && uploadedInSeries > 0) {
+        if (!seenSeriesUIDs.has(mappedSeriesUid)) {
+          seenSeriesUIDs.add(mappedSeriesUid);
+          orderedSeriesUIDs.push(mappedSeriesUid);
+        }
+        seriesMeta.push({
+          seriesInstanceUID: mappedSeriesUid,
+          description: sGroup.desc || sGroup.plane,
+          plane: sGroup.plane,
+          sliceCount: uploadedInSeries,
+        });
+      }
+    }
+
+    if (totalUploadedSlices === 0 || !studyUID || orderedSeriesUIDs.length === 0) {
+      throw new Error("All slices failed de-identification gate.");
+    }
+
+    // Persist updated full-study metadata (ALL seriesInstanceUIDs!) into local store
+    const modality = normalizeOnePacsModality(item.modality);
+    const difficulty = normalizeOnePacsDifficulty(item.difficulty);
+    const system = normalizeOnePacsSystem(item.subspecialty, item.diagnosis, item.studyDescription);
+    const specialty = normalizeOnePacsSpecialty(system, item.collection);
+    const cleanReport = deidentifyReportText(item.rawReport || item.impression || "");
+    const parsed = parseRadiologyReport(cleanReport.text);
+
+    const title = `${modalityDisplayLabel(modality)} — ${item.diagnosis}`;
+    const demographics = [item.age, item.sex].filter(Boolean).join(" ").trim();
+    const clinicalHistory =
+      parsed.clinicalHistory ||
+      deidentifyReportText(item.clinicalHistory || "").text ||
+      (demographics
+        ? `${demographics} presenting for ${item.studyDescription || `${modalityDisplayLabel(modality)} evaluation`}.`
+        : `Clinical ${modalityDisplayLabel(modality)} teaching study.`);
+
+    const existingStudy = await getStudyByUID(orgId, studyUID);
+    let patientId = existingStudy?.patientId;
+    if (!patientId) {
+      const patient = await createPatient(orgId, {
+        displayName: demographics ? `${item.diagnosis} (${demographics})` : item.diagnosis,
+      });
+      patientId = patient.id;
+    }
+    if (existingStudy) {
+      await updateStudy(orgId, existingStudy.id, {
+        seriesInstanceUIDs: Array.from(
+          new Set([...orderedSeriesUIDs, ...existingStudy.seriesInstanceUIDs])
+        ),
+      });
+    } else {
+      await createStudy(orgId, {
+        patientId,
+        studyInstanceUID: studyUID,
+        modality,
+        description: item.studyDescription || title,
+        seriesInstanceUIDs: orderedSeriesUIDs,
+      });
+    }
+    if (lastDeidReport) {
+      await upsertDeidReport(orgId, {
+        ...lastDeidReport,
+        studyInstanceUID: studyUID,
+        status: "pass",
+      });
+    }
+
+    const sexClean: PatientSex | undefined =
+      item.sex === "M" ? "M" : item.sex === "F" ? "F" : undefined;
+    const tags = Array.from(
+      new Set(
+        [
+          item.collectionLabel,
+          item.pathologyCategory,
+          item.subspecialty,
+          modalityDisplayLabel(modality),
+          difficulty,
+          "Cloud Healthcare",
+          "Full Study",
+        ]
+          .map((t) => (t ?? "").trim())
+          .filter(Boolean)
+      )
+    );
+
+    const payload = {
+      title,
+      modality,
+      pacsbinBaseUrl: "",
+      specialty,
+      system,
+      difficulty,
+      clinicalHistory,
+      patientAge: item.age || undefined,
+      patientSex: sexClean,
+      technique: parsed.technique || item.studyDescription || undefined,
+      primaryDiagnosis: item.diagnosis,
+      rawReport: cleanReport.text || undefined,
+      tags,
+      patientId,
+      studyRefs: [
+        {
+          studyInstanceUID: studyUID,
+          seriesInstanceUIDs: orderedSeriesUIDs,
+          role: "current" as const,
+          order: 0,
+        },
+      ],
+    };
+
+    const existingCase = await getCaseForOrg(orgId, item.id);
+    if (existingCase) {
+      await updateCaseForOrg(orgId, item.id, payload);
+    } else {
+      await createCaseForOrg(orgId, {
+        caseId: item.id,
+        ...payload,
+        status: "draft",
+      });
+    }
+
+    return {
+      caseId: item.id,
+      diagnosis: item.diagnosis,
+      modality,
+      system,
+      difficulty,
+      collection: item.collectionLabel,
+      studyInstanceUID: studyUID,
+      seriesInstanceUIDs: orderedSeriesUIDs,
+      uploadedSlices: totalUploadedSlices,
+      droppedNonDiagnostic,
+      parsedFindingsCount: parsed.findings.length,
+      uploadedAt: new Date().toISOString(),
+      fullStack: true,
+      seriesMeta,
+    };
+  } finally {
+    // CRITICAL DISK CONSTRAINT: delete staged DICOMs immediately after every case!
+    try {
+      rmSync(caseStageDir, { recursive: true, force: true });
+    } catch {}
   }
 }
 
@@ -1137,7 +1712,20 @@ function roundRobinByDiagnosis(cases: DriveCatalogCase[]): DriveCatalogCase[] {
 
 interface QueuedCase {
   item: DriveCatalogCase;
-  wave: "P1-Specialty" | "P1-XRay" | "P1-Top500" | "P2-AdvInt" | "P2-Beginner";
+  wave:
+    | "P1-Specialty"
+    | "P1-XRay"
+    | "P1-Top500"
+    | "P2-AdvInt"
+    | "P2-Beginner"
+    | "FS-Rare25"
+    | "FS-Lines"
+    | "FS-MRTop500"
+    | "FS-CTTop500"
+    | "FS-XRay"
+    | "FS-Variants"
+    | "FS-MasterCT"
+    | "FS-Custom";
 }
 
 function buildPriorityQueue(
@@ -1243,6 +1831,139 @@ function buildPriorityQueue(
   return queue;
 }
 
+/**
+ * Full-study upgrade priority order across all 2,556 non-US GCP-verified cases:
+ *   1. Rare 25 (with `op-ct-aast-grade-v-renal-trauma-with-active-extrava-779829` first)
+ *   2. Lines & Tubes
+ *   3. MRI Top 500 (`advanced -> intermediate -> beginner`) + Master MR / Extra
+ *   4. CT Top 500 (`advanced -> intermediate -> beginner`)
+ *   5. X-Rays (`advanced -> intermediate -> beginner`)
+ *   6. Anatomical Variants
+ *   7. Master CT (`advanced -> intermediate -> beginner`)
+ */
+function buildFullStudyQueue(
+  allCases: DriveCatalogCase[],
+  mainCompletedIds: Set<string>,
+  fullStackCompletedIds: Set<string>,
+  skipFailedIds: Set<string> | null,
+  explicitCaseIds: string[] | null,
+  force: boolean
+): QueuedCase[] {
+  const queue: QueuedCase[] = [];
+  const seen = new Set<string>();
+
+  if (explicitCaseIds && explicitCaseIds.length > 0) {
+    const byId = new Map(allCases.map((c) => [c.id, c]));
+    for (const id of explicitCaseIds) {
+      const c = byId.get(id);
+      if (!c) continue;
+      if (!force && fullStackCompletedIds.has(c.id)) continue;
+      if (
+        isUltrasoundRecord({
+          modality: c.modality,
+          collection: c.collection,
+          folderPath: c.folderRelPath,
+        }) ||
+        c.modality.toUpperCase() === "US"
+      ) {
+        continue;
+      }
+      seen.add(c.id);
+      queue.push({ item: c, wave: "FS-Custom" });
+    }
+    return queue;
+  }
+
+  const eligible = allCases.filter((c) => {
+    if (!force && fullStackCompletedIds.has(c.id)) return false;
+    if (skipFailedIds && skipFailedIds.has(c.id)) return false;
+    // Focus on the clean 2,556 non-US bank (skip the 28 already-verified clinical-filter rejections)
+    if (mainCompletedIds.size > 0 && !mainCompletedIds.has(c.id)) return false;
+    if (
+      isUltrasoundRecord({
+        modality: c.modality,
+        collection: c.collection,
+        folderPath: c.folderRelPath,
+      }) ||
+      c.modality.toUpperCase() === "US"
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const push = (c: DriveCatalogCase, wave: QueuedCase["wave"]) => {
+    if (seen.has(c.id)) return;
+    seen.add(c.id);
+    queue.push({ item: c, wave });
+  };
+
+  // 1. Rare 25 Quiz Lecture (AAST Grade V Renal Trauma first!)
+  const renalTrauma = eligible.find(
+    (c) => c.id === "op-ct-aast-grade-v-renal-trauma-with-active-extrava-779829"
+  );
+  if (renalTrauma) push(renalTrauma, "FS-Rare25");
+  for (const c of sortByDifficultyAndQuality(
+    eligible.filter((x) => x.collection === "Rare_25_Quiz_Lecture")
+  )) {
+    push(c, "FS-Rare25");
+  }
+
+  // 2. Lines & Tubes
+  for (const c of sortByDifficultyAndQuality(
+    eligible.filter((x) => x.collection === "Lines_and_Tubes")
+  )) {
+    push(c, "FS-Lines");
+  }
+
+  // 3. MRI Top 500 (advanced -> intermediate -> beginner) + Master MR / Extra
+  for (const c of roundRobinByDiagnosis(
+    eligible.filter(
+      (x) =>
+        !seen.has(x.id) &&
+        (x.collection === "Teaching_Cases_Top500" ||
+          x.collection === "Master_MR_Teaching" ||
+          x.collection === "Teaching_Cases_Extra")
+    )
+  )) {
+    push(c, "FS-MRTop500");
+  }
+
+  // 4. CT Top 500 (advanced -> intermediate -> beginner)
+  for (const c of roundRobinByDiagnosis(
+    eligible.filter((x) => !seen.has(x.id) && x.collection === "CT_Teaching_Cases_Top500")
+  )) {
+    push(c, "FS-CTTop500");
+  }
+
+  // 5. X-Rays
+  for (const c of sortByDifficultyAndQuality(
+    eligible.filter(
+      (x) =>
+        !seen.has(x.id) &&
+        (x.collection === "XRay_Teaching_Cases" ||
+          x.collection === "Master_XR_Teaching" ||
+          x.modality === "CR")
+    )
+  )) {
+    push(c, "FS-XRay");
+  }
+
+  // 6. Anatomical Variants
+  for (const c of sortByDifficultyAndQuality(
+    eligible.filter((x) => !seen.has(x.id) && x.collection === "Anatomical_Variants")
+  )) {
+    push(c, "FS-Variants");
+  }
+
+  // 7. Master CT (advanced -> intermediate -> beginner) + any remainder
+  for (const c of roundRobinByDiagnosis(eligible.filter((x) => !seen.has(x.id)))) {
+    push(c, "FS-MasterCT");
+  }
+
+  return queue;
+}
+
 // ---------------------------------------------------------------------------
 // Periodic MongoDB sync (non-overlapping, mirrors scripts/codex-annotate-cases.ts)
 // ---------------------------------------------------------------------------
@@ -1341,11 +2062,22 @@ async function main(): Promise<void> {
   };
   const hasFlag = (flag: string) => args.includes(flag);
 
-  const concurrency = Math.max(1, Math.min(8, Number(arg("--concurrency", "4"))));
-  const maxSlices = Math.max(6, Number(arg("--max-slices", "20")));
-  const maxCandidates = Math.max(8, Number(arg("--max-candidates", "24")));
+  const fullStudy = hasFlag("--full-study");
+  const force = hasFlag("--force");
+  const noGDrive = hasFlag("--no-g-drive");
+  const caseIdsArg = arg("--case-ids", "").trim();
+  const explicitCaseIds = caseIdsArg
+    ? caseIdsArg
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : null;
+
+  const concurrency = Math.max(1, Math.min(8, Number(arg("--concurrency", fullStudy ? "3" : "4"))));
+  const maxSlices = fullStudy ? 0 : Math.max(6, Number(arg("--max-slices", "20")));
+  const maxCandidates = fullStudy ? 0 : Math.max(8, Number(arg("--max-candidates", "24")));
   const limit = Number(arg("--limit", "0")); // 0 = all pending
-  const syncEvery = Math.max(0, Number(arg("--sync-every", "25")));
+  const syncEvery = Math.max(0, Number(arg("--sync-every", fullStudy ? "15" : "25")));
   const orgId = arg("--org", process.env.INGEST_ORG_ID ?? "org_demo");
   const wave1Only = hasFlag("--wave1-only");
   const skipFailed = hasFlag("--skip-failed");
@@ -1362,11 +2094,24 @@ async function main(): Promise<void> {
 
   loadDriveIndex();
   const cp = loadCheckpoint();
+  const fcp = fullStudy ? loadFullStackCheckpoint() : null;
   const completedIds = new Set(Object.keys(cp.completed));
-  const skipFailedIds = skipFailed ? new Set(Object.keys(cp.failed)) : null;
+  const fullStackCompletedIds = new Set(Object.keys(fcp?.completed ?? {}));
+  const skipFailedIds = skipFailed
+    ? new Set(Object.keys(fullStudy ? fcp?.failed ?? {} : cp.failed))
+    : null;
 
-  let queue = buildPriorityQueue(catalog.cases, completedIds, skipFailedIds);
-  if (wave1Only) {
+  let queue = fullStudy
+    ? buildFullStudyQueue(
+        catalog.cases,
+        completedIds,
+        fullStackCompletedIds,
+        skipFailedIds,
+        explicitCaseIds,
+        force
+      )
+    : buildPriorityQueue(catalog.cases, completedIds, skipFailedIds);
+  if (!fullStudy && wave1Only) {
     queue = queue.filter((q) => q.wave.startsWith("P1-"));
   }
   if (limit > 0) {
@@ -1379,10 +2124,13 @@ async function main(): Promise<void> {
   }
 
   console.log(
-    `[bulk-upload-gcp-gdrive] target=${HEALTHCARE_ROOT}\n` +
-      `  account=${GDRIVE_ACCOUNT} | rootFolder=${ROOT_DRIVE_FOLDER_ID}\n` +
-      `  staging=${STAGING_ROOT} | index=${GDRIVE_INDEX_PATH}\n` +
-      `  catalog=${catalog.cases.length} | already_in_gcp=${completedIds.size} | queued=${queue.length} | concurrency=${concurrency} | maxSlices=${maxSlices} | maxCandidates=${maxCandidates} | syncEvery=${syncEvery}\n` +
+    `[bulk-upload-gcp-gdrive] mode=${fullStudy ? "FULL-STUDY (all diagnostic series + scouts, 0 slice cap)" : "standard"} target=${HEALTHCARE_ROOT}\n` +
+      `  account=${GDRIVE_ACCOUNT} | rootFolder=${ROOT_DRIVE_FOLDER_ID} | gDriveFastPath=${!noGDrive && existsSync(DEFAULT_DRIVE_ROOT)}\n` +
+      `  staging=${STAGING_ROOT} | index=${GDRIVE_INDEX_PATH}` +
+      (fullStudy ? ` | fullstackCp=${FULLSTACK_CHECKPOINT_PATH}` : "") +
+      `\n  catalog=${catalog.cases.length} | main_in_gcp=${completedIds.size}` +
+      (fullStudy ? ` | fullstack_done=${fullStackCompletedIds.size}` : "") +
+      ` | queued=${queue.length} | concurrency=${concurrency} | maxSlices=${maxSlices} | maxCandidates=${maxCandidates} | syncEvery=${syncEvery}\n` +
       `  queue breakdown: ${JSON.stringify(waveCounts)}`
   );
 
@@ -1395,7 +2143,7 @@ async function main(): Promise<void> {
     console.log("First 15 queued cases:");
     for (const q of queue.slice(0, 15)) {
       console.log(
-        `  [${q.wave}] ${q.item.id} | ${q.item.modality} | ${q.item.difficulty} | ${q.item.folderRelPath}`
+        `  [${q.wave}] ${q.item.id} | ${q.item.modality} | ${q.item.difficulty} | files=${q.item.dicomFileCount} | ${q.item.folderRelPath}`
       );
     }
     return;
@@ -1408,6 +2156,7 @@ async function main(): Promise<void> {
   const handleExitSignal = (sig: string) => {
     console.warn(`\n[bulk-upload-gcp-gdrive] Received ${sig}, saving checkpoint & Drive index...`);
     saveCheckpoint(cp);
+    if (fcp) saveFullStackCheckpoint(fcp);
     saveDriveIndex(true);
     process.exit(0);
   };
@@ -1440,22 +2189,39 @@ async function main(): Promise<void> {
       const { item, wave } = queue[idx]!;
       const t0 = Date.now();
       try {
-        const entry = await processOneCaseFromDrive(item, orgId, maxSlices, maxCandidates);
+        const entry = fullStudy
+          ? await processOneCaseFullStudy(item, orgId, noGDrive)
+          : await processOneCaseFromDrive(item, orgId, maxSlices, maxCandidates);
         consecutiveAuthErrors = 0;
         cp.completed[item.id] = entry;
         delete cp.failed[item.id];
+        saveCheckpoint(cp);
+        if (fcp) {
+          fcp.completed[item.id] = entry;
+          delete fcp.failed[item.id];
+          saveFullStackCheckpoint(fcp);
+        }
         doneCount += 1;
         sinceLastSync += 1;
-        saveCheckpoint(cp);
 
         const elapsedMin = Math.max(1 / 60, (Date.now() - startedAt) / 60_000);
         const rate = (doneCount / elapsedMin).toFixed(1);
         const caseSec = ((Date.now() - t0) / 1000).toFixed(1);
+        const seriesSummary = fullStudy
+          ? `${entry.seriesInstanceUIDs.length} series, ${entry.uploadedSlices} slices`
+          : `${entry.uploadedSlices} slices`;
+        const totalLabel = fullStudy
+          ? `fullstack=${Object.keys(fcp!.completed).length}/${completedIds.size}`
+          : `total=${Object.keys(cp.completed).length}`;
         console.log(
-          `  [W${workerId} ${doneCount + failCount}/${queue.length} ${wave}] OK ${entry.modality} | ${entry.difficulty} | ${entry.collection} | ${entry.diagnosis} (${entry.uploadedSlices} slices, ${entry.droppedNonDiagnostic} non-diag dropped, ${entry.parsedFindingsCount} findings) [${caseSec}s | ${rate}/min | total=${Object.keys(cp.completed).length}]`
+          `  [W${workerId} ${doneCount + failCount}/${queue.length} ${wave}] OK ${entry.modality} | ${entry.difficulty} | ${entry.collection} | ${entry.diagnosis} (${seriesSummary}, ${entry.droppedNonDiagnostic} non-diag dropped, ${entry.parsedFindingsCount} findings) [${caseSec}s | ${rate}/min | ${totalLabel}]`
         );
 
-        triggerSyncIfDue(`${doneCount} uploaded (total ${Object.keys(cp.completed).length} in GCP)`);
+        triggerSyncIfDue(
+          fullStudy
+            ? `${doneCount} full-study upgraded (fullstack=${Object.keys(fcp!.completed).length})`
+            : `${doneCount} uploaded (total ${Object.keys(cp.completed).length} in GCP)`
+        );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const isAuthOrShim =
@@ -1478,9 +2244,14 @@ async function main(): Promise<void> {
           continue;
         }
         consecutiveAuthErrors = 0;
-        cp.failed[item.id] = { error: msg.slice(0, 400), at: new Date().toISOString() };
+        if (fcp) {
+          fcp.failed[item.id] = { error: msg.slice(0, 400), at: new Date().toISOString() };
+          saveFullStackCheckpoint(fcp);
+        } else {
+          cp.failed[item.id] = { error: msg.slice(0, 400), at: new Date().toISOString() };
+          saveCheckpoint(cp);
+        }
         failCount += 1;
-        saveCheckpoint(cp);
         console.error(
           `  [W${workerId} ${doneCount + failCount}/${queue.length} ${wave}] SKIP ${item.modality} | ${item.diagnosis} (${item.id}): ${msg.slice(0, 180)} [${caseSec}s]`
         );
@@ -1491,11 +2262,16 @@ async function main(): Promise<void> {
   await Promise.all(Array.from({ length: concurrency }, (_, i) => worker(i + 1)));
 
   saveCheckpoint(cp);
+  if (fcp) saveFullStackCheckpoint(fcp);
   saveDriveIndex(true);
 
   if (syncInFlight) await syncInFlight;
   if (syncEvery > 0 && sinceLastSync > 0) {
-    await runPeriodicMongoSync(`final batch (${doneCount} uploaded this run)`);
+    await runPeriodicMongoSync(
+      fullStudy
+        ? `final full-study batch (${doneCount} upgraded, total fullstack=${Object.keys(fcp!.completed).length})`
+        : `final batch (${doneCount} uploaded this run)`
+    );
   }
 
   if (abortedForAuth) {
@@ -1506,7 +2282,9 @@ async function main(): Promise<void> {
     const orgRes = await organizeCurriculumAndPracticeTests(orgId);
     const totalSec = Math.round((Date.now() - startedAt) / 1000);
     console.log(
-      `\n[bulk-upload-gcp-gdrive] FINISHED in ${totalSec}s: uploaded_now=${doneCount}, total_in_gcp=${Object.keys(cp.completed).length}, skipped=${failCount}\n` +
+      `\n[bulk-upload-gcp-gdrive] FINISHED (${fullStudy ? "FULL-STUDY" : "standard"}) in ${totalSec}s: uploaded_now=${doneCount}, ` +
+        (fullStudy ? `fullstack_done=${Object.keys(fcp!.completed).length}, ` : "") +
+        `total_in_gcp=${Object.keys(cp.completed).length}, skipped=${failCount}\n` +
         `  Curriculum organized: ${orgRes.coursesUpserted} courses, ${orgRes.playlistsUpserted} playlists, ${orgRes.assessmentsUpserted} practice tests.`
     );
   } else {
