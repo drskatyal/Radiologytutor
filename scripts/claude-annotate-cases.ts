@@ -140,7 +140,7 @@ function parseArgs(argv: string[]): Opts {
     const next = () => argv[++i];
     if (a === "--limit") o.limit = Math.max(1, Number.parseInt(next() ?? "20", 10) || 20);
     else if (a === "--concurrency")
-      o.concurrency = Math.max(1, Math.min(6, Number.parseInt(next() ?? "2", 10) || 2));
+      o.concurrency = Math.max(1, Math.min(8, Number.parseInt(next() ?? "2", 10) || 2));
     else if (a === "--model") o.model = (next() ?? "").trim() || o.model;
     else if (a === "--modality") {
       const m = (next() ?? "")
@@ -467,6 +467,7 @@ async function main() {
   let totalOk = 0;
   let totalFail = 0;
   let idleRounds = 0;
+  let lastStatusLine = "";
   let authDead = false;
   const startedAt = Date.now();
   const inFlight = new Set<string>();
@@ -506,14 +507,16 @@ async function main() {
     const remaining = opts.all ? eligible.length : Math.max(0, opts.limit - (totalOk + totalFail));
     const batch = opts.caseIds ? eligible.slice(0, remaining) : orderCases(eligible).slice(0, remaining);
 
-    console.log(
-      `GCP full-stack: ${gcpMap.size} | local match: ${localCases.length} | claude done: ${Object.keys(checkpoint.completed).length} | eligible: ${eligible.length} (skipped ${skippedDone} done, ${skippedCodex} codex-done, ${skippedManual} manual) | shard=${[...opts.modalities].join(",")} | model=${opts.model} | concurrency=${opts.concurrency}`
-    );
+    const statusLine = `GCP full-stack: ${gcpMap.size} | local match: ${localCases.length} | claude done: ${Object.keys(checkpoint.completed).length} | eligible: ${eligible.length} (skipped ${skippedDone} done, ${skippedCodex} codex-done, ${skippedManual} manual) | shard=${[...opts.modalities].join(",")} | model=${opts.model} | concurrency=${opts.concurrency}`;
+    // Quiet idle polling: only print when the picture changes (or every ~hour).
+    if (batch.length > 0 || statusLine !== lastStatusLine || idleRounds % 120 === 0) {
+      console.log(statusLine);
+      lastStatusLine = statusLine;
+    }
 
     if (batch.length === 0) {
       if (opts.watchGcp) {
         idleRounds += 1;
-        console.log(`[watch-gcp] no eligible cases yet (idle ${idleRounds}); waiting 30s...`);
         await new Promise((r) => setTimeout(r, 30_000));
         continue;
       }
@@ -605,7 +608,7 @@ async function main() {
             console.error(`[w${n}] AUTH ${c.id}: ${msg}`);
           } else if (err instanceof ClaudeLimitError) {
             limitHit = true;
-            console.error(`[w${n}] LIMIT ${c.id}: ${msg} (case NOT marked failed; backing off 10 min)`);
+            console.error(`[w${n}] LIMIT ${c.id}: ${msg} (case NOT marked failed; backing off 5 min)`);
           } else {
             checkpoint.failed[c.id] = {
               caseId: c.id,
@@ -634,7 +637,7 @@ async function main() {
     if (authDead) break;
     if (limitHit) {
       if (!opts.watchGcp) break;
-      await new Promise((r) => setTimeout(r, 600_000));
+      await new Promise((r) => setTimeout(r, 300_000));
       continue;
     }
     if (!opts.watchGcp) break;
