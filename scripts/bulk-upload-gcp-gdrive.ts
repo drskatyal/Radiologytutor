@@ -328,7 +328,7 @@ function saveDriveIndex(force = false): void {
 
 let globalBackoffUntil = 0;
 let activeGdriveCalls = 0;
-const MAX_CONCURRENT_GDRIVE = 3;
+const MAX_CONCURRENT_GDRIVE = Math.max(2, Number(process.env.GDRIVE_MAX_CONCURRENT ?? "14"));
 const gdriveWaitQueue: Array<() => void> = [];
 
 async function acquireGdriveSlot(): Promise<void> {
@@ -2347,15 +2347,23 @@ async function main(): Promise<void> {
     if (m === "CR" || m === "DX") return "cr";
     return "ct";
   };
+  const GIANT_FILE_COUNT = Number(process.env.GIANT_STUDY_FILES ?? "2500");
   const lanes: Array<{ name: string; items: QueuedCase[]; cursor: number; workers: number }> =
     interleave
       ? (["ct", "mr", "cr"] as const)
-          .map((name) => ({
-            name,
-            items: queue.filter((q) => laneOf(q.item) === name),
-            cursor: 0,
-            workers: laneConc[name],
-          }))
+          .map((name) => {
+            const laneItems = queue.filter((q) => laneOf(q.item) === name);
+            // Defer giant studies (> GIANT_FILE_COUNT files) to the tail of each lane so the many
+            // small/medium cases flow first (stable partition keeps priority order inside each group).
+            const small = laneItems.filter((q) => (q.item.dicomFileCount ?? 0) <= GIANT_FILE_COUNT);
+            const giant = laneItems.filter((q) => (q.item.dicomFileCount ?? 0) > GIANT_FILE_COUNT);
+            return {
+              name,
+              items: [...small, ...giant],
+              cursor: 0,
+              workers: laneConc[name],
+            };
+          })
           .filter((l) => l.items.length > 0 && l.workers > 0)
       : [{ name: "all", items: queue, cursor: 0, workers: concurrency }];
   console.log(
