@@ -95,6 +95,52 @@ const STAGING_ROOT = join(WORK_ROOT, "drive-staging");
 const GDRIVE_INDEX_PATH = join(WORK_ROOT, "gdrive-file-index.json");
 const BACKUP_CHECKPOINT_PATH = join(WORK_ROOT, "gcp-upload-checkpoint.json");
 const FULLSTACK_CHECKPOINT_PATH = join(WORK_ROOT, "gcp-fullstack-checkpoint.json");
+
+// Parallel multipart STOW-RS batches per study (tunable via --batch-concurrency / env).
+let BATCH_CONCURRENCY = Math.max(1, Number(process.env.STOW_BATCH_CONCURRENCY ?? "3"));
+
+function createUploadPool(limit: number) {
+  const inflight = new Set<Promise<void>>();
+  let firstErr: Error | null = null;
+  return {
+    async submit(fn: () => Promise<void>): Promise<void> {
+      if (firstErr) throw firstErr;
+      while (inflight.size >= limit) await Promise.race(Array.from(inflight));
+      if (firstErr) throw firstErr;
+      const p: Promise<void> = fn()
+        .catch((e) => {
+          if (!firstErr) firstErr = e instanceof Error ? e : new Error(String(e));
+        })
+        .finally(() => {
+          inflight.delete(p);
+        });
+      inflight.add(p);
+    },
+    async drain(): Promise<void> {
+      await Promise.all(Array.from(inflight));
+      if (firstErr) throw firstErr;
+    },
+  };
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolveP, rejectP) => {
+    const t = setTimeout(
+      () => rejectP(new Error(`case watchdog timeout after ${Math.round(ms / 60000)} min: ${label}`)),
+      ms
+    );
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolveP(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        rejectP(e);
+      }
+    );
+  });
+}
 const CHECKPOINT_PATH = resolve(
   process.env.GCP_CHECKPOINT_PATH ??
     join(process.cwd(), ".local-data", "gcp-upload-checkpoint.json")
@@ -470,9 +516,16 @@ async function lsDriveFolder(folderId: string, forceRefresh = false): Promise<Dr
   return p;
 }
 
-async function downloadDriveFile(fileId: string, outPath: string): Promise<void> {
+async function downloadDriveFile(
+  fileId: string,
+  outPath: string,
+  sizeBytes?: number
+): Promise<void> {
   mkdirSync(dirname(outPath), { recursive: true });
-  await runGdriveReadonly(["readonly", "download", fileId, "--out", outPath], 300_000);
+  // Hard per-download timeout: 180s floor, scaled by size (~3s/MB), capped at 30 min.
+  const mb = (sizeBytes ?? 0) / (1024 * 1024);
+  const timeoutMs = Math.min(30 * 60_000, Math.max(180_000, 60_000 + Math.round(mb * 3000)));
+  await runGdriveReadonly(["readonly", "download", fileId, "--out", outPath], timeoutMs);
   if (!existsSync(outPath) || statSync(outPath).size === 0) {
     throw new Error(`Downloaded file missing or empty: ${outPath}`);
   }
@@ -643,7 +696,7 @@ async function downloadFileBatch(
       const safeId = item.entry.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 16);
       const outPath = join(outDir, `${num}_${safeId}.dcm`);
       try {
-        await downloadDriveFile(item.entry.id, outPath);
+        await downloadDriveFile(item.entry.id, outPath, item.entry.size);
         downloaded.push(outPath);
       } catch {
         // Ignore single corrupt/unreadable file; remaining slices will carry the case
@@ -833,6 +886,7 @@ async function stowBatchHealthcare(
       try {
         const res = await fetch(`${HEALTHCARE_ROOT}/studies`, {
           method: "POST",
+          signal: AbortSignal.timeout(90_000),
           headers: {
             Authorization: `Bearer ${getBearerToken()}`,
             "Content-Type": `multipart/related; type="application/dicom"; boundary=${boundary}`,
@@ -845,7 +899,7 @@ async function stowBatchHealthcare(
           break;
         }
         const txt = await res.text().catch(() => "");
-        if (res.status === 401) cachedToken = null;
+        if (res.status === 401 || res.status === 403) cachedToken = null;
         lastErr = new Error(`STOW batch HTTP ${res.status}: ${txt.slice(0, 240)}`);
       } catch (e) {
         lastErr = e instanceof Error ? e : new Error(String(e));
@@ -1046,7 +1100,7 @@ async function processOneCaseFullStudy(
       // Always prefer full dicoms.zip in --full-study mode (single API call -> full study!)
       if (zips[0]) {
         const zipPath = join(caseStageDir, "dicoms.zip");
-        await downloadDriveFile(zips[0].id, zipPath);
+        await downloadDriveFile(zips[0].id, zipPath, zips[0].size);
         activeZip = new AdmZip(zipPath);
         const entries = activeZip
           .getEntries()
@@ -1191,6 +1245,7 @@ async function processOneCaseFullStudy(
     let lastDeidReport = null;
 
     const STOW_SLICE_BATCH = 15;
+    const uploadPool = createUploadPool(BATCH_CONCURRENCY);
     for (const sGroup of rankedSeries) {
       let mappedSeriesUid = "";
       let uploadedInSeries = 0;
@@ -1228,9 +1283,10 @@ async function processOneCaseFullStudy(
         }
 
         if (deidChunk.length > 0) {
-          await stowBatchHealthcare(deidChunk, STOW_SLICE_BATCH);
-          uploadedInSeries += deidChunk.length;
-          totalUploadedSlices += deidChunk.length;
+          const chunkToUpload = deidChunk;
+          await uploadPool.submit(() => stowBatchHealthcare(chunkToUpload, STOW_SLICE_BATCH));
+          uploadedInSeries += chunkToUpload.length;
+          totalUploadedSlices += chunkToUpload.length;
         }
       }
 
@@ -1247,6 +1303,9 @@ async function processOneCaseFullStudy(
         });
       }
     }
+
+    // Wait for every in-flight parallel STOW-RS batch (throws if any batch ultimately failed)
+    await uploadPool.drain();
 
     if (totalUploadedSlices === 0 || !studyUID || orderedSeriesUIDs.length === 0) {
       throw new Error("All slices failed de-identification gate.");
@@ -1441,7 +1500,7 @@ async function processOneCaseFromDrive(
 
       if (useZip && bestZip) {
         const zipPath = join(caseStageDir, "dicoms.zip");
-        await downloadDriveFile(bestZip.id, zipPath);
+        await downloadDriveFile(bestZip.id, zipPath, bestZip.size);
         const rawBuffers = loadRawBuffersFromZip(zipPath, targetCandidates);
         const res = filterAndRankRawBuffers(rawBuffers, targetSlices);
         slices = res.slices;
@@ -2067,7 +2126,9 @@ async function main(): Promise<void> {
 
   const fullStudy = hasFlag("--full-study");
   const force = hasFlag("--force");
-  const noGDrive = hasFlag("--no-g-drive");
+  // G:\ (Drive File Stream) fast-path is OPT-IN only (`--use-g-drive`). A hung G:\ mount blocks
+  // synchronous fs calls (existsSync/readdirSync) forever and silently freezes the whole daemon.
+  const noGDrive = !hasFlag("--use-g-drive");
   const caseIdsArg = arg("--case-ids", "").trim();
   const explicitCaseIds = caseIdsArg
     ? caseIdsArg
@@ -2085,6 +2146,18 @@ async function main(): Promise<void> {
   const wave1Only = hasFlag("--wave1-only");
   const skipFailed = hasFlag("--skip-failed");
   const dryRun = hasFlag("--dry-run");
+
+  // Parallel multipart STOW-RS batches per study + 3-lane interleaved modality queues
+  BATCH_CONCURRENCY = Math.max(1, Math.min(8, Number(arg("--batch-concurrency", String(BATCH_CONCURRENCY)))));
+  const interleave = fullStudy && !hasFlag("--no-interleave");
+  const laneArg = arg("--lane-concurrency", "ct=4,mr=4,cr=4");
+  const laneConc: Record<"ct" | "mr" | "cr", number> = { ct: 4, mr: 4, cr: 4 };
+  for (const part of laneArg.split(",")) {
+    const [k, v] = part.split("=");
+    const n = Math.max(0, Math.min(8, Number(v)));
+    if ((k === "ct" || k === "mr" || k === "cr") && Number.isFinite(n)) laneConc[k] = n;
+  }
+  const caseTimeoutMs = Math.max(10, Number(arg("--case-timeout-min", "120"))) * 60_000;
 
   mkdirSync(WORK_ROOT, { recursive: true });
   mkdirSync(STAGING_ROOT, { recursive: true });
@@ -2128,7 +2201,7 @@ async function main(): Promise<void> {
 
   console.log(
     `[bulk-upload-gcp-gdrive] mode=${fullStudy ? "FULL-STUDY (all diagnostic series + scouts, 0 slice cap)" : "standard"} target=${HEALTHCARE_ROOT}\n` +
-      `  account=${GDRIVE_ACCOUNT} | rootFolder=${ROOT_DRIVE_FOLDER_ID} | gDriveFastPath=${!noGDrive && existsSync(DEFAULT_DRIVE_ROOT)}\n` +
+      `  account=${GDRIVE_ACCOUNT} | rootFolder=${ROOT_DRIVE_FOLDER_ID} | gDriveFastPath=${!noGDrive}\n` +
       `  staging=${STAGING_ROOT} | index=${GDRIVE_INDEX_PATH}` +
       (fullStudy ? ` | fullstackCp=${FULLSTACK_CHECKPOINT_PATH}` : "") +
       `\n  catalog=${catalog.cases.length} | main_in_gcp=${completedIds.size}` +
@@ -2170,7 +2243,6 @@ async function main(): Promise<void> {
   let failCount = 0;
   let consecutiveAuthErrors = 0;
   let abortedForAuth = false;
-  let cursor = 0;
   let sinceLastSync = 0;
   let syncInFlight: Promise<void> | null = null;
   const startedAt = Date.now();
@@ -2184,16 +2256,23 @@ async function main(): Promise<void> {
     });
   };
 
-  async function worker(workerId: number): Promise<void> {
+  async function worker(
+    workerId: number,
+    lane: { name: string; items: QueuedCase[]; cursor: number }
+  ): Promise<void> {
     while (true) {
       if (abortedForAuth) return;
-      const idx = cursor++;
-      if (idx >= queue.length) return;
-      const { item, wave } = queue[idx]!;
+      const idx = lane.cursor++;
+      if (idx >= lane.items.length) return;
+      const { item, wave } = lane.items[idx]!;
       const t0 = Date.now();
       try {
         const entry = fullStudy
-          ? await processOneCaseFullStudy(item, orgId, noGDrive)
+          ? await withTimeout(
+              processOneCaseFullStudy(item, orgId, noGDrive),
+              caseTimeoutMs,
+              item.id
+            )
           : await processOneCaseFromDrive(item, orgId, maxSlices, maxCandidates);
         consecutiveAuthErrors = 0;
         cp.completed[item.id] = entry;
@@ -2262,7 +2341,34 @@ async function main(): Promise<void> {
     }
   }
 
-  await Promise.all(Array.from({ length: concurrency }, (_, i) => worker(i + 1)));
+  const laneOf = (c: DriveCatalogCase): "ct" | "mr" | "cr" => {
+    const m = c.modality.toUpperCase();
+    if (m === "MR") return "mr";
+    if (m === "CR" || m === "DX") return "cr";
+    return "ct";
+  };
+  const lanes: Array<{ name: string; items: QueuedCase[]; cursor: number; workers: number }> =
+    interleave
+      ? (["ct", "mr", "cr"] as const)
+          .map((name) => ({
+            name,
+            items: queue.filter((q) => laneOf(q.item) === name),
+            cursor: 0,
+            workers: laneConc[name],
+          }))
+          .filter((l) => l.items.length > 0 && l.workers > 0)
+      : [{ name: "all", items: queue, cursor: 0, workers: concurrency }];
+  console.log(
+    `[bulk-upload-gcp-gdrive] lanes: ${lanes
+      .map((l) => `${l.name}=${l.items.length} cases x${l.workers}`)
+      .join(" | ")} | batchConcurrency=${BATCH_CONCURRENCY} | caseTimeout=${Math.round(caseTimeoutMs / 60000)}min`
+  );
+  let workerSeq = 0;
+  await Promise.all(
+    lanes.flatMap((lane) =>
+      Array.from({ length: lane.workers }, () => worker(++workerSeq, lane))
+    )
+  );
 
   saveCheckpoint(cp);
   if (fcp) saveFullStackCheckpoint(fcp);
