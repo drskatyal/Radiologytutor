@@ -127,7 +127,10 @@ export interface RendererEnv {
 
 let activeRenders = 0;
 const renderWaiters: Array<() => void> = [];
-async function withRenderSlot<T>(fn: () => Promise<T>, max = 2): Promise<T> {
+async function withRenderSlot<T>(
+  fn: () => Promise<T>,
+  max = Number(process.env.FULLSTACK_RENDER_SLOTS) || 3
+): Promise<T> {
   if (activeRenders >= max) await new Promise<void>((r) => renderWaiters.push(r));
   activeRenders += 1;
   try {

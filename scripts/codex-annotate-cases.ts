@@ -288,6 +288,7 @@ interface CliOptions {
   timeoutMs: number;
   dryRun: boolean;
   fullStack: boolean;
+  checkpoint?: string;
 }
 
 function parseArgs(argv: string[]): CliOptions {
@@ -326,6 +327,9 @@ function parseArgs(argv: string[]): CliOptions {
     } else if (a === "--model") {
       const m = (next() ?? "").trim();
       if (m) opts.model = m;
+    } else if (a === "--checkpoint") {
+      const p = (next() ?? "").trim();
+      if (p) opts.checkpoint = resolve(p);
     } else if (a === "--out-dir") {
       const d = (next() ?? "").trim();
       if (d) opts.outDir = resolve(d);
@@ -1565,7 +1569,13 @@ async function runFullStackMain(opts: CliOptions) {
   const schema2 = writeSchemaFile(schemaDir, "fullstack-stage2.json", STAGE2_SCHEMA);
   const schemaPaths: Record<number, string> = { 1: schema1, 2: schema2 };
 
-  let ownCp = loadFullStackCheckpoint(FULLSTACK_CODEX_CHECKPOINT);
+  // Parallel Codex daemons (e.g. CT + X-ray) each write their own checkpoint via --checkpoint.
+  const ownPath = opts.checkpoint ? resolve(opts.checkpoint) : FULLSTACK_CODEX_CHECKPOINT;
+  const siblingPaths = [
+    FULLSTACK_CODEX_CHECKPOINT,
+    join(WORK_TMP_ROOT, "codex-xr-fullstack-checkpoint.json"),
+  ].filter((p) => resolve(p).toLowerCase() !== ownPath.toLowerCase());
+  let ownCp = loadFullStackCheckpoint(ownPath);
   // Shard (per coordinator #124): Codex owns CT + X-Ray (incl. Lines & Tubes / Anatomical Variants);
   // Claude owns MR; Neon owns Rare 25. Override with --modality (e.g. `--modality MR` to take over).
   const modalitySpec = opts.modality ?? "CT,CR,DX";
@@ -1590,7 +1600,11 @@ async function runFullStackMain(opts: CliOptions) {
     const fsMap = loadFullStackGcpMap();
     const claudeCp = loadFullStackCheckpoint(FULLSTACK_CLAUDE_CHECKPOINT);
     const neonCp = loadFullStackCheckpoint(join(WORK_TMP_ROOT, "neon-fullstack-checkpoint.json"));
-    ownCp = { ...loadFullStackCheckpoint(FULLSTACK_CODEX_CHECKPOINT), failed: ownCp.failed };
+    ownCp = { ...loadFullStackCheckpoint(ownPath), failed: ownCp.failed };
+    const siblingDone = new Set<string>();
+    for (const sp of siblingPaths) {
+      for (const k of Object.keys(loadFullStackCheckpoint(sp).completed)) siblingDone.add(k);
+    }
     const localCases = loadLocalCases(fsMap);
     const eligible = localCases.filter((c) => {
       if (opts.caseIds && !opts.caseIds.has(c.id)) return false;
@@ -1598,7 +1612,7 @@ async function runFullStackMain(opts: CliOptions) {
       if (hasManualAnnotations(c)) return false;
       if (!c.rawReport || c.rawReport.trim().length < 20) return false;
       if (!includeRare25 && (c.tags ?? []).some((t) => t.toLowerCase().includes("rare 25"))) return false;
-      if (!opts.force && (ownCp.completed[c.id] || claudeCp.completed[c.id] || neonCp.completed[c.id])) return false;
+      if (!opts.force && (ownCp.completed[c.id] || claudeCp.completed[c.id] || neonCp.completed[c.id] || siblingDone.has(c.id))) return false;
       if (!opts.force && !opts.retryFailed && ownCp.failed[c.id]) return false;
       return true;
     });
@@ -1610,7 +1624,7 @@ async function runFullStackMain(opts: CliOptions) {
     );
 
     if (batch.length === 0) {
-      if (opts.watchGcp && idle < 240) {
+      if (opts.watchGcp && idle < 20_000) {
         idle += 1;
         maybeSync(true);
         await new Promise((r) => setTimeout(r, 30_000));
@@ -1690,7 +1704,7 @@ async function runFullStackMain(opts: CliOptions) {
             findings: result.findings,
           };
           delete ownCp.failed[c.id];
-          saveFullStackCheckpoint(FULLSTACK_CODEX_CHECKPOINT, ownCp);
+          saveFullStackCheckpoint(ownPath, ownCp);
           totalOk += 1;
           done += 1;
           sinceSync += 1;
@@ -1721,7 +1735,7 @@ async function runFullStackMain(opts: CliOptions) {
   maybeSync(true);
   if (syncInFlight) await syncInFlight;
   console.log(
-    `\nDONE full-stack Codex run in ${((Date.now() - started) / 1000).toFixed(0)}s | ok=${totalOk} | failed=${totalFail} | total_fullstack=${Object.keys(ownCp.completed).length} | checkpoint=${FULLSTACK_CODEX_CHECKPOINT}`
+    `\nDONE full-stack Codex run in ${((Date.now() - started) / 1000).toFixed(0)}s | ok=${totalOk} | failed=${totalFail} | total_fullstack=${Object.keys(ownCp.completed).length} | checkpoint=${ownPath}`
   );
   if (totalOk === 0 && totalFail > 0) process.exit(1);
 }

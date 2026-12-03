@@ -386,7 +386,7 @@ async function main() {
     process.platform === "win32"
       ? "D:\\radlearn-codex-tmp\\codex-annotations-checkpoint.json"
       : "",
-    ...["codex", "claude", "neon"].map((p) =>
+    ...["codex", "codex-xr", "claude", "neon"].map((p) =>
       process.platform === "win32"
         ? `D:\\flowrad-codex-work\\${p}-fullstack-checkpoint.json`
         : ""
