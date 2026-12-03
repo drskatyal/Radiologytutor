@@ -2348,18 +2348,36 @@ async function main(): Promise<void> {
     return "ct";
   };
   const GIANT_FILE_COUNT = Number(process.env.GIANT_STUDY_FILES ?? "2500");
+
+  // Classify every queued case: studies that ship a `dicoms.zip` need ONE Drive call and stream
+  // fast; loose `dicoms/` folders need one `gdrive download` process per file (~2.5s each, the
+  // real throughput limiter). Process zip studies FIRST, loose studies last.
+  const zipCaseIds = new Set<string>();
+  if (interleave) {
+    // The catalog already records the source type per case (`dicomSource`: "dicoms.zip" | "dicoms"),
+    // so no extra Drive API calls are needed to classify.
+    for (const q of queue) {
+      if (/zip/i.test(String((q.item as { dicomSource?: string }).dicomSource ?? ""))) {
+        zipCaseIds.add(q.item.id);
+      }
+    }
+    console.log(
+      `[bulk-upload-gcp-gdrive] classified: ${zipCaseIds.size} zip studies (fast, first) / ${queue.length - zipCaseIds.size} loose-file studies (late)`
+    );
+  }
+
   const lanes: Array<{ name: string; items: QueuedCase[]; cursor: number; workers: number }> =
     interleave
       ? (["ct", "mr", "cr"] as const)
           .map((name) => {
             const laneItems = queue.filter((q) => laneOf(q.item) === name);
-            // Defer giant studies (> GIANT_FILE_COUNT files) to the tail of each lane so the many
-            // small/medium cases flow first (stable partition keeps priority order inside each group).
-            const small = laneItems.filter((q) => (q.item.dicomFileCount ?? 0) <= GIANT_FILE_COUNT);
-            const giant = laneItems.filter((q) => (q.item.dicomFileCount ?? 0) > GIANT_FILE_COUNT);
+            const zips = laneItems.filter((q) => zipCaseIds.has(q.item.id));
+            const loose = laneItems.filter((q) => !zipCaseIds.has(q.item.id));
+            const small = loose.filter((q) => (q.item.dicomFileCount ?? 0) <= GIANT_FILE_COUNT);
+            const giant = loose.filter((q) => (q.item.dicomFileCount ?? 0) > GIANT_FILE_COUNT);
             return {
               name,
-              items: [...small, ...giant],
+              items: [...zips, ...small, ...giant],
               cursor: 0,
               workers: laneConc[name],
             };
