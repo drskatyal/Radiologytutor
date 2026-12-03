@@ -471,7 +471,25 @@ async function main() {
   let authDead = false;
   const startedAt = Date.now();
   const inFlight = new Set<string>();
+  let activeWorkers = 0;
 
+  const pickEligible = (): LocalCase[] => {
+    const g = loadGcpMap(opts);
+    const others = otherAnnotatorsDone();
+    return loadLocalCases(new Set(g.keys())).filter((c) => {
+      if (inFlight.has(c.id)) return false;
+      const mod = String(c.modality ?? g.get(c.id)?.modality ?? "").toUpperCase();
+      if (!opts.modalities.has(mod)) return false;
+      if (opts.tag && !(c.tags ?? []).some((t) => t.toLowerCase().includes(opts.tag!))) return false;
+      if (!opts.includeRare25 && isRare25(c, g.get(c.id))) return false;
+      if (hasManualAnnotations(c as Case)) return false;
+      if (!c.rawReport || c.rawReport.trim().length < 20) return false;
+      if (!opts.force && checkpoint.completed[c.id]) return false;
+      if (!opts.force && others.has(c.id)) return false;
+      if (!opts.force && !opts.retryFailed && checkpoint.failed[c.id]) return false;
+      return true;
+    });
+  };
   while (!authDead) {
     const gcpMap = loadGcpMap(opts);
     const codexDone = otherAnnotatorsDone();
@@ -532,18 +550,38 @@ async function main() {
     }
 
     let nextIdx = 0;
+    const queued = new Set(batch.map((b) => b.id));
     let batchDone = 0;
     let limitHit = false;
 
     const worker = async (n: number) => {
       while (!authDead && !limitHit) {
-        const idx = nextIdx++;
-        if (idx >= batch.length) return;
+        let idx = nextIdx++;
+        if (idx >= batch.length) {
+          nextIdx = batch.length;
+          // Continuous feed: while other workers are busy (or in watch mode and
+          // work keeps landing), refill from newly uploaded cases instead of
+          // waiting for the whole batch to drain.
+          if (!opts.watchGcp || opts.caseIds) return;
+          const fresh = orderCases(pickEligible()).filter((x) => !queued.has(x.id));
+          if (fresh.length === 0) {
+            if (activeWorkers === 0) return;
+            await new Promise((r) => setTimeout(r, 15_000));
+            continue;
+          }
+          for (const f of fresh) {
+            queued.add(f.id);
+            batch.push(f);
+          }
+          idx = nextIdx++;
+          if (idx >= batch.length) continue;
+        }
         const c = batch[idx];
-        // Re-check Codex right before starting: avoid duplicate work across processes.
+        // Re-check other annotators right before starting: avoid duplicate work across processes.
         if (!opts.force && otherAnnotatorsDone().has(c.id)) {
           continue;
         }
+        activeWorkers += 1;
         inFlight.add(c.id);
         const gcp = gcpMap.get(c.id);
         const t0 = Date.now();
@@ -622,6 +660,7 @@ async function main() {
             );
           }
         } finally {
+          activeWorkers -= 1;
           inFlight.delete(c.id);
           try {
             rmSync(caseDir, { recursive: true, force: true });
@@ -631,7 +670,10 @@ async function main() {
     };
 
     await Promise.all(
-      Array.from({ length: Math.min(opts.concurrency, batch.length) }, (_, i) => worker(i + 1))
+      Array.from(
+        { length: opts.watchGcp && !opts.caseIds ? opts.concurrency : Math.min(opts.concurrency, batch.length) },
+        (_, i) => worker(i + 1)
+      )
     );
 
     if (authDead) break;
