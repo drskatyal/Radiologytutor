@@ -1,0 +1,13 @@
+name = "flowrad-dicom-cdn"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+account_id = "60d7bb2aef01986dee5c4102831e7459"
+
+[[r2_buckets]]
+binding = "DICOM_BUCKET"
+bucket_name = "radlearn-dicom-cdn"
+
+[vars]
+ORIGIN_BASE_URL = "https://learn.flowrad.ai"
+ALLOWED_ORIGINS = "https://learn.flowrad.ai,https://viewer.flowrad.ai,https://anatomy.flowrad.ai"
+DICOM_CDN_KEY_NAME = "cf-edge-v1"

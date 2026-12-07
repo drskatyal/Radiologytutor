@@ -8,6 +8,7 @@
 // and immutable, so the browser may keep them; `private` keeps them out of
 // any shared cache.
 
+import { timingSafeEqual } from "node:crypto";
 import { NextRequest } from "next/server";
 import { dicomCdnConfig } from "@/lib/dicomCdn/config";
 import {
@@ -72,9 +73,17 @@ export async function GET(req: NextRequest, ctx: { params: { path: string[] } })
   ) {
     return new Response("Not found", { status: 404 });
   }
-  const access = await authorizeStudyRead(req, study);
-  if (!access.ok) {
-    return new Response(access.status === 401 ? "Unauthorized" : "Not found", { status: access.status });
+  const originSecret = process.env.DICOM_CDN_ORIGIN_SECRET?.trim();
+  const presentedSecret = req.headers.get("x-dicom-cdn-origin-secret")?.trim() ?? "";
+  const originAuthorized =
+    Boolean(originSecret) &&
+    presentedSecret.length === originSecret!.length &&
+    timingSafeEqual(Buffer.from(presentedSecret, "utf8"), Buffer.from(originSecret!, "utf8"));
+  if (!originAuthorized) {
+    const access = await authorizeStudyRead(req, study);
+    if (!access.ok) {
+      return new Response(access.status === 401 ? "Unauthorized" : "Not found", { status: access.status });
+    }
   }
   // A single `bytes=a-b` range: the viewer fetches the slice on screen out of
   // its chunk before the rest (offsets come from the bundle index).

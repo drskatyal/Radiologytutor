@@ -23,6 +23,7 @@ export const ENV_SCHEMA = {
   DEMO_AUTH_ENABLED: { kind: "plain", requiredInProduction: false },
   DEMO_AUTH_MAX_ROLE: { kind: "plain", requiredInProduction: false },
   DICOM_CDN_BUILD: { kind: "plain", requiredInProduction: false },
+  DICOM_CDN_ORIGIN_SECRET: { kind: "secret", requiredInProduction: false },
   IDENTITY_API_KEY: { kind: "plain", requiredInProduction: false },
   IDENTITY_PROJECT_ID: { kind: "plain", requiredInProduction: false },
   IDENTITY_AUTH_DOMAIN: { kind: "plain", requiredInProduction: false },
