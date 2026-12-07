@@ -5,6 +5,7 @@ import { assertNoPhi } from "./phiGuard";
 import { assertGeminiCapability, stripDeprecatedSampling } from "./geminiPolicy";
 import { hashContent } from "./findingContent";
 import type { GeminiRequestMetadata } from "./geminiMetadata";
+import { gcpAccessToken } from "./gcpAuth";
 import { ttsAudioToWav, TtsAudioError } from "./tts.wav";
 export { GeminiCapabilityError } from "./geminiPolicy";
 // ============================================================================
@@ -99,59 +100,120 @@ function backoffMs(attempt: number): number {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+interface VertexConfig {
+  project: string;
+  location: string;
+}
+
+function vertexConfig(): VertexConfig | null {
+  const flag = process.env.GOOGLE_GENAI_USE_VERTEXAI?.trim().toLowerCase();
+  if (flag !== "1" && flag !== "true") return null;
+  const project =
+    process.env.VERTEX_PROJECT?.trim() ||
+    process.env.HEALTHCARE_PROJECT?.trim() ||
+    process.env.GOOGLE_CLOUD_PROJECT?.trim();
+  if (!project) return null;
+  const location = process.env.VERTEX_LOCATION?.trim() || "global";
+  return { project, location };
+}
+
+function vertexEndpoint(cfg: VertexConfig, model: string): string {
+  const host =
+    cfg.location === "global"
+      ? "https://aiplatform.googleapis.com"
+      : `https://${cfg.location}-aiplatform.googleapis.com`;
+  return `${host}/v1/projects/${cfg.project}/locations/${cfg.location}/publishers/google/models/${model}:generateContent`;
+}
+
 /**
- * POST to a Gemini model endpoint with a deadline and bounded retries.
+ * POST to a Gemini model endpoint (Vertex AI when enabled, with AI Studio fallback)
+ * with a deadline and bounded retries.
  * Throws a message that names the status but NOT the upstream body — callers
  * log the detail server-side and return something generic to the client.
  */
 async function callGemini(
   model: string,
-  key: string,
+  key: string | null,
   body: unknown,
   timeoutMs = REQUEST_TIMEOUT_MS,
   apiSurface: GeminiRequestMetadata["apiSurface"] = "generateContent"
 ): Promise<Response> {
   assertNoPhi(body);
-  let lastStatus = 0;
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await fetch(apiSurface === "interactions" ? `${API_BASE}/interactions` : `${API_BASE}/models/${model}:generateContent`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": key,
-        },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
-      if (res.ok) return res;
+  const vertex = apiSurface === "generateContent" ? vertexConfig() : null;
+  const targets: Array<{ kind: "vertex"; cfg: VertexConfig } | { kind: "studio"; key: string }> = [];
+  if (vertex) targets.push({ kind: "vertex", cfg: vertex });
+  if (key) targets.push({ kind: "studio", key });
+  if (targets.length === 0) {
+    throw new Error(
+      "GEMINI_API_KEY is not set and Vertex AI is not configured."
+    );
+  }
 
-      lastStatus = res.status;
-      const detail = await res.text().catch(() => "");
-      if (!isRetryable(res.status) || attempt === MAX_ATTEMPTS) {
-        console.error(`[gemini] ${model} -> ${res.status}: ${detail.slice(0, 500)}`);
-        throw new GeminiApiError(model, res.status);
-      }
-      console.warn(`[gemini] ${model} -> ${res.status}, retrying (${attempt}/${MAX_ATTEMPTS})`);
-    } catch (err) {
-      const aborted = err instanceof Error && err.name === "AbortError";
-      if (err instanceof GeminiApiError) {
-        throw err;
-      }
-      if (attempt === MAX_ATTEMPTS) {
-        throw new Error(
-          aborted
-            ? `Gemini request timed out after ${timeoutMs}ms`
-            : `Gemini request failed: network error`
+  let lastStatus = 0;
+  for (let t = 0; t < targets.length; t++) {
+    const target = targets[t]!;
+    const hasFallbackTarget = t < targets.length - 1;
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        let url: string;
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        if (target.kind === "vertex") {
+          url = vertexEndpoint(target.cfg, model);
+          headers["Authorization"] = `Bearer ${await gcpAccessToken()}`;
+        } else {
+          url =
+            apiSurface === "interactions"
+              ? `${API_BASE}/interactions`
+              : `${API_BASE}/models/${model}:generateContent`;
+          headers["x-goog-api-key"] = target.key;
+        }
+        const res = await fetch(url, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        });
+        if (res.ok) return res;
+
+        lastStatus = res.status;
+        const detail = await res.text().catch(() => "");
+        if (!isRetryable(res.status) || attempt === MAX_ATTEMPTS) {
+          console.error(
+            `[gemini:${target.kind}] ${model} -> ${res.status}: ${detail.slice(0, 500)}`
+          );
+          if (hasFallbackTarget) {
+            console.warn(`[gemini] ${model} falling back from ${target.kind} (${res.status}) to AI Studio`);
+            break;
+          }
+          throw new GeminiApiError(model, res.status);
+        }
+        console.warn(
+          `[gemini:${target.kind}] ${model} -> ${res.status}, retrying (${attempt}/${MAX_ATTEMPTS})`
         );
+      } catch (err) {
+        const aborted = err instanceof Error && err.name === "AbortError";
+        if (err instanceof GeminiApiError) {
+          throw err;
+        }
+        if (attempt === MAX_ATTEMPTS) {
+          if (hasFallbackTarget) {
+            console.warn(`[gemini] ${model} ${target.kind} failed, falling back to AI Studio`);
+            break;
+          }
+          throw new Error(
+            aborted
+              ? `Gemini request timed out after ${timeoutMs}ms`
+              : `Gemini request failed: network error`
+          );
+        }
+        console.warn(`[gemini:${target.kind}] ${model} attempt ${attempt} failed, retrying`);
+      } finally {
+        clearTimeout(timer);
       }
-      console.warn(`[gemini] ${model} attempt ${attempt} failed, retrying`);
-    } finally {
-      clearTimeout(timer);
+      await sleep(backoffMs(attempt));
     }
-    await sleep(backoffMs(attempt));
   }
   throw new GeminiApiError(model, lastStatus || 500);
 }
@@ -230,8 +292,12 @@ export interface GeminiResult {
   modelMetadata: GeminiRequestMetadata;
 }
 
+function optionalKey(): string | null {
+  return process.env.GEMINI_API_KEY?.trim() || null;
+}
+
 function requireKey(): string {
-  const key = process.env.GEMINI_API_KEY;
+  const key = optionalKey();
   if (!key) {
     throw new Error(
       "GEMINI_API_KEY is not set. Copy .env.example to .env.local and add your Google AI Studio key."
@@ -240,9 +306,9 @@ function requireKey(): string {
   return key;
 }
 
-/** Whether a Gemini key is configured. Lets routes degrade gracefully. */
+/** Whether Vertex AI or a Gemini API key is configured. Lets routes degrade gracefully. */
 export function geminiConfigured(): boolean {
-  return Boolean(process.env.GEMINI_API_KEY);
+  return Boolean(optionalKey() || vertexConfig());
 }
 
 /** Normalize only at the transport boundary; internal callers may use either form. */
@@ -329,7 +395,7 @@ export async function generate(opts: GenerateOptions): Promise<GeminiResult> {
     const attemptOpts = googleSearch === Boolean(opts.googleSearch) ? opts : { ...opts, googleSearch };
     const body = buildGenerateRequest(attemptOpts, model);
     try {
-      const res = await callGemini(model, requireKey(), body, opts.timeoutMs);
+      const res = await callGemini(model, optionalKey(), body, opts.timeoutMs);
       const data = await res.json();
       const candidate = data?.candidates?.[0];
       const parts: GeminiPart[] = candidate?.content?.parts ?? [];
