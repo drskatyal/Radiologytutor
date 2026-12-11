@@ -779,6 +779,17 @@ export default function StudentSession({
             >
               <AgentOrb state={s.orbState} level={s.micLevel} size="sm" />
             </button>
+            {s.orbState === "speaking" && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={s.onStopSpeaking}
+                aria-label="Pause audio reading"
+                title="Stop audio reading"
+              >
+                Pause audio
+              </Button>
+            )}
             <MicButton
                 holdToTalk onCancel={() => s.onMicCancel()}
               size="sm"

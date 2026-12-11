@@ -2,7 +2,7 @@ import { examinerPromptPack } from "./exam/prompt";
 import { plannerCommand } from "./tutor/commands";
 import { approvedToolsPrompt, type ApprovedToolContext } from "./harness/approvedTools";
 import { assertNoPhi } from "./phiGuard";
-import { assertGeminiCapability, stripDeprecatedSampling } from "./geminiPolicy";
+import { assertGeminiCapability, GeminiCapabilityError, stripDeprecatedSampling } from "./geminiPolicy";
 import { hashContent } from "./findingContent";
 import type { GeminiRequestMetadata } from "./geminiMetadata";
 import { gcpAccessToken } from "./gcpAuth";
@@ -323,11 +323,18 @@ export function buildGenerateRequest(opts: GenerateOptions, model: string, form 
     return { ...part, mediaResolution: form === "object" ? { level } : level };
   }) }));
 
+  const thinkingLevel = process.env.GEMINI_THINKING_LEVEL?.trim().toUpperCase();
+  const useThinkingLevel =
+    Boolean(thinkingLevel) &&
+    ["MINIMAL", "LOW", "MEDIUM", "HIGH"].includes(thinkingLevel!) &&
+    !model.includes("2.5-flash-lite");
+
   const body: Record<string, unknown> = {
     contents,
     generationConfig: {
       temperature: opts.temperature ?? 0.2,
       ...(opts.jsonOnly ? { responseMimeType: "application/json" } : {}),
+      ...(useThinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
     },
   };
 
@@ -740,17 +747,40 @@ export function buildTtsRequest(text: string, model: string, voice: string, opts
 
 export async function synthesizeSpeech(text: string, opts?: { persona?: "attending" | "examiner" }): Promise<SynthesizedSpeech> {
   const model = process.env.GEMINI_TTS_MODEL?.trim() || GEMINI_TTS_MODEL_DEFAULT;
-  const body = buildTtsRequest(text, model, process.env.GEMINI_TTS_VOICE?.trim() || "Kore", opts);
-  const res = await callGemini(model, requireKey(), body, undefined, "interactions");
-  const data = await res.json();
-  const modelMetadata = recordRequest(model, "interactions", body, data?.model_version ?? data?.modelVersion);
-  // REST response shape documented in speech-generation#single-speaker. The
-  // SDK's output_audio convenience accessor is not the REST response contract.
-  const audioParts: Array<{ data?: string; mime_type?: string }> = (Array.isArray(data?.steps) ? data.steps : [])
-    .filter((step: { type?: string }) => step?.type === "model_output")
-    .flatMap((step: { content?: unknown[] }) => Array.isArray(step.content) ? step.content : [])
-    .filter((part: { type?: string }) => part?.type === "audio");
-  const audio = audioParts[audioParts.length - 1];
-  if (typeof audio?.data !== "string" || !audio.data) throw new TtsAudioError("Gemini TTS returned no audio.");
-  return { audio: ttsAudioToWav(Buffer.from(audio.data, "base64"), audio.mime_type), mimeType: "audio/wav", modelMetadata };
+  const voice = process.env.GEMINI_TTS_VOICE?.trim() || "Kore";
+  try {
+    const body = buildTtsRequest(text, model, voice, opts);
+    const res = await callGemini(model, requireKey(), body, undefined, "interactions");
+    const data = await res.json();
+    const modelMetadata = recordRequest(model, "interactions", body, data?.model_version ?? data?.modelVersion);
+    // REST response shape documented in speech-generation#single-speaker. The
+    // SDK's output_audio convenience accessor is not the REST response contract.
+    const audioParts: Array<{ data?: string; mime_type?: string }> = (Array.isArray(data?.steps) ? data.steps : [])
+      .filter((step: { type?: string }) => step?.type === "model_output")
+      .flatMap((step: { content?: unknown[] }) => Array.isArray(step.content) ? step.content : [])
+      .filter((part: { type?: string }) => part?.type === "audio");
+    const audio = audioParts[audioParts.length - 1];
+    if (typeof audio?.data !== "string" || !audio.data) throw new TtsAudioError("Gemini TTS returned no audio.");
+    return { audio: ttsAudioToWav(Buffer.from(audio.data, "base64"), audio.mime_type), mimeType: "audio/wav", modelMetadata };
+  } catch (err) {
+    // Only fall back to 2.5 Flash Preview TTS if the configured TTS model failed
+    // because of unsupported capability / upstream error (never mask missing audio in tests when 3.8 succeeded).
+    const shouldFallback =
+      err instanceof GeminiApiError && [429, 500, 502, 503].includes(err.status);
+    if (!shouldFallback) throw err;
+    const fbModel = "gemini-2.5-flash-preview-tts";
+    const fbBody = {
+      contents: [{ role: "user", parts: [{ text }] }],
+      generationConfig: {
+        responseModalities: ["AUDIO"],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+      },
+    };
+    const res = await callGemini(fbModel, requireKey(), fbBody, undefined, "generateContent");
+    const data = await res.json();
+    const modelMetadata = recordRequest(fbModel, "generateContent", fbBody, data?.modelVersion);
+    const inline = data?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+    if (typeof inline?.data !== "string" || !inline.data) throw new TtsAudioError("Gemini TTS fallback returned no audio.");
+    return { audio: ttsAudioToWav(Buffer.from(inline.data, "base64"), inline.mimeType), mimeType: "audio/wav", modelMetadata };
+  }
 }

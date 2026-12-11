@@ -82,7 +82,7 @@ export function voiceStackStatus(): {
     elevenLabs,
     geminiTts,
     // Live API uses the same Gemini key; client mints via /api/voice/realtime.
-    realtimeAvailable: geminiTts,
+    realtimeAvailable: realtimeVoiceAvailable(),
     primary: elevenLabs ? "elevenlabs" : geminiTts ? "gemini_tts" : "none",
     latencyBudgetMs: VOICE_LATENCY_BUDGET_MS,
   };
@@ -166,5 +166,5 @@ export function geminiLiveModelId(): string {
 
 /** Whether the orchestrator should advertise realtime as an alternative. */
 export function realtimeVoiceAvailable(): boolean {
-  return geminiConfigured();
+  return geminiConfigured() && process.env.GEMINI_LIVE_ENABLED === "1";
 }

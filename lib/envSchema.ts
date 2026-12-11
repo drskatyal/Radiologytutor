@@ -13,6 +13,8 @@ export const ENV_SCHEMA = {
   GEMINI_TTS_MODEL: { kind: "plain", requiredInProduction: false },
   GEMINI_TTS_VOICE: { kind: "plain", requiredInProduction: false },
   GEMINI_LIVE_MODEL: { kind: "plain", requiredInProduction: false },
+  GEMINI_LIVE_ENABLED: { kind: "plain", requiredInProduction: false },
+  GEMINI_THINKING_LEVEL: { kind: "plain", requiredInProduction: false },
   GEMINI_TIMEOUT_MS: { kind: "plain", requiredInProduction: false },
   GOOGLE_GENAI_USE_VERTEXAI: { kind: "plain", requiredInProduction: false },
   VERTEX_PROJECT: { kind: "plain", requiredInProduction: false },
