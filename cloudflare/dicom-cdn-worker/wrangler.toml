@@ -3,6 +3,10 @@ main = "src/index.ts"
 compatibility_date = "2026-11-01"
 account_id = "60d7bb2aef01986dee5c4102831e7459"
 
+routes = [
+  { pattern = "dicom-cdn.flowrad.ai", custom_domain = true }
+]
+
 [[r2_buckets]]
 binding = "DICOM_BUCKET"
 bucket_name = "radlearn-dicom-cdn"
