@@ -118,6 +118,7 @@ function sweep(now: number): void {
  */
 function callerKey(req: NextRequest): string {
   const cookie =
+    req.cookies.get("fv_session")?.value ??
     req.cookies.get("flowrad_demo")?.value ??
     req.cookies.get("better-auth.session_token")?.value ??
     req.cookies.get("__Secure-better-auth.session_token")?.value;

@@ -4,7 +4,10 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button, cn } from "@/components/ui";
+import { dashboardPath } from "@/lib/dashboardPath";
 import { clearDicomDeviceCache } from "@/lib/dicomCdn/deviceCache";
+import type { IdentityConfig } from "@/lib/identitySession";
+import type { MembershipRole, PlatformRole } from "@/lib/types";
 import {
   demoEntryDestination,
   demoRoleBody,
@@ -72,10 +75,12 @@ export function useDemoSignIn(defaultNext?: string) {
 export function GoogleSignInButton({
   callbackURL = "/",
   intent = "teacher",
+  identity = null,
 }: {
   callbackURL?: string;
   /** Applied when this Google login creates the account. */
   intent?: PublicSignupRole;
+  identity?: IdentityConfig | null;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,6 +91,20 @@ export function GoogleSignInButton({
     setError(null);
     rememberSignupIntent(intent);
     try {
+      if (identity) {
+        const mod = await import("./identityClient");
+        const user = await mod.signInWithGoogleIdentity(identity, intent);
+        const dest =
+          safeNext(callbackURL) ||
+          dashboardPath({
+            signedIn: true,
+            platformRole: user?.platformRole as PlatformRole | null | undefined,
+            membershipRole: user?.membershipRole as MembershipRole | null | undefined,
+          }) ||
+          "/";
+        window.location.assign(dest);
+        return;
+      }
       const res = await fetch("/api/auth/sign-in/social", {
         method: "POST",
         headers: {
@@ -337,6 +356,7 @@ export function SignOutButton({ className }: { className?: string }) {
     if (busy) return;
     setBusy(true);
     try {
+      await fetch("/api/auth/session", { method: "DELETE", credentials: "include" });
       await fetch("/api/auth/sign-out", { method: "POST", credentials: "include" });
       await fetch("/api/auth/demo", { method: "DELETE", credentials: "include" });
       // Converted DICOM chunks cached on this device belong to the session

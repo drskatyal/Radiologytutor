@@ -37,6 +37,11 @@ import {
 } from "@/lib/cases";
 import { SIGNUP_INTENT_COOKIE, parseSignupIntent, type PublicSignupRole } from "@/lib/signupIntent";
 import {
+  SESSION_COOKIE as IDENTITY_SESSION_COOKIE,
+  identityCookieOptions,
+  verifyIdentitySession,
+} from "@/lib/identitySession";
+import {
   canAccessOrgResource,
   isPlatformSuperAdmin,
   membershipRank,
@@ -312,8 +317,74 @@ async function readDemoSession(): Promise<AppSession | null> {
   }
 }
 
+function clearIdentityCookie(res: NextResponse) {
+  const opts = identityCookieOptions();
+  res.cookies.set(IDENTITY_SESSION_COOKIE, "", { ...opts, maxAge: 0 });
+  if (opts.domain) {
+    // Also clear any legacy host-only fv_session cookie.
+    res.cookies.set(IDENTITY_SESSION_COOKIE, "", {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: opts.secure,
+      path: "/",
+      maxAge: 0,
+    });
+  }
+}
+
+export function clearUnifiedSessionCookies(res: NextResponse) {
+  clearIdentityCookie(res);
+  clearBetterAuthCookies(res);
+  res.cookies.set(DEMO_COOKIE, "", { ...demoCookieOptions(), maxAge: 0 });
+}
+
+export async function establishIdentitySession(input: {
+  id: string;
+  email: string;
+  name?: string;
+  intent: PublicSignupRole;
+}): Promise<SessionUser> {
+  const existing =
+    (await getUserByAuthProviderId(input.id)) ?? (await getUserByEmail(input.email));
+  const domain = existing
+    ? existing.authProviderId !== input.id
+      ? await provisionAuthUser({
+          authProviderId: input.id,
+          email: input.email,
+          name: input.name,
+          intent: input.intent,
+        })
+      : existing
+    : await provisionAuthUser({
+        authProviderId: input.id,
+        email: input.email,
+        name: input.name,
+        intent: input.intent,
+      });
+  const session = await sessionFromDomainUser(domain);
+  return session.user;
+}
+
+async function readIdentitySession(): Promise<AppSession | null> {
+  try {
+    const raw = cookies().get(IDENTITY_SESSION_COOKIE)?.value;
+    const identityUser = verifyIdentitySession(raw);
+    if (!identityUser) return null;
+    const domain = await domainUserFromAuth({
+      id: identityUser.id,
+      email: identityUser.email,
+      name: identityUser.name,
+    });
+    return sessionFromDomainUser(domain);
+  } catch {
+    return null;
+  }
+}
+
 /** Current session or null. Safe on RSC / route handlers. */
 export async function getSession(): Promise<AppSession | null> {
+  const unified = await readIdentitySession();
+  if (unified) return unified;
   try {
     const ba = await auth.api.getSession({ headers: headers() });
     if (ba?.user?.email) {
@@ -539,8 +610,7 @@ export async function createDemoSessionResponse(
 
 export function clearDemoSessionResponse(): NextResponse {
   const res = NextResponse.json({ ok: true });
-  res.cookies.set(DEMO_COOKIE, "", { ...demoCookieOptions(), maxAge: 0 });
-  clearBetterAuthCookies(res);
+  clearUnifiedSessionCookies(res);
   return res;
 }
 
