@@ -18,13 +18,18 @@ import {
   GraduationCap,
   HelpCircle,
   Keyboard,
+  Maximize2,
   MessageCircle,
+  Minimize2,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
   Pause,
   Play,
 } from "lucide-react";
 import { Badge, Button, IconButton, MicButton, Tabs } from "@/components/ui";
+import { requestStageFullscreen } from "@/lib/viewerLayout";
 import { cn } from "@/components/ui/cn";
 import type { CaseData } from "@/lib/types";
 import type { CaseSeries, ViewerSource } from "@/lib/viewerSource";
@@ -275,30 +280,48 @@ export default function StudentSession({
   }, [s.micSupported]);
 
   const hasFindings = s.orderedFindings.length > 0;
+  const stageContainerRef = useRef<HTMLDivElement>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [seriesCollapsed, setSeriesCollapsed] = useState(false);
+
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onFs);
+    return () => document.removeEventListener("fullscreenchange", onFs);
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen().catch(() => undefined);
+      return;
+    }
+    const el = stageContainerRef.current;
+    if (el) await requestStageFullscreen(el);
+  }, []);
+
+  const toggleSeriesSidebar = useCallback(() => {
+    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "b",
+        ctrlKey: !mac,
+        metaKey: mac,
+        bubbles: true,
+      })
+    );
+    setSeriesCollapsed((v) => !v);
+  }, []);
+
   const activeFinding =
     s.activeIndex >= 0 ? s.orderedFindings[s.activeIndex] : null;
   const activeRevealed = activeFinding
     ? s.revealedIds.includes(activeFinding.id)
     : false;
   const transcriptFloor = intent === "exam" ? s.examCaptionFloor : 0;
-  // The rail and the footer caption share one slice. A floor that only the
-  // footer honored left the Teach line ("Follow the stack…") under Examiner.
   const visibleTurns = useMemo(
     () => examinerVisibleTurns(s.turns, transcriptFloor),
     [s.turns, transcriptFloor]
   );
-  const lastAssistant = useMemo(
-    () => examinerCaptionTurn(visibleTurns, 0),
-    [visibleTurns]
-  );
-  const captionText =
-    s.locateHint ||
-    lastAssistant?.text ||
-    (s.liveStatus === "connecting"
-      ? "Connecting the attending…"
-      : s.liveStatus === "closed" && s.ready
-        ? "Scroll freely. Hold Space or the microphone to ask, then release to send."
-        : "");
   const stepLabel = findingStepLabel(s.activeIndex, s.orderedFindings.length);
 
   const compareSeries =
@@ -399,6 +422,34 @@ export default function StudentSession({
               <ChevronRight className="h-4 w-4" />
             </IconButton>
             <IconButton
+              aria-label={seriesCollapsed ? "Show series sidebar" : "Collapse series sidebar"}
+              title={seriesCollapsed ? "Show series sidebar (Ctrl+B)" : "Collapse series sidebar (Ctrl+B)"}
+              size="md"
+              className="hidden h-11 w-11 lg:inline-flex"
+              variant="secondary"
+              onClick={toggleSeriesSidebar}
+            >
+              {seriesCollapsed ? (
+                <PanelLeftOpen className="h-4 w-4" />
+              ) : (
+                <PanelLeftClose className="h-4 w-4" />
+              )}
+            </IconButton>
+            <IconButton
+              aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen DICOM viewer"}
+              title={isFullscreen ? "Exit fullscreen (Esc)" : "Fullscreen DICOM viewer"}
+              size="md"
+              className="h-11 w-11"
+              variant={isFullscreen ? "primary" : "secondary"}
+              onClick={toggleFullscreen}
+            >
+              {isFullscreen ? (
+                <Minimize2 className="h-4 w-4" />
+              ) : (
+                <Maximize2 className="h-4 w-4" />
+              )}
+            </IconButton>
+            <IconButton
               aria-label={railOpen ? "Collapse tutor rail" : "Open tutor rail"}
               size="md"
               className="h-11 w-11"
@@ -421,11 +472,24 @@ export default function StudentSession({
         onKeyDownCapture={e => { if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(e.key) && (e.target as HTMLElement).closest("[data-viewer-root], [role=slider]")) s.manualOverride(); }}
       >
         <div
+          ref={stageContainerRef}
           className={cn(
             "relative min-h-0 min-w-0 flex-1 bg-imaging",
-            railOpen && "lg:mr-[380px]"
+            railOpen && !isFullscreen && "lg:mr-[380px]"
           )}
         >
+          {isFullscreen && (
+            <div className="pointer-events-auto absolute right-3 top-3 z-50">
+              <Button
+                size="sm"
+                variant="secondary"
+                leadingIcon={<Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                onClick={toggleFullscreen}
+              >
+                Exit fullscreen
+              </Button>
+            </div>
+          )}
           {/* The shared reading frame (in StudentViewer): series panel, full
               screen and the toolbar come with it; the microphone stays
               reachable in full screen through the teaching layer's dock. */}
@@ -527,6 +591,17 @@ export default function StudentSession({
             </h2>
             <p className="truncate text-xs text-muted">{ORB_TAGLINE[s.orbState]}</p>
           </div>
+          {s.orbState === "speaking" && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={s.onStopSpeaking}
+              aria-label="Pause audio reading"
+              title="Stop audio reading"
+            >
+              Pause audio
+            </Button>
+          )}
           <IconButton
             aria-label="Close tutor rail"
             size="sm"
@@ -534,6 +609,85 @@ export default function StudentSession({
           >
             <PanelRightClose className="h-4 w-4" />
           </IconButton>
+        </div>
+
+        {/* Three modes + tour/exam controls right at the top of the sidebar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-subtle px-3 py-2">
+          <div
+            role="group"
+            aria-label="Session mode"
+            className="flex shrink-0 items-center rounded-md border border-subtle bg-elevated p-0.5"
+          >
+            {(
+              [
+                ["teach", "Teach"],
+                ["report", "Report"],
+                ["exam", "Exam"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={intent === value}
+                onClick={() => setIntent(value)}
+                className={cn(
+                  "h-7 rounded px-2.5 text-xs font-semibold transition-[transform,background-color,color] duration-75 active:scale-[0.96]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60",
+                  intent === value
+                    ? "bg-accent text-accent-foreground"
+                    : "text-secondary hover:text-primary"
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {intent === "teach" && hasFindings && (
+            <Button
+              size="sm"
+              variant={s.tourActive ? "secondary" : "primary"}
+              disabled={!s.ready || s.busy}
+              aria-pressed={s.tourActive}
+              leadingIcon={
+                s.tourActive ? (
+                  <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                )
+              }
+              onClick={s.tourActive ? s.pauseTour : s.resumeTour}
+            >
+              {s.tourActive
+                ? "Pause tour"
+                : visibleTurns.some((t) => t.role === "assistant" && !t.error)
+                  ? "Resume tour"
+                  : "Start tour"}
+            </Button>
+          )}
+          {s.examMode && hasFindings && (
+            <div className="flex items-center gap-1">
+              <Button
+                size="sm"
+                variant="ghost"
+                leadingIcon={<HelpCircle className="h-3.5 w-3.5" />}
+                onClick={s.sayDontKnow}
+                disabled={s.busy}
+              >
+                Don&apos;t know
+              </Button>
+              {!activeRevealed && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  leadingIcon={<Eye className="h-3.5 w-3.5" />}
+                  onClick={s.revealCurrent}
+                  disabled={s.busy}
+                >
+                  Reveal
+                </Button>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="border-b border-subtle px-3 py-2">
@@ -598,7 +752,6 @@ export default function StudentSession({
             onReplayTurn={s.replayTurn}
             onTypingFocus={onTypingFocus}
             onTypingBlur={onTypingBlur}
-            hideMic
             checkIn={s.checkIn}
             onAnswerCheckIn={s.answerCheckIn}
           />
@@ -620,189 +773,6 @@ export default function StudentSession({
         </div>
       </aside>
       </div>
-
-      {/* One slim line while reading (was ~20% of the height): mode, the
-          tutor's current sentence (click for the full transcript), progress,
-          and the mic. The image keeps the room. */}
-      <footer className="z-30 shrink-0 border-t border-subtle bg-surface px-2 pb-[max(0.25rem,env(safe-area-inset-bottom))] pt-1">
-        {s.checkIn && !railOpen && (
-          <div className="mx-auto mb-1 w-full max-w-3xl">
-            <CheckInCard
-              prompt={s.checkIn.prompt}
-              options={s.checkIn.options}
-              onSelect={s.answerCheckIn}
-            />
-          </div>
-        )}
-        <div className="flex min-h-11 w-full min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 py-0.5">
-          <div className="flex shrink-0 items-center gap-1.5">
-            <div
-              role="group"
-              aria-label="Session mode"
-              className="flex shrink-0 items-center rounded-md border border-subtle bg-elevated p-0.5"
-            >
-              {(
-                [
-                  ["teach", "Teach"],
-                  ["report", "Report"],
-                  ["exam", "Exam"],
-                ] as const
-              ).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={intent === value}
-                  onClick={() => setIntent(value)}
-                  className={cn(
-                    "h-8 rounded px-2.5 text-xs font-semibold transition-[transform,background-color,color] duration-75 active:scale-[0.96]",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60",
-                    intent === value
-                      ? "bg-accent text-accent-foreground"
-                      : "text-secondary hover:text-primary"
-                  )}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            {intent === "teach" && hasFindings && (
-              <Button
-                size="sm"
-                variant={s.tourActive ? "secondary" : "primary"}
-                disabled={!s.ready || s.busy}
-                aria-pressed={s.tourActive}
-                leadingIcon={
-                  s.tourActive ? (
-                    <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                  )
-                }
-                onClick={s.tourActive ? s.pauseTour : s.resumeTour}
-              >
-                {s.tourActive
-                  ? "Pause tour"
-                  : visibleTurns.some((t) => t.role === "assistant" && !t.error)
-                    ? "Resume tour"
-                    : "Start tour"}
-              </Button>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={openAsk}
-            title={captionText}
-            aria-label={`Open tutor transcript. ${captionText}`}
-            className="order-last flex min-w-0 basis-full items-center gap-2 rounded-md px-1.5 py-0.5 text-left hover:bg-overlay focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 sm:order-none sm:basis-auto sm:flex-1 sm:py-0"
-          >
-            <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wide text-muted">
-              {intent === "exam"
-                ? "Examiner"
-                : mode === "reporting"
-                  ? "Report"
-                  : s.tourActive
-                    ? "Teaching"
-                    : "Attending"}
-            </span>
-            <span role="status" aria-live="polite" className="min-w-0 truncate text-sm text-primary">
-              {captionText}
-            </span>
-          </button>
-
-          {hasFindings && (
-            <div
-              className="flex shrink-0 items-center max-sm:hidden"
-              role="group"
-              aria-label="Finding progress"
-            >
-              {s.orderedFindings.map((f, i) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  aria-label={`Finding ${i + 1}: ${f.label || "untitled"}`}
-                  aria-current={i === s.activeIndex ? "true" : undefined}
-                  disabled={s.busy}
-                  onClick={() => s.goTo(i)}
-                  className="flex h-8 min-w-6 items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
-                >
-                  <span
-                    className={cn(
-                      "h-1.5 rounded-full transition-all duration-150",
-                      i === s.activeIndex ? "w-4 bg-accent" : "w-1.5 bg-strong"
-                    )}
-                  />
-                </button>
-              ))}
-            </div>
-          )}
-
-          {s.examMode && hasFindings && (
-            <div className="flex shrink-0 items-center gap-1">
-              <Button
-                size="sm"
-                variant="ghost"
-                leadingIcon={<HelpCircle className="h-3.5 w-3.5" />}
-                onClick={s.sayDontKnow}
-                disabled={s.busy}
-              >
-                <span className="max-md:sr-only">Don&apos;t know</span>
-              </Button>
-              {!activeRevealed && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  leadingIcon={<Eye className="h-3.5 w-3.5" />}
-                  onClick={s.revealCurrent}
-                  disabled={s.busy}
-                >
-                  <span className="max-md:sr-only">Reveal</span>
-                </Button>
-              )}
-            </div>
-          )}
-
-          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-            {s.tutorNotice && (
-              <div
-                className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-secondary"
-                data-tutor-status
-              >
-                <p role="status">{s.tutorNotice}</p>
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={openAsk}
-              aria-label={`Tutor: ${ORB_TAGLINE[s.orbState]}`}
-              title={ORB_TAGLINE[s.orbState]}
-              className="flex h-9 w-9 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
-            >
-              <AgentOrb state={s.orbState} level={s.micLevel} size="sm" />
-            </button>
-            {s.orbState === "speaking" && (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={s.onStopSpeaking}
-                aria-label="Pause audio reading"
-                title="Stop audio reading"
-              >
-                Pause audio
-              </Button>
-            )}
-            <MicButton
-                holdToTalk onCancel={() => s.onMicCancel()}
-              size="sm"
-              state={s.micState}
-              onStart={s.onMicStart}
-              onStop={s.onMicStop}
-              disabled={!s.micSupported || s.examMode || !s.ready}
-              label={s.micState === "recording" ? "Release to send" : "Hold to ask"}
-            />
-          </div>
-        </div>
-      </footer>
       <HotkeysOverlay open={keysOpen} onClose={() => setKeysOpen(false)} />
     </div>
   );
