@@ -12,12 +12,19 @@ import type { Marker } from "@/lib/types";
 export function FindingMarker({
   marker,
   visible,
+  label,
 }: {
   marker: Marker;
   visible: boolean;
+  label?: string;
 }) {
   // Dynamic position only — everything else is Tailwind tokens.
   const position = { left: `${marker.x_pct * 100}%`, top: `${marker.y_pct * 100}%` };
+  const labelPill = label ? (
+    <span className="pointer-events-none absolute left-full top-1/2 ml-2 -translate-y-1/2 whitespace-nowrap rounded bg-black/85 px-2 py-0.5 text-[11px] font-medium text-[#FFD447] shadow-[0_1px_4px_rgba(0,0,0,0.8)] ring-1 ring-[#FFD447]/45 max-w-[240px] truncate">
+      {label}
+    </span>
+  ) : null;
 
   if (marker.shape === "arrow") {
     return (
@@ -37,6 +44,7 @@ export function FindingMarker({
           strokeWidth={2.5}
           aria-hidden="true"
         />
+        {labelPill}
       </div>
     );
   }
@@ -54,6 +62,7 @@ export function FindingMarker({
         data-visible={visible || undefined}
       >
         <span className="absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_0_0_1px_#000]" />
+        {labelPill}
       </div>
   );
 }

@@ -622,7 +622,13 @@ export function useStudentSession(
 
   /** Animate the laser to a normalized point, then optionally land a marker. */
   const pointLaser = useCallback(async (x: number, y: number, landMarker?: Marker) => {
-    if (!overlay.current?.animateTo) return;
+    if (!overlay.current?.animateTo) {
+      if (landMarker) {
+        setMarker(landMarker);
+        setMarkerVisible(true);
+      }
+      return;
+    }
     const nx = Number.isFinite(x) ? x : 0.5;
     const ny = Number.isFinite(y) ? y : 0.5;
     setPointing(true);
@@ -672,6 +678,8 @@ export function useStudentSession(
         controls.current.activeSeriesUID !== finding.seriesInstanceUID
       ) {
         controls.current.showSeries(finding.seriesInstanceUID);
+        await controls.current.settle();
+        if (!stillCurrent()) return;
       }
 
       // Prefer authored slice + VOI. Track digests inform the tutor; they are
@@ -681,7 +689,13 @@ export function useStudentSession(
       let view =
         (await findingViewerState(finding, sliceHint)) ?? { sliceFraction: sliceHint };
       if (!stillCurrent()) return;
-      if (finding.sliceIndex != null && Number.isFinite(finding.sliceIndex)) {
+      const sopIdx =
+        finding.sopInstanceUID && controls.current.indexOfSop
+          ? controls.current.indexOfSop(finding.sopInstanceUID)
+          : -1;
+      if (sopIdx >= 0) {
+        view = { ...view, sliceIndex: sopIdx };
+      } else if (finding.sliceIndex != null && Number.isFinite(finding.sliceIndex)) {
         view = { ...view, sliceIndex: finding.sliceIndex };
       }
       // Authored WW/WC always win — lung nodule must re-window even if Pacsbin

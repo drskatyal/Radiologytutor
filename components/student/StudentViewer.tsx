@@ -34,6 +34,7 @@ export interface ViewerPane {
   onReady: (c: CornerstoneControls) => void;
   marker: Marker | null;
   markerVisible: boolean;
+  markerLabel?: string;
   /** Authored calipers to redraw ([0,1] handles). */
   measurements?: FindingMeasurement[];
   measurementsVisible?: boolean;
@@ -54,6 +55,7 @@ export function StudentViewer({
   onReady,
   marker,
   markerVisible,
+  markerLabel,
   measurements,
   measurementsVisible,
   replaying,
@@ -78,6 +80,7 @@ export function StudentViewer({
   onReady: (c: CornerstoneControls) => void;
   marker: Marker | null;
   markerVisible: boolean;
+  markerLabel?: string;
   measurements?: FindingMeasurement[];
   measurementsVisible?: boolean;
   replaying: boolean;
@@ -133,13 +136,14 @@ export function StudentViewer({
     (pane: number) => {
       const isPrimary = pane === 0;
       const p = isPrimary
-        ? { controls, overlay, marker, markerVisible, measurements, measurementsVisible, replaying }
+        ? { controls, overlay, marker, markerVisible, markerLabel, measurements, measurementsVisible, replaying }
         : secondary
           ? {
               controls: secondary.controls,
               overlay: secondary.overlay,
               marker: secondary.marker,
               markerVisible: secondary.markerVisible,
+              markerLabel: undefined,
               measurements: secondary.measurements,
               measurementsVisible: secondary.measurementsVisible,
               replaying: false,
@@ -158,7 +162,7 @@ export function StudentViewer({
               the displayed image, not the letterboxed viewport. The frame
               hides this whole layer while MPR owns the pane. */}
           <ImageRectLayer controls={p.controls}>
-            {p.marker && marks.length === 0 && <FindingMarker marker={p.marker} visible={p.markerVisible} />}
+            {p.marker && marks.length === 0 && <FindingMarker marker={p.marker} visible={p.markerVisible} label={p.markerLabel} />}
             {p.measurements && p.measurements.length > 0 && marks.length === 0 && (
               <MeasurementOverlay measurements={p.measurements} visible={Boolean(p.measurementsVisible)} />
             )}
@@ -196,7 +200,7 @@ export function StudentViewer({
         </div>
       );
     },
-    [controls, overlay, marker, markerVisible, measurements, measurementsVisible, replaying, secondary, sketches, locateMode, onLocateClick]
+    [controls, overlay, marker, markerVisible, markerLabel, measurements, measurementsVisible, replaying, secondary, sketches, locateMode, onLocateClick]
   );
 
   const teaching = useMemo<TeachingLayer>(

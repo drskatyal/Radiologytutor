@@ -460,6 +460,7 @@ export default function StudentSession({
             imagingLive &&
             (!s.examMode || activeRevealed)
           }
+          markerLabel={s.activeIndex >= 0 ? s.orderedFindings[s.activeIndex]?.label : undefined}
           measurements={s.measurements}
           measurementsVisible={
             s.measurementsVisible &&
